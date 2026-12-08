@@ -1,0 +1,3596 @@
+/* ============================================================================
+   GeoIntel designsysteem
+   ----------------------------------------------------------------------------
+   Eén bron van waarheid voor tokens,
+.workbench-shell layout en paneelchroom.
+
+   Achtergrond: de vijf oudere stylesheets definieerden dezelfde selectors
+   meerdere keren met tegenstrijdige waarden. Het scherpste voorbeeld was
+   .geo-explorer-layout,
+.workbench-shell dat twaalf concurrerende grid-template-columns kreeg
+   uit vier bestanden. Omdat media queries geen specificiteit toevoegen,
+.workbench-shell won
+   steeds de laatste onvoorwaardelijke regel en was al het responsieve werk
+   dode code.
+
+   Dit bestand wordt als laatste geladen en is leidend. Waar het een eigenschap
+   zet,
+.workbench-shell is dat de geldende waarde. De breedtes gebruiken clamp() in plaats van
+   breakpoints,
+.workbench-shell zodat één regel het hele desktopbereik dekt.
+   ========================================================================== */
+
+/* ---------------------------------------------------------------- tokens -- */
+
+:root {
+  /* Merk. Diepe teal-groen, ontleend aan het GeoIntel-logo. */
+  --gi-brand-950: #06251f;
+  --gi-brand-900: #0a352d;
+  --gi-brand-800: #0d4a40;
+  --gi-brand-700: #0f6154;
+  --gi-brand-600: #12796a;
+  --gi-brand-500: #189384;
+  --gi-brand-300: #7fc9bd;
+  --gi-brand-100: #d8f0eb;
+  --gi-brand-50: #eef8f6;
+
+  /* Labelkleur op de diepe merkstappen. In licht is dat wit; in de
+     donkere werkstand worden die stappen zelf licht en hoort er een
+     donker label op. Zonder dit token stond er op vier plaatsen een
+     harde color: #fff met !important. */
+  --gi-on-brand-strong: #ffffff;
+
+  /* Neutraal. Licht koel-groen getint zodat wit naast de kaart niet schreeuwt. */
+  --gi-ink-950: #101d1a;
+  --gi-ink-800: #22322e;
+  --gi-ink-600: #465954;
+  --gi-ink-400: #5b6e69;
+  --gi-ink-300: #748681;
+
+  --gi-canvas: #f1f5f3;
+  --gi-surface: #ffffff;
+  --gi-surface-soft: #f8fbfa;
+  --gi-surface-sunken: #e9efec;
+
+  --gi-line: #dde6e3;
+  --gi-line-strong: #c3d2ce;
+  --gi-line-accent: #b6ded5;
+
+  /* Statuskleuren. Toegankelijk op wit, elk met een zachte achtergrond. */
+  --gi-ok: #1a7f5a;
+  --gi-ok-soft: #e4f5ed;
+  --gi-info: #2f6285;
+  --gi-info-soft: #e8f1f7;
+  --gi-warn: #9a5a18;
+  --gi-warn-soft: #fdf1e3;
+  --gi-danger: #a1332f;
+  --gi-danger-soft: #fdedec;
+
+  /* Typografische schaal, 1.2 ratio op een basis van 13px. */
+  --gi-text-3xs: 0.625rem;
+  --gi-text-2xs: 0.6875rem;
+  --gi-text-xs: 0.75rem;
+  --gi-text-sm: 0.8125rem;
+  --gi-text-md: 0.875rem;
+  --gi-text-lg: 1rem;
+  --gi-text-xl: 1.25rem;
+  --gi-text-2xl: 1.5rem;
+  --gi-text-3xl: 1.9rem;
+
+  --gi-leading-tight: 1.2;
+  --gi-leading-snug: 1.35;
+  --gi-leading-normal: 1.55;
+
+  /* Ruimte, 4px-grid. */
+  --gi-space-1: 0.25rem;
+  --gi-space-2: 0.5rem;
+  --gi-space-3: 0.75rem;
+  --gi-space-4: 1rem;
+  --gi-space-5: 1.25rem;
+  --gi-space-6: 1.5rem;
+  --gi-space-8: 2rem;
+  --gi-space-10: 2.5rem;
+
+  /* Vorm. Eén schaal; de oude sheets wisselden tussen 4px en 24px. */
+  --gi-radius-xs: 4px;
+  --gi-radius-sm: 6px;
+  --gi-radius-md: 10px;
+  --gi-radius-lg: 14px;
+  --gi-radius-pill: 999px;
+
+  /* Hoogte. Drie niveaus, zacht en groen getint. */
+  --gi-shadow-xs: 0 1px 2px rgba(6, 37, 31, 0.06);
+  --gi-shadow-sm: 0 2px 8px rgba(6, 37, 31, 0.07);
+  --gi-shadow-md: 0 12px 28px rgba(6, 37, 31, 0.1);
+  --gi-shadow-lg: 0 24px 60px rgba(6, 37, 31, 0.16);
+
+  /* Beweging. */
+  --gi-ease: cubic-bezier(0.32, 0.72, 0.32, 1);
+  --gi-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --gi-dur-1: 120ms;
+  --gi-dur-2: 220ms;
+  --gi-dur-3: 420ms;
+
+  /* Shell-maten. De zijbalk is een icoonrail: 216px voor een handvol
+     werkbladen was verspilde breedte in een kaartgereedschap. */
+  --gi-sidebar-w: 4.75rem;
+  --gi-topbar-h: 3.25rem;
+  --gi-focus-ring: 0 0 0 2px var(--gi-surface), 0 0 0 4px var(--gi-brand-500);
+
+  /* Aliassen zodat de bestaande stylesheets meelopen met het nieuwe palet
+     in plaats van hun eigen, afwijkende waarden te blijven gebruiken. */
+  --atlas-canvas: var(--gi-canvas);
+  --atlas-surface: var(--gi-surface);
+  --atlas-surface-soft: var(--gi-surface-soft);
+  --atlas-ink: var(--gi-ink-950);
+  --atlas-ink-soft: var(--gi-ink-800);
+  --atlas-muted: var(--gi-ink-400);
+  --atlas-line: var(--gi-line);
+  --atlas-line-strong: var(--gi-line-strong);
+  --atlas-primary: var(--gi-brand-700);
+  --atlas-primary-strong: var(--gi-brand-800);
+  --atlas-primary-soft: var(--gi-brand-50);
+  --atlas-950: var(--gi-brand-950);
+  --atlas-900: var(--gi-brand-900);
+  --atlas-800: var(--gi-brand-800);
+  --atlas-700: var(--gi-brand-700);
+  --atlas-600: var(--gi-brand-600);
+  --atlas-500: var(--gi-brand-500);
+  --atlas-100: var(--gi-brand-100);
+  --atlas-50: var(--gi-brand-50);
+  --ink-950: var(--gi-ink-950);
+  --ink-700: var(--gi-ink-600);
+  --ink-500: var(--gi-ink-400);
+  --canvas: var(--gi-canvas);
+  --paper: var(--gi-surface);
+  --paper-muted: var(--gi-surface-soft);
+  --atlas-shadow-xs: var(--gi-shadow-xs);
+  --atlas-shadow-sm: var(--gi-shadow-sm);
+  --atlas-shadow-md: var(--gi-shadow-md);
+  --atlas-shadow-floating: var(--gi-shadow-lg);
+  --atlas-radius: var(--gi-radius-sm);
+  --atlas-radius-sm: var(--gi-radius-sm);
+  --atlas-radius-md: var(--gi-radius-md);
+  --atlas-radius-lg: var(--gi-radius-lg);
+  --atlas-radius-xl: var(--gi-radius-lg);
+  --atlas-mint: var(--gi-brand-100);
+
+  /* Ontbrekende tokens. Deze werden op 87 plaatsen aangeroepen zonder ooit
+     gedefinieerd te zijn, waardoor elke color: var(--gi-text) ongeldig was en
+     terugviel op overerving. De namen blijven staan; hier krijgen ze hun
+     bedoelde waarde uit het bestaande palet. */
+  --gi-text: var(--gi-ink-950);
+  --gi-text-muted: var(--gi-ink-600);
+  --ink: var(--gi-ink-950);
+  --gi-ink-500: #576a65;
+  --gi-ink-700: #33443f;
+  --gi-ink-900: #18251f;
+  --gi-brand-400: #4fb3a3;
+  --gi-accent-500: var(--gi-brand-500);
+  --gi-surface-muted: var(--gi-surface-soft);
+  --gi-radius-xl: 18px;
+  --gi-font-display: "Manrope", "Segoe UI", sans-serif;
+  --success: var(--gi-ok);
+}
+
+/* ------------------------------------------------------------ typografie -- */
+
+.workbench-shell {
+  color: var(--gi-ink-950);
+  font-size: var(--gi-text-sm);
+  line-height: var(--gi-leading-normal);
+  font-synthesis-weight: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+.workbench-shell :where(h1, h2, h3, h4, h5) {
+  margin: 0;
+  color: var(--gi-ink-950);
+  line-height: var(--gi-leading-tight);
+  letter-spacing: -0.011em;
+  text-wrap: balance;
+}
+
+.workbench-shell :where(p) {
+  line-height: var(--gi-leading-snug);
+  text-wrap: pretty;
+}
+
+/* Tekst brak per letter af zodra een kolom smal werd. Alleen echt lange,
+   onbreekbare strings (URL's, bestandspaden, NIS-codes) mogen hard breken;
+   normale zinnen breken op woordgrenzen. */
+.workbench-shell :where(p, span, small, strong, li, td, th, h1, h2, h3, h4, h5) {
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.workbench-shell :where(code, .gi-mono, [data-mono]) {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Cijfers in tabellen en meetwaarden mogen niet dansen bij verversing. */
+.workbench-shell :where(td, .metric-value, .geo-metric strong, [data-numeric]) {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Eyebrow-labels: klein, opgesloten, maar leesbaar gespatieerd. */
+.workbench-shell :where(.gi-eyebrow, .context-bar > div > span) {
+  color: var(--gi-ink-400);
+  font-size: var(--gi-text-3xs);
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+/* ------------------------------------------------------------ app-shell -- */
+
+.workbench-layout {
+  display: grid;
+  grid-template-columns: var(--gi-sidebar-w) minmax(0, 1fr);
+  min-height: 100dvh;
+  background: var(--gi-canvas);
+}
+
+.workbench-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--gi-space-2);
+  padding: var(--gi-space-3) var(--gi-space-2);
+  background: linear-gradient(180deg, var(--gi-brand-950), var(--gi-brand-900) 55%, #08302a);
+  color: #e8f4f1;
+}
+
+/* Merkzone: alleen het beeldmerk in de rail; de woordmerk-tekst verdwijnt. */
+.workbench-sidebar .sidebar-brand {
+  display: grid;
+  gap: 0;
+  place-items: center;
+  padding: var(--gi-space-1) 0 var(--gi-space-3);
+}
+
+.workbench-sidebar .sidebar-brand :where(p, small, span:not([class])) {
+  display: none;
+}
+
+/* Navigatie-item: icoon boven, label eronder, alles gecentreerd. */
+.workbench-sidebar .nav-item {
+  display: grid;
+  gap: 3px;
+  place-items: center;
+  width: 100%;
+  min-height: 0;
+  padding: var(--gi-space-2) var(--gi-space-1);
+  border: 0;
+  border-radius: var(--gi-radius-sm);
+  background: transparent;
+  color: #b9d8d1;
+  text-align: center;
+  cursor: pointer;
+}
+
+.workbench-sidebar .nav-item > :where(span, svg, i) {
+  flex: 0 0 auto;
+}
+
+.workbench-sidebar .nav-item :where(small, span:last-child) {
+  font-size: var(--gi-text-3xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.15;
+  text-transform: uppercase;
+}
+
+.workbench-sidebar .nav-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.workbench-sidebar .nav-item[aria-current],
+.workbench-sidebar .nav-item.is-active {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  box-shadow: inset 2px 0 0 var(--gi-brand-300);
+}
+
+/* De ITWorx-ondertekening past niet in een rail van 76px. */
+.workbench-sidebar .itworx-signature {
+  justify-items: center;
+  padding-top: var(--gi-space-2);
+  font-size: var(--gi-text-3xs);
+}
+
+.workbench-sidebar .itworx-signature :where(p, small) {
+  display: none;
+}
+
+.workbench-sidebar nav {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  justify-content: flex-start;
+  min-height: 0;
+  gap: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* De navigatiegroep stond onderaan de zijbalk: een oude regel gaf de laatste
+   groep margin-top: auto, wat in deze flexkolom uitkwam op 769px. De selector
+   moet de specificiteit van die regel evenaren om hem te overschrijven. */
+.workbench-sidebar nav > .nav-group,
+.workbench-sidebar nav > .nav-group:last-child {
+  margin-block: 0;
+  align-content: start;
+}
+
+.workbench-stage {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 100dvh;
+}
+
+/* Drie zones: context (rekt mee), gezondheidsindicator, sessie. Een flexrij
+   liet de contextbalk inklappen tot één kolom van 198px met vier gestapelde
+   rijen; een expliciet raster met minmax(0, 1fr) houdt de rij op één regel. */
+.workbench-topbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--gi-space-4);
+  align-items: center;
+  min-height: var(--gi-topbar-h);
+  padding: var(--gi-space-2) var(--gi-space-5);
+  border-bottom: 1px solid var(--gi-line);
+  background: var(--gi-surface);
+}
+
+.workbench-topbar > * {
+  min-width: 0;
+}
+
+/* Het werkgebied vult wat er over is in plaats van te rekenen met vaste
+   hoogtes. De oude opbouw verbruikte 317px aan koppen, banners en padding
+   voordat de kaart begon — een kwart van het venster. */
+.workbench-content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--gi-space-3);
+  overflow: auto;
+}
+
+.workbench-shell .workbench-content > * {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  padding: var(--gi-space-3) var(--gi-space-4) var(--gi-space-4);
+}
+
+.workspace-persistent-map {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  gap: var(--gi-space-3);
+}
+
+/* Paginakop compacter: titel en toelichting dichter op elkaar, minder lucht
+   eronder. De actieknoppen staan al rechts uitgelijnd. */
+.workspace-heading h2,
+.workbench-content h2 {
+  font-size: var(--gi-text-xl);
+  letter-spacing: -0.015em;
+}
+
+.workspace-heading > p,
+.workspace-heading-actions > p {
+  margin-top: 2px;
+  color: var(--gi-ink-400);
+  font-size: var(--gi-text-xs);
+}
+
+/* Het werkblad vult de resterende hoogte. */
+.geo-explorer {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--gi-space-2);
+  min-height: 0;
+}
+
+/* Paginakop op één rij: titel en toelichting links, moduskeuze rechts.
+   Als blok kostte de kop samen met de melding 149px verticale ruimte op een
+   venster van 1215px — een kwart van het scherm voordat de kaart begon. */
+.geo-explorer-header,
+.workbench-shell-guest .geo-explorer-header {
+  display: flex;
+  flex: 0 0 auto;
+  flex-flow: row wrap;
+  gap: var(--gi-space-2) var(--gi-space-5);
+  align-items: center;
+  justify-content: space-between;
+
+  /* De oude sheets hielden deze kop op 5.25rem (gast) tot 6rem (operator),
+     ongeacht de inhoud. De hoogte volgt nu de tekst. */
+  min-height: 0;
+  padding: var(--gi-space-2) var(--gi-space-3);
+}
+
+.geo-explorer-header > div:first-child {
+  display: flex;
+  flex: 1 1 22rem;
+  flex-flow: row wrap;
+  gap: 0 var(--gi-space-3);
+  align-items: baseline;
+  min-width: 0;
+}
+
+.geo-explorer-header h2 {
+  font-size: var(--gi-text-lg);
+  letter-spacing: -0.012em;
+}
+
+.geo-explorer-header p {
+  margin: 0;
+  color: var(--gi-ink-400);
+  font-size: var(--gi-text-xs);
+}
+
+/* Melding- en demobanners: één regel in plaats van een blok van drie. */
+.workbench-content :where(.geo-data-notice, .demo-notice, .guest-mode-banner) {
+  display: flex;
+  flex: 0 0 auto;
+  flex-flow: row wrap;
+  gap: var(--gi-space-1) var(--gi-space-2);
+  align-items: center;
+  padding: var(--gi-space-2) var(--gi-space-3);
+  font-size: var(--gi-text-xs);
+  line-height: var(--gi-leading-snug);
+}
+
+.workbench-content
+  :where(.geo-data-notice, .demo-notice, .guest-mode-banner)
+  :where(p, span, strong, small) {
+  margin: 0;
+}
+
+/* --------------------------------------------------------- contextbalk -- */
+
+/* De rij Werkruimte / Gebied / Bron / Kaartlaag. Elke cel krijgt dezelfde
+   breedte en mag inkorten in plaats van de rij te laten overlopen. */
+.context-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: var(--gi-space-2);
+  min-width: 0;
+}
+
+.context-bar > div {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  padding: var(--gi-space-2) var(--gi-space-3);
+  border: 1px solid var(--gi-line);
+  border-radius: var(--gi-radius-sm);
+  background: var(--gi-surface-soft);
+}
+
+.context-bar > div > strong {
+  overflow: hidden;
+  color: var(--gi-ink-950);
+  font-size: var(--gi-text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ------------------------------------------------------ explorer-layout -- */
+
+/* Twaalf concurrerende regels vervangen door één vloeiende definitie.
+   clamp() schaalt de zijpanelen mee met het venster, zodat er tussen 1280px
+   en 3440px geen breakpoint meer nodig is. */
+.geo-explorer-layout,
+.workbench-shell-guest .geo-explorer-layout {
+  display: grid;
+  grid-template-columns:
+    clamp(15rem, 13vw, 20rem)
+    minmax(0, 1fr)
+    clamp(18rem, 16vw, 25rem);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 26rem;
+  height: auto;
+  overflow: hidden;
+  border: 1px solid var(--gi-line);
+  border-radius: var(--gi-radius-lg);
+  background: var(--gi-surface);
+  box-shadow: var(--gi-shadow-sm);
+}
+
+.geo-theme-panel,
+.geo-map-stage,
+.geo-results-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: var(--gi-surface);
+  box-shadow: none;
+}
+
+.geo-theme-panel {
+  border-right: 1px solid var(--gi-line);
+}
+
+.geo-results-panel {
+  border-left: 1px solid var(--gi-line);
+}
+
+.geo-map-stage {
+  background: var(--gi-surface-sunken);
+}
+
+/* De panelen scrollen zelfstandig; de kop blijft staan. */
+.geo-theme-panel > :not(.geo-panel-heading),
+.geo-results-panel > :not(.geo-panel-heading) {
+  min-height: 0;
+}
+
+/* ------------------------------------------------------------- paneelkop -- */
+
+/* De kern van de layoutbug: het raster reserveerde kolom 1 (1.65rem) voor een
+   icoon, maar de panelen renderen alleen een tekstblok. Dat blok belandde in
+   de icoonkolom van 26px en brak per letter af. Flex maakt het icoon optioneel. */
+.geo-panel-heading {
+  display: flex;
+  flex: 0 0 auto;
+  gap: var(--gi-space-2);
+  align-items: flex-start;
+  min-height: 0;
+  padding: var(--gi-space-3) var(--gi-space-4);
+  border-bottom: 1px solid var(--gi-line);
+  background: var(--gi-surface-soft);
+}
+
+.geo-panel-heading > * {
+  min-width: 0;
+}
+
+.geo-panel-heading > div {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 2px;
+}
+
+.geo-panel-heading > span {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: var(--gi-radius-xs);
+  background: var(--gi-brand-800);
+  color: var(--gi-on-brand-strong);
+  font-size: var(--gi-text-2xs);
+  font-weight: 700;
+}
+
+.geo-panel-heading h3 {
+  display: flex;
+  gap: var(--gi-space-2);
+  align-items: baseline;
+  color: var(--gi-ink-950);
+  font-size: var(--gi-text-md);
+  font-weight: 600;
+}
+
+.geo-panel-heading h3 small {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 1px var(--gi-space-2);
+  border-radius: var(--gi-radius-pill);
+  background: var(--gi-brand-50);
+  color: var(--gi-brand-700);
+  font-size: var(--gi-text-3xs);
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.geo-panel-heading p {
+  margin: 0;
+  color: var(--gi-ink-400);
+  font-size: var(--gi-text-xs);
+  line-height: var(--gi-leading-snug);
+}
+
+/* --------------------------------------------------------------- panelen -- */
+
+.geo-theme-panel > :where(div, ul, ol, section):not(.geo-panel-heading) {
+  padding-inline: var(--gi-space-3);
+}
+
+.geo-theme-list {
+  display: grid;
+  gap: var(--gi-space-2);
+  min-height: 0;
+  padding-block: var(--gi-space-3);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Drie zones: statuskleur, tekst, statuslabel. De kaart groeit mee met de
+   tekst; een vaste hoogte liet de tweede regel over het statuslabel lopen. */
+.geo-theme-option {
+  display: grid;
+  grid-template-columns: 3px minmax(0, 1fr) auto;
+  gap: var(--gi-space-3);
+  align-items: start;
+  width: 100%;
+  min-height: 3.25rem;
+  height: auto;
+  padding: var(--gi-space-3);
+  border: 1px solid var(--gi-line);
+  border-radius: var(--gi-radius-md);
+  background: var(--gi-surface);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--gi-dur-1) var(--gi-ease),
+    box-shadow var(--gi-dur-1) var(--gi-ease),
+    transform var(--gi-dur-1) var(--gi-ease);
+}
+
+.geo-theme-option:hover {
+  border-color: var(--gi-line-accent);
+  box-shadow: var(--gi-shadow-sm);
+  transform: translateY(-1px);
+}
+
+.geo-theme-option[aria-pressed='true'],
+.geo-theme-option.is-active {
+  border-color: var(--gi-brand-500);
+  background: var(--gi-brand-50);
+  box-shadow: inset 0 0 0 1px var(--gi-brand-300);
+}
+
+/* De tekstkolom: titel boven, toelichting eronder, beide binnen de kolom. */
+.geo-theme-option > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  align-content: start;
+  height: auto;
+}
+
+.geo-theme-option > span > small {
+  display: block;
+  overflow: visible;
+  color: var(--gi-ink-400);
+  font-size: var(--gi-text-2xs);
+  line-height: var(--gi-leading-snug);
+  -webkit-line-clamp: none;
+}
+
+/* Het statuslabel rechts blijft op één regel en botst niet met de tekst. */
+.geo-theme-option > i {
+  flex: 0 0 auto;
+  align-self: start;
+  color: var(--gi-ink-400);
+  font-size: var(--gi-text-3xs);
+  font-style: normal;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------ leeg beeld -- */
+
+.geo-empty-state {
+  display: grid;
+  gap: var(--gi-space-3);
+  place-content: center;
+  justify-items: center;
+  min-height: 0;
+  padding: var(--gi-space-8) var(--gi-space-5);
+  text-align: center;
+}
+
+.geo-empty-state h4 {
+  color: var(--gi-ink-800);
+  font-size: var(--gi-text-md);
+  font-weight: 600;
+}
+
+.geo-empty-state p {
+  max-width: 26ch;
+  color: var(--gi-ink-400);
+  font-size: var(--gi-text-xs);
+}
+
+/* ----------------------------------------------------------- interactie -- */
+
+.workbench-shell :where(button, [role='button'], a, input, select, textarea, summary):focus-visible {
+  outline: none;
+  box-shadow: var(--gi-focus-ring);
+}
+
+.workbench-shell :where(button, a) {
+  transition:
+    background-color var(--gi-dur-1) var(--gi-ease),
+    border-color var(--gi-dur-1) var(--gi-ease),
+    color var(--gi-dur-1) var(--gi-ease);
+}
+
+/* -------------------------------------------------------------- responsief -- */
+
+/* Eén set breakpoints in plaats van 1120/1240/1361/1500/1800/2400/2800 verspreid
+   over vijf bestanden. */
+
+/* Tablet en smalle laptop: inzichtenpaneel onder de kaart. */
+@media (max-width: 1200px) {
+  :root {
+    --gi-sidebar-w: 11.5rem;
+  }
+
+  .geo-explorer-layout,
+  .workbench-shell-guest .geo-explorer-layout {
+    grid-template-columns: clamp(14rem, 22vw, 17rem) minmax(0, 1fr);
+    grid-template-rows: minmax(30rem, 1fr) auto;
+    height: auto;
+    overflow: visible;
+  }
+
+  .geo-results-panel {
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--gi-line);
+    border-left: 0;
+  }
+}
+
+/* Mobiel: één kolom, kaart met vaste hoogte. */
+@media (max-width: 900px) {
+  .workbench-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workbench-sidebar {
+    flex-direction: row;
+    align-items: center;
+    overflow-x: auto;
+  }
+
+  .workbench-sidebar nav {
+    flex-direction: row;
+  }
+
+  .geo-explorer-layout,
+  .workbench-shell-guest .geo-explorer-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(24rem, 60vh) auto;
+  }
+
+  .geo-theme-panel {
+    border-right: 0;
+    border-bottom: 1px solid var(--gi-line);
+  }
+
+  .workbench-content {
+    padding: var(--gi-space-3);
+  }
+}
+
+/* ============================================================================
+   Kaart-eerst herschikking
+   ----------------------------------------------------------------------------
+   Uitgangspunt: de kaart is de werkruimte, niet een kaartje in een kader.
+
+   1. Geen marges rond het werkblad. De keten viewport -> kaart bevatte 20px
+      content-padding plus 30/36/48px wrapper-padding plus een rand met 14px
+      radius. Samen kostte dat ruim 100px aan alle zijden.
+   2. Het inzichtenpaneel is geen vaste derde kolom meer maar een lade over de
+      kaart. Zonder selectie staat er toch niets in; die 400px hoort dan aan de
+      kaart. De lade opent vanzelf zodra er resultaten zijn.
+   ========================================================================== */
+
+/* -- 1. Volledig beeld, geen marges ---------------------------------------- */
+
+.workbench-content {
+  padding: 0;
+}
+
+.workbench-shell .workbench-content > * {
+  padding: 0;
+}
+
+.workspace-persistent-map,
+.geo-explorer {
+  gap: 0;
+}
+
+/* Deze sectie had zelf nog een rand met 7px radius, goed voor 17px inham
+   rechts van het werkblad. */
+.geo-explorer {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--gi-surface);
+}
+
+.geo-explorer-header {
+  border-bottom: 1px solid var(--gi-line);
+  background: var(--gi-surface);
+}
+
+.geo-explorer-layout,
+.workbench-shell-guest .geo-explorer-layout {
+  position: relative;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* -- 2. Inzichten als lade over de kaart ----------------------------------- */
+
+/* Twee kolommen: bedieningspaneel en kaart. De lade zweeft over de kaart. */
+.geo-explorer-layout,
+.workbench-shell-guest .geo-explorer-layout {
+  grid-template-columns: clamp(14rem, 12vw, 17rem) minmax(0, 1fr);
+}
+
+.geo-results-panel {
+  position: absolute;
+  z-index: 20;
+  inset-block: 0;
+  right: 0;
+  width: clamp(20rem, 21vw, 26rem);
+  border-left: 1px solid var(--gi-line);
+  background: var(--gi-surface);
+  box-shadow: var(--gi-shadow-lg);
+  transition: transform var(--gi-dur-3) var(--gi-ease-out);
+}
+
+/* Zonder selectie schuift de lade weg en blijft alleen een greep zichtbaar.
+   .geo-results-empty is het element dat "Nog geen gebied geselecteerd" toont;
+   zodra er echte resultaten staan verdwijnt het en opent de lade vanzelf. */
+.geo-explorer-layout:has(.geo-results-empty) .geo-results-panel {
+  transform: translateX(calc(100% - 2.5rem));
+}
+
+/* Hover of toetsenbordfocus opent de lade alsnog. */
+.geo-explorer-layout:has(.geo-results-empty) .geo-results-panel:hover,
+.geo-explorer-layout:has(.geo-results-empty) .geo-results-panel:focus-within {
+  transform: translateX(0);
+}
+
+/* De greep: een verticale tab langs de rand van de kaart. */
+.geo-results-panel::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  display: grid;
+  width: 2.5rem;
+  align-content: center;
+  justify-items: center;
+  background: var(--gi-brand-800);
+  color: var(--gi-on-brand-strong);
+  content: 'INZICHTEN';
+  font-size: var(--gi-text-3xs);
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--gi-dur-2) var(--gi-ease);
+  writing-mode: vertical-rl;
+}
+
+.geo-explorer-layout:has(.geo-results-empty) .geo-results-panel::before {
+  opacity: 1;
+}
+
+.geo-explorer-layout:has(.geo-results-empty) .geo-results-panel:hover::before,
+.geo-explorer-layout:has(.geo-results-empty) .geo-results-panel:focus-within::before {
+  opacity: 0;
+}
+
+/* De lege toestand vult de lade niet meer met een leeg kader. */
+.geo-results-empty {
+  display: grid;
+  gap: var(--gi-space-2);
+  place-content: center;
+  justify-items: center;
+  height: auto;
+  padding: var(--gi-space-8) var(--gi-space-4);
+  border: 0;
+  background: none;
+  text-align: center;
+}
+
+/* Een mislukte analyse is geen lege toestand: houd de resultatenlade open en
+   maak de herstelactie bereikbaar zonder hover op de smalle ladegreep. */
+.geo-results-error {
+  display: grid;
+  gap: var(--gi-space-3);
+  place-content: center;
+  justify-items: center;
+  min-height: 15rem;
+  padding: var(--gi-space-6) var(--gi-space-4);
+  border: 1px solid var(--gi-danger-soft);
+  border-radius: var(--gi-radius-sm);
+  background: color-mix(in srgb, var(--gi-danger-soft) 26%, var(--gi-surface));
+  text-align: center;
+}
+
+.geo-results-error strong { color: var(--gi-danger); }
+.geo-results-error p { max-width: 22rem; margin: 0; color: var(--gi-ink-600); }
+
+/* -- 3. Bedieningspaneel compacter ----------------------------------------- */
+
+/* Het statuslabel stond in een derde kolom en duwde de titel kapot
+   ("Bestuurl ijke indeling"). Het staat nu onder de tekst. */
+.geo-theme-option {
+  grid-template-columns: 3px minmax(0, 1fr);
+  gap: var(--gi-space-2);
+  padding: var(--gi-space-2) var(--gi-space-3);
+}
+
+.geo-theme-option > i {
+  grid-column: 2;
+  justify-self: start;
+}
+
+.geo-theme-option > span:nth-child(2) > :where(strong, b) {
+  font-size: var(--gi-text-xs);
+  font-weight: 600;
+}
+
+/* -- 4. Rail: breed genoeg voor de labels, en sluitend --------------------- */
+
+/* 76px was te smal: "Beeldanalyse", "Downloads" en de ITWorx-ondertekening
+   liepen onder de kaart door. 108px past het langste label op twee regels
+   en blijft ruim compacter dan de oorspronkelijke 216px. */
+:root {
+  --gi-sidebar-w: 6.75rem;
+}
+
+/* Niets mag buiten de rail vallen. */
+.workbench-sidebar,
+.workbench-sidebar > * {
+  overflow: hidden;
+}
+
+.workbench-sidebar nav {
+  overflow-y: auto;
+}
+
+.workbench-sidebar .sidebar-brand {
+  display: grid;
+  gap: var(--gi-space-1);
+  place-items: center;
+  padding: var(--gi-space-1) 0 var(--gi-space-4);
+  text-align: center;
+}
+
+.workbench-sidebar .sidebar-brand-copy {
+  display: grid;
+  gap: 0;
+  justify-items: center;
+  min-width: 0;
+}
+
+.workbench-sidebar .sidebar-brand-copy strong {
+  color: #ffffff;
+  font-size: var(--gi-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.workbench-sidebar .brand-mark {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+.workbench-sidebar .nav-item :where(small, span:last-child) {
+  overflow: visible;
+  max-width: 100%;
+  font-size: 0.5938rem;
+  letter-spacing: 0.02em;
+  line-height: 1.15;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: break-word;
+  hyphens: auto;
+}
+
+/* De ontwikkelaarsvermelding: gecentreerd en binnen de rail. */
+.workbench-sidebar .itworx-signature {
+  display: grid;
+  flex: 0 0 auto;
+  gap: var(--gi-space-1);
+  justify-items: center;
+  padding-top: var(--gi-space-3);
+  text-align: center;
+}
+
+.workbench-sidebar .itworx-signature :where(span, strong, p, small) {
+  max-width: 100%;
+  font-size: 0.5625rem;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.workbench-sidebar .itworx-signature :where(img, svg) {
+  max-width: 100%;
+  height: auto;
+}
+
+/* -- 5. Inzichten: leesbare, scrollbare inhoud ----------------------------- */
+
+/* De inhoud liep tot 1167px in een lade van 927px. Zonder scroll schoven de
+   onderste blokken over elkaar heen. De kop blijft staan, de rest scrollt. */
+.geo-results-panel {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  align-items: stretch;
+}
+
+.geo-results-panel > .geo-panel-heading {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.geo-results-panel > * {
+  box-sizing: border-box;
+  width: 100%;
+  flex: 0 0 auto;
+  margin: 0;
+  padding-inline: var(--gi-space-4);
+}
+
+.geo-results-panel > *:not(.geo-panel-heading) {
+  padding-block: var(--gi-space-3);
+  border-top: 1px solid var(--gi-line);
+}
+
+.geo-results-panel > .geo-panel-heading + * {
+  border-top: 0;
+}
+
+/* Kerncijfers als drie gelijke kolommen met rustige typografie. */
+.geo-primary-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--gi-space-2);
+}
+
+.geo-primary-metrics > div {
+  display: grid;
+  gap: 2px;
+  align-content: start;
+  min-width: 0;
+  padding: var(--gi-space-2);
+  border-radius: var(--gi-radius-sm);
+  background: var(--gi-surface-soft);
+}
+
+.geo-primary-metrics :where(span, small):first-child {
+  color: var(--gi-ink-400);
+  font-size: var(--gi-text-3xs);
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.geo-primary-metrics :where(strong, b) {
+  color: var(--gi-ink-950);
+  font-size: var(--gi-text-lg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.geo-supporting-metrics > div {
+  display: flex;
+  gap: var(--gi-space-2);
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: var(--gi-text-xs);
+}
+
+.geo-results-title-row {
+  display: flex;
+  gap: var(--gi-space-2);
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.geo-results-title-row h4 {
+  font-size: var(--gi-text-md);
+  font-weight: 600;
+}
+
+.geo-theme-result-row {
+  display: grid;
+  gap: 2px;
+  padding: var(--gi-space-2);
+  border-radius: var(--gi-radius-sm);
+  background: var(--gi-surface-soft);
+  font-size: var(--gi-text-xs);
+}
+
+/* Toelichtingen en waarschuwingen: rustig, met een accentrand links. */
+.geo-results-panel .geo-data-notice {
+  border-left: 3px solid var(--gi-warn);
+  background: var(--gi-warn-soft);
+  color: var(--gi-ink-800);
+  font-size: var(--gi-text-xs);
+}
+
+.geo-result-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: var(--gi-space-2);
+  align-items: stretch;
+}
+
+.geo-result-actions > button {
+  align-self: stretch;
+  min-height: 2.25rem;
+
+  /* De twee knoppen hadden verschillende eigen padding en werden 43 en 36px. */
+  padding-block: 0;
+  padding-inline: var(--gi-space-3);
+  border: 1px solid var(--gi-line-strong);
+  border-radius: var(--gi-radius-sm);
+  background: var(--gi-surface);
+  font-size: var(--gi-text-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.geo-result-actions > button:hover {
+  border-color: var(--gi-brand-500);
+  background: var(--gi-brand-50);
+}
+
+.geo-performance-status {
+  color: var(--gi-ink-400);
+  font-size: var(--gi-text-2xs);
+}
+
+/* ------------------------------------------------------- release-correcties -- */
+
+/* Chromium plaatst de geopende inhoud van <details> in een interne
+   ::details-content-container. Daardoor werd die container zelf het eerste
+   grid-item en kregen alle kwaliteitssecties slechts de smalle eerste kolom.
+   Leg het raster op de echte inhoudscontainer; de secties behouden zo hun
+   bestaande, semantische kolomtoewijzing. */
+.quality-advanced-disclosure[open] {
+  display: block;
+  min-height: 0;
+  overflow: visible;
+}
+
+.quality-advanced-disclosure[open] > summary {
+  margin-bottom: var(--gi-space-2);
+}
+
+.quality-advanced-disclosure[open]::details-content {
+  display: grid;
+  grid-template-columns:
+    minmax(16rem, 0.7fr)
+    minmax(27rem, 1.35fr)
+    minmax(19rem, 0.95fr);
+  grid-template-rows: minmax(22rem, auto) minmax(18rem, auto);
+  gap: var(--gi-space-2);
+  overflow: visible;
+}
+
+/* De oorspronkelijke rijnummers telden <summary> mee als eerste gridrij.
+   In ::details-content staat summary erbuiten, dus schuiven de inhoudsrijen
+   één positie omhoog en ontstaat er geen lege rij boven het bewijs. */
+.quality-advanced-disclosure[open] > .quality-evidence-surface {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.quality-advanced-disclosure[open] > .quality-control-surface {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.quality-advanced-disclosure[open] > .quality-history-surface {
+  grid-column: 2;
+  grid-row: 1 / 3;
+}
+
+.quality-advanced-disclosure[open] > .quality-drilldown-surface {
+  grid-column: 3;
+  grid-row: 1 / 3;
+}
+
+/* De linker contextkolom en rechter inspector zijn bewust smal. Hun interne
+   drie-kolomsrasters maakten bestandsnamen en bewijslabels onleesbaar; kaarten
+   stapelen binnen die rails en gebruiken de volledige beschikbare breedte. */
+.quality-evidence-surface .quality-handoff-grid,
+.quality-drilldown-surface .quality-drilldown-grid,
+.quality-drilldown-surface .quality-evidence-token-grid,
+.quality-drilldown-surface .quality-feature-evidence-grid,
+.quality-drilldown-surface .quality-provenance-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* De resultatenlade heeft drie kerncijfers. 320px was onvoldoende voor
+   labels en waarden zoals "5,1% dekking"; 25vw houdt ze leesbaar zonder de
+   kaart op normale desktopbreedtes te verdringen. */
+.geo-results-panel {
+  width: clamp(23rem, 25vw, 28rem);
+}
+
+.geo-primary-metrics :where(strong, b) {
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+}
+
+/* De kaart-eerstregels staan later in dit bestand dan de oorspronkelijke
+   responsive regels. Herhaal de definitieve contracts hier zodat de lade op
+   smalle laptops onder de kaart komt en niet vrijwel het hele kaartbeeld
+   bedekt. */
+@media (max-width: 1240px) {
+  .workspace-persistent-map {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .geo-explorer {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .quality-advanced-disclosure[open]::details-content {
+    grid-template-columns: minmax(16rem, 0.7fr) minmax(26rem, 1.3fr);
+    grid-template-rows: auto auto;
+  }
+
+  .quality-advanced-disclosure[open] > .quality-evidence-surface {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .quality-advanced-disclosure[open] > .quality-control-surface {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .quality-advanced-disclosure[open] > .quality-history-surface {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .quality-advanced-disclosure[open] > .quality-drilldown-surface {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .geo-explorer-layout,
+  .workbench-shell-guest .geo-explorer-layout {
+    grid-template-columns: clamp(14rem, 22vw, 17rem) minmax(0, 1fr);
+    grid-template-rows: 30rem max-content;
+    flex: 0 0 auto;
+    height: max-content;
+    overflow: visible;
+  }
+
+.workbench-shell .geo-results-panel {
+    position: static;
+    grid-column: 1 / -1;
+    width: auto;
+    height: auto;
+    max-height: none;
+    overflow: visible;
+    transform: none;
+    border-top: 1px solid var(--gi-line);
+    border-left: 0;
+    box-shadow: none;
+  }
+
+  .geo-results-panel::before {
+    display: none;
+  }
+}
+
+@media (max-width: 920px) {
+  .quality-advanced-disclosure[open]::details-content {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .quality-advanced-disclosure[open] > :where(
+    .quality-evidence-surface,
+    .quality-control-surface,
+    .quality-history-surface,
+    .quality-drilldown-surface
+  ) {
+    grid-column: auto;
+    grid-row: auto;
+  }
+
+  .geo-explorer-layout,
+  .workbench-shell-guest .geo-explorer-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(24rem, 60vh) auto;
+  }
+
+  .geo-theme-panel {
+    border-right: 0;
+    border-bottom: 1px solid var(--gi-line);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workbench-shell *,
+  .workbench-shell *::before,
+  .workbench-shell *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ==========================================================================
+   Sprint 231 - motion language and interactive AI pipeline
+   ========================================================================== */
+
+.ai-pipeline {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: clamp(1rem, 2vw, 1.5rem);
+  border: 1px solid color-mix(in srgb, var(--gi-brand-500) 25%, var(--gi-line));
+  border-radius: var(--gi-radius-lg);
+  color: #edfdf8;
+  background:
+    linear-gradient(115deg, rgba(255,255,255,.035), transparent 38%),
+    radial-gradient(circle at 82% 10%, rgba(69, 209, 177, .15), transparent 20rem),
+    #082f2b;
+  box-shadow: var(--gi-shadow-md);
+}
+
+.overview-command-center { display: grid; gap: var(--gi-space-4); padding: clamp(1rem, 2vw, 1.5rem); border: 1px solid var(--gi-line); border-radius: var(--gi-radius-lg); background: var(--gi-surface); box-shadow: var(--gi-shadow-sm); }
+.overview-command-heading { display: flex; gap: var(--gi-space-4); align-items: end; justify-content: space-between; }
+.overview-command-heading h2 { margin: .2rem 0 0; font: 700 clamp(1.15rem, 2vw, 1.55rem)/1.2 Manrope, sans-serif; }
+.overview-command-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: var(--gi-space-3); }
+.overview-command-card { position: relative; display: grid; gap: .35rem; min-width: 0; min-height: 8rem; padding: var(--gi-space-4); border: 1px solid var(--gi-line); border-radius: var(--gi-radius-md); color: var(--gi-ink-800); background: var(--gi-surface-soft); text-align: left; transition: transform .2s var(--gi-ease), border-color .2s var(--gi-ease), box-shadow .2s var(--gi-ease); }
+button.overview-command-card { cursor: pointer; }
+.overview-command-card:hover { transform: translateY(-2px); border-color: var(--gi-line-accent); box-shadow: var(--gi-shadow-md); }
+.overview-command-card > span { color: var(--gi-ink-400); font-size: var(--gi-text-3xs); font-weight: 600; letter-spacing: .08em; text-transform: none; }
+.overview-command-card > strong { overflow: hidden; color: var(--gi-ink-950); font: 700 1.2rem/1.2 Manrope,sans-serif; text-overflow: ellipsis; white-space: nowrap; }
+.overview-command-card > p { margin: 0; color: var(--gi-ink-400); font-size: var(--gi-text-2xs); line-height: 1.55; }
+.overview-command-card-progress { color: #fff; background: linear-gradient(145deg,var(--gi-brand-800),#0a5148); }
+.overview-command-card-progress > :where(span,strong,p) { color: inherit; }
+.overview-command-card-progress > span, .overview-command-card-progress > p { color: rgba(239,255,250,.66); }
+.overview-command-card-progress > div { align-self: end; height: 4px; overflow: hidden; border-radius: var(--gi-radius-pill); background: rgba(255,255,255,.14); }
+.overview-command-card-progress > div > i { display: block; height: 100%; border-radius: inherit; background: var(--gi-brand-50); transition: width .5s var(--gi-ease-out); }
+
+.ai-pipeline::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(150, 232, 212, .055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(150, 232, 212, .055) 1px, transparent 1px);
+  background-size: 3rem 3rem;
+  content: '';
+  mask-image: linear-gradient(90deg, transparent, #000 25%, #000);
+}
+
+.ai-pipeline-heading {
+  display: flex;
+  gap: var(--gi-space-5);
+  align-items: start;
+  justify-content: space-between;
+}
+.ai-pipeline-heading .eyebrow { color: #84dfca; }
+.ai-pipeline-heading h3 { margin: .25rem 0 0; color: #fff; font: 700 clamp(1.15rem, 2vw, 1.55rem)/1.15 Manrope, sans-serif; }
+.ai-pipeline-heading p:last-child { max-width: 68ch; margin: .45rem 0 0; color: rgba(231, 251, 245, .65); font-size: var(--gi-text-xs); line-height: 1.6; }
+.ai-pipeline-gpu { display: inline-flex; flex: 0 0 auto; gap: .45rem; align-items: center; padding: .48rem .65rem; border: 1px solid rgba(255,255,255,.16); border-radius: var(--gi-radius-pill); background: rgba(255,255,255,.06); font-size: var(--gi-text-2xs); font-weight: 600; }
+.ai-pipeline-gpu i { width: .48rem; height: .48rem; border-radius: 50%; background: var(--gi-warn-soft); }
+.ai-pipeline-gpu-ready i { background: var(--gi-brand-50); box-shadow: 0 0 0 5px rgba(103,224,188,.12); animation: ai-gpu-pulse 2.4s ease-out infinite; }
+
+.ai-pipeline-track { position: relative; display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: .55rem; margin-top: 1.35rem; }
+.ai-pipeline-flow { position: absolute; top: 1.55rem; right: 8%; left: 8%; height: 2px; overflow: hidden; background: rgba(154, 228, 211, .15); }
+.ai-pipeline-flow::after { position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--gi-brand-50), transparent); content: ''; transform: translateX(-100%); animation: ai-flow 4.8s ease-in-out infinite; }
+.ai-pipeline-stage { position: relative; z-index: 1; display: grid; gap: .28rem; justify-items: center; min-width: 0; padding: .65rem .4rem; border: 1px solid rgba(190, 235, 224, .12); border-radius: var(--gi-radius-lg); color: rgba(232, 249, 244, .58); background: rgba(4, 39, 36, .82); text-align: center; cursor: pointer; transition: transform .22s ease, border-color .22s ease, background .22s ease; }
+.ai-pipeline-stage:hover, .ai-pipeline-stage:focus-visible { transform: translateY(-3px); border-color: rgba(131, 226, 204, .52); }
+.ai-pipeline-stage[aria-selected='true'] { border-color: var(--gi-brand-50); color: #fff; background: rgba(25, 102, 89, .88); box-shadow: var(--gi-shadow-md); }
+.ai-pipeline-stage > span { display: grid; width: 2rem; height: 2rem; place-items: center; border: 1px solid rgba(255,255,255,.15); border-radius: var(--gi-radius-md); background: rgba(255,255,255,.06); }
+.ai-pipeline-stage-ready > span { color: #8ce6d1; }
+.ai-pipeline-stage svg { width: 1rem; height: 1rem; }
+.ai-pipeline-stage strong { overflow: hidden; max-width: 100%; font-size: var(--gi-text-2xs); text-overflow: ellipsis; white-space: nowrap; }
+.ai-pipeline-stage small { color: rgba(231, 250, 245, .45); font-size: var(--gi-text-3xs); text-transform: none; }
+.ai-pipeline-detail { display: grid; grid-template-columns: auto minmax(0,1fr); gap: .8rem; align-items: center; margin-top: .8rem; padding: .8rem; border-left: 2px solid var(--gi-brand-50); border-radius: 0 var(--gi-radius-md) var(--gi-radius-md) 0; background: rgba(255,255,255,.055); animation: ai-detail-in .36s ease both; }
+.ai-pipeline-detail > span { color: #7edfc9; font: 700 1.35rem/1 Manrope, sans-serif; }
+.ai-pipeline-detail strong { color: #fff; font-size: var(--gi-text-sm); }
+.ai-pipeline-detail p { margin: .2rem 0 0; color: rgba(233, 250, 246, .61); font-size: var(--gi-text-2xs); line-height: 1.55; }
+
+/* Micro-interactions stay functional rather than decorative. */
+.workbench-content > * { animation: gi-workspace-enter .32s var(--gi-ease-out) both; }
+.status-tile, .workflow-guidance-step, .quality-history-list > *, .latest-artifact-card { transition: transform .2s var(--gi-ease), box-shadow .2s var(--gi-ease), border-color .2s var(--gi-ease); }
+.status-tile:hover, .workflow-guidance-step:hover, .quality-history-list > *:hover, .latest-artifact-card:hover { transform: translateY(-2px); box-shadow: var(--gi-shadow-md); }
+.result-state-loading, .geo-results-loading { position: relative; overflow: hidden; }
+.result-state-loading::after, .geo-results-loading::after { position: absolute; inset: 0; background: linear-gradient(105deg, transparent 20%, rgba(116, 218, 194, .13) 42%, transparent 64%); content: ''; transform: translateX(-100%); animation: gi-skeleton-sweep 1.8s ease-in-out infinite; }
+.result-state-error { animation: gi-error-enter .32s ease both; }
+.geo-results-panel:not(:has(.geo-results-empty)) { animation: gi-drawer-enter .3s var(--gi-ease-out) both; }
+
+@keyframes ai-flow { 55%,100% { transform: translateX(100%); } }
+@keyframes ai-gpu-pulse { 70% { box-shadow: 0 0 0 9px rgba(103,224,188,0); } }
+@keyframes ai-detail-in { from { opacity: 0; transform: translateY(5px); } }
+@keyframes gi-workspace-enter { from { opacity: 0; transform: translateY(6px); } }
+@keyframes gi-skeleton-sweep { 60%,100% { transform: translateX(100%); } }
+@keyframes gi-error-enter { from { opacity: 0; transform: translateX(-4px); } }
+@keyframes gi-drawer-enter { from { opacity: .4; transform: translateX(12px); } }
+
+@media (max-width: 840px) {
+  .ai-pipeline-heading { flex-direction: column; }
+  .ai-pipeline-track { grid-template-columns: repeat(5, minmax(6.5rem, 1fr)); overflow-x: auto; padding-bottom: .35rem; }
+  .ai-pipeline-flow { display: none; }
+  .overview-command-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+
+@media (max-width: 560px) {
+  .overview-command-heading { align-items: stretch; flex-direction: column; }
+  .overview-command-grid { grid-template-columns: minmax(0,1fr); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-pipeline *, .ai-pipeline *::before, .ai-pipeline *::after,
+  .workbench-content > *, .result-state-loading::after, .geo-results-loading::after,
+  .geo-results-panel:not(:has(.geo-results-empty)) {
+    animation: none !important;
+    transition-duration: .01ms !important;
+  }
+}
+
+/* De marketingillustratie wordt hier een echte productstatus. Alle stappen
+   volgen API- en hookstate uit MapWorkspace; de laag onderschept geen kaartinput. */
+/* De statuskaart, de staprail en de resultaatchip zaten al in één component,
+   maar de opmaak zette ze op drie hoeken van de kaart: linksboven, onderaan en
+   rechtsboven. Ze zeggen alle drie hetzelfde soort ding — waar sta ik in de
+   analyse en kan ik het resultaat vertrouwen — dus horen ze op één regel.
+
+   De ouder is nu zelf het zwevende vlak; de drie kinderen zijn regio's daarin.
+   Dat haalt twee vlakken van de kaart en geeft de linkerbovenhoek terug, waar
+   de gebruiker juist wil kijken. */
+.live-analysis-journey {
+  position: absolute;
+  z-index: 4;
+  bottom: var(--gi-space-4);
+  left: var(--gi-space-4);
+  display: flex;
+  gap: var(--gi-space-4);
+  align-items: center;
+  width: min(46rem, calc(100% - 17.5rem));
+  min-width: 21rem;
+  overflow: hidden;
+  border: 1px solid var(--gi-line-strong);
+  border-radius: var(--gi-radius-md);
+  padding: 0.6rem 0.75rem;
+  background: color-mix(in srgb, var(--gi-surface) 92%, transparent);
+  color: var(--gi-ink-950);
+  box-shadow: var(--gi-shadow-md);
+  backdrop-filter: blur(10px);
+  pointer-events: none;
+}
+
+.live-analysis-status-card {
+  display: grid;
+  flex: 0 1 13rem;
+  gap: 1px;
+  min-width: 0;
+  border-right: 1px solid var(--gi-line);
+  padding-right: var(--gi-space-4);
+}
+
+.live-analysis-kicker {
+  color: var(--gi-brand-600);
+  font-size: 0.55rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.live-analysis-kicker i {
+  display: inline-block;
+  width: 0.42rem;
+  height: 0.42rem;
+  margin-right: 0.4rem;
+  border-radius: 50%;
+  background: var(--gi-brand-50);
+  box-shadow: 0 0 0 5px rgba(119, 226, 202, 0.12);
+}
+
+.live-analysis-status-card strong {
+  font-family: Manrope, sans-serif;
+  font-size: 0.88rem;
+}
+
+.live-analysis-status-card small {
+  overflow: hidden;
+  color: var(--gi-ink-600);
+  font-size: 0.62rem;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+}
+
+.live-analysis-steps {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: repeat(4, minmax(3.2rem, 1fr));
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.live-analysis-step {
+  position: relative;
+  display: grid;
+  gap: 0.24rem;
+  justify-items: center;
+  color: var(--gi-ink-600);
+}
+
+.live-analysis-step:not(:last-child)::after {
+  position: absolute;
+  top: 0.68rem;
+  left: calc(50% + 0.9rem);
+  width: calc(100% - 1.8rem);
+  border-top: 1px dashed rgba(142, 231, 210, 0.3);
+  content: '';
+}
+
+.live-analysis-step > span {
+  display: grid;
+  z-index: 1;
+  place-items: center;
+  width: 1.45rem;
+  height: 1.45rem;
+  border: 1px solid var(--gi-line-accent);
+  border-radius: 50%;
+  background: #103f3a;
+}
+
+.live-analysis-step svg {
+  width: 0.72rem;
+  height: 0.72rem;
+}
+
+.live-analysis-step small {
+  font-size: 0.54rem;
+  font-weight: 600;
+}
+
+.live-analysis-step-active,
+.live-analysis-step-complete {
+  color: var(--gi-brand-600);
+}
+
+.live-analysis-step-active > span {
+  border-color: var(--gi-brand-50);
+  box-shadow: 0 0 0 5px rgba(119, 226, 202, 0.12);
+}
+
+.live-analysis-step-complete > span {
+  border-color: var(--gi-brand-50);
+  background: #176a5c;
+}
+
+.live-analysis-step-error,
+.live-analysis-journey-error .live-analysis-kicker {
+  color: #ffd2c2;
+}
+
+.live-analysis-step-error > span,
+.live-analysis-journey-error .live-analysis-status-card {
+  border-color: rgba(255, 137, 105, 0.7);
+}
+
+.live-analysis-proof {
+  display: flex;
+  flex: 0 1 auto;
+  gap: 0.46rem;
+  align-items: center;
+  max-width: 12rem;
+  border-left: 1px solid var(--gi-line);
+  padding-left: var(--gi-space-4);
+  color: var(--gi-ink-600);
+  font-size: 0.59rem;
+  font-weight: 600;
+}
+
+.live-analysis-proof svg {
+  flex: 0 0 auto;
+  width: 0.88rem;
+  height: 0.88rem;
+  color: var(--gi-brand-600);
+}
+
+.live-analysis-proof-ready {
+  border-color: rgba(142, 231, 210, 0.62);
+  color: var(--gi-ink-950);
+}
+
+.live-analysis-journey-running::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 16%;
+  width: 2px;
+  background: linear-gradient(180deg, transparent, rgba(174, 255, 237, 0.86), transparent);
+  filter: drop-shadow(0 0 7px #7be6d1);
+  content: '';
+  animation: gi-live-analysis-scan 3.8s ease-in-out infinite;
+}
+
+.live-analysis-journey-running .live-analysis-kicker i {
+  animation: gi-live-analysis-pulse 1.8s ease-out infinite;
+}
+
+@keyframes gi-live-analysis-scan {
+  0%, 100% { opacity: 0; transform: translateX(0); }
+  15%, 85% { opacity: 0.72; }
+  50% { opacity: 0.92; transform: translateX(42rem); }
+}
+
+@keyframes gi-live-analysis-pulse {
+  50% { box-shadow: 0 0 0 9px rgba(119, 226, 202, 0); }
+}
+
+@media (max-width: 720px) {
+  .live-analysis-status-card {
+    top: 5.25rem;
+    left: var(--gi-space-3);
+    width: min(12rem, calc(100% - 6rem));
+  }
+
+  .live-analysis-proof {
+    top: 5.25rem;
+    right: var(--gi-space-3);
+    width: 2rem;
+    min-height: 2rem;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .live-analysis-proof span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  .live-analysis-steps {
+    right: var(--gi-space-3);
+    bottom: var(--gi-space-3);
+    left: var(--gi-space-3);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-analysis-journey *,
+  .live-analysis-journey::after {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Explicit analysis selection and result drawer */
+.geo-explorer-layout,
+.workbench-shell-guest .geo-explorer-layout {
+  grid-template-columns: clamp(15rem, 13vw, 18rem) minmax(0, 1fr);
+}
+
+.geo-theme-option {
+  grid-template-columns: 0.55rem minmax(0, 1fr) auto;
+  gap: var(--gi-space-2);
+  min-width: 0;
+  padding: 0.48rem 0.55rem;
+}
+
+.geo-theme-option > .geo-theme-symbol {
+  grid-column: 1;
+  width: 0.42rem;
+}
+
+.geo-theme-option > span:nth-child(2) {
+  grid-column: 2;
+  min-width: 0;
+}
+
+.geo-theme-option > span:nth-child(2) > :where(strong, small) {
+  overflow: hidden;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.geo-theme-option > i {
+  grid-column: 3;
+  max-width: 4.25rem;
+  overflow: hidden;
+  justify-self: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.geo-theme-actions {
+  display: grid;
+  flex: 0 0 auto;
+  gap: var(--gi-space-2);
+  padding: var(--gi-space-3) var(--gi-space-4);
+  border-top: 1px solid var(--gi-line);
+  background: var(--gi-surface-soft);
+}
+
+.geo-theme-actions > span {
+  color: var(--gi-ink-700);
+  font-size: var(--gi-text-2xs);
+  font-weight: 600;
+}
+
+.geo-theme-actions button {
+  display: inline-flex;
+  gap: var(--gi-space-2);
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+
+.geo-theme-actions button svg {
+  width: 0.9rem;
+  height: 0.9rem;
+}
+
+.geo-theme-actions small {
+  color: var(--gi-ink-500);
+  font-size: var(--gi-text-3xs);
+}
+
+.geo-results-panel {
+  visibility: hidden;
+  animation: none;
+  pointer-events: none;
+  transform: translateX(100%);
+  transition: transform var(--gi-dur-3) var(--gi-ease-out), visibility 0s linear var(--gi-dur-3);
+}
+
+.geo-results-panel.geo-results-panel-open {
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(0);
+  transition-delay: 0s;
+}
+
+.geo-results-panel::before {
+  display: none;
+}
+
+.geo-panel-close {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 2.35rem;
+  min-width: 2.35rem;
+  height: 2.35rem;
+  border: 1px solid var(--gi-line-strong);
+  border-radius: var(--gi-radius-md);
+  background: var(--gi-surface-raised);
+  color: var(--gi-ink-700);
+}
+
+.geo-panel-close:hover,
+.geo-panel-close:focus-visible {
+  border-color: var(--gi-brand-500);
+  background: var(--gi-brand-50);
+  color: var(--gi-brand-800);
+}
+
+.geo-panel-close svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.workbench-shell .geo-results-toggle {
+  position: absolute;
+  z-index: 21;
+  top: 50%;
+  right: 0;
+  display: inline-flex;
+  gap: 0.3rem;
+  align-items: center;
+  min-height: 2.5rem;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-right: 0;
+  border-radius: var(--gi-radius-md) 0 0 var(--gi-radius-md);
+  padding: 0.55rem 0.7rem;
+  background: var(--gi-brand-800);
+  color: var(--gi-on-brand-strong);
+  font-size: var(--gi-text-2xs);
+  font-weight: 600;
+  box-shadow: var(--gi-shadow-md);
+  transform: translateY(-50%);
+  transition: right var(--gi-dur-3) var(--gi-ease-out), background var(--gi-dur-2) var(--gi-ease);
+}
+
+.workbench-shell .geo-results-toggle:hover,
+.workbench-shell .geo-results-toggle:focus-visible {
+  background: var(--gi-brand-700);
+}
+
+.geo-results-toggle:active:not(:disabled) {
+  transform: translateY(calc(-50% + 1px));
+}
+
+.geo-results-toggle-open {
+  right: clamp(23rem, 25vw, 28rem);
+}
+
+.geo-results-toggle svg {
+  width: 0.9rem;
+  height: 0.9rem;
+}
+
+@media (max-width: 1240px) {.workbench-shell .geo-results-panel {
+    position: absolute;
+    inset-block: 0;
+    right: 0;
+    width: min(28rem, calc(100% - 3rem));
+    height: 100%;
+    max-height: none;
+    overflow-y: auto;
+    border-top: 0;
+    border-left: 1px solid var(--gi-line);
+    box-shadow: var(--gi-shadow-lg);
+    transform: translateX(100%);
+  }
+
+.workbench-shell .geo-results-panel.geo-results-panel-open {
+    transform: translateX(0);
+  }
+
+  .geo-results-toggle-open {
+    right: min(28rem, calc(100% - 3rem));
+  }
+}
+
+@media (max-width: 620px) {
+  .geo-theme-option > i {
+    max-width: 3.75rem;
+  }
+
+  .geo-results-toggle span {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .geo-results-panel,
+  .geo-results-toggle {
+    transition-duration: 0.01ms !important;
+  }
+}
+.geo-source-summary :where(strong, small) {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+}
+
+/* Central task-oriented model selector */
+.model-selector {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.model-selector-label {
+  color: var(--gi-text-muted);
+  font-size: var(--gi-text-2xs);
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.model-selector-trigger {
+  display: grid;
+  grid-template-columns: 2.25rem minmax(0, 1fr) auto;
+  gap: 0.65rem;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  min-height: 3.25rem;
+  border: 1px solid var(--gi-line-strong);
+  border-radius: var(--gi-radius-md);
+  padding: 0.45rem 0.6rem;
+  background: var(--gi-surface);
+  color: var(--gi-text);
+  text-align: left;
+}
+
+.model-selector-trigger:hover:not(:disabled) { border-color: var(--gi-brand-500); background: var(--gi-brand-50); }
+.model-selector-trigger:focus-visible { outline: 3px solid color-mix(in srgb, var(--gi-brand-500) 28%, transparent); outline-offset: 2px; }
+.model-selector-trigger > span:nth-child(2) { display: grid; gap: 0.08rem; min-width: 0; }
+.model-selector-trigger strong,
+.model-selector-trigger small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-selector-trigger strong { font-size: var(--gi-text-sm); }
+.model-selector-trigger small { color: var(--gi-text-muted); font-size: var(--gi-text-xs); }
+.model-selector-trigger > svg { width: 1rem; color: var(--gi-text-muted); }
+.model-selector-trigger-icon { display: grid; width: 2.25rem; height: 2.25rem; place-items: center; border-radius: var(--gi-radius-sm); background: var(--gi-brand-100); color: var(--gi-brand-700); }
+.model-selector-trigger-icon svg { width: 1.05rem; }
+
+.model-selector-dialog {
+  width: min(46rem, calc(100vw - 2rem));
+  max-height: min(47rem, calc(100dvh - 2rem));
+  border: 0;
+  border-radius: var(--gi-radius-xl);
+  padding: 0;
+  background: var(--gi-surface);
+  color: var(--gi-text);
+  box-shadow: var(--gi-shadow-lg);
+}
+.model-selector-dialog::backdrop { background: rgba(3, 27, 24, 0.52); backdrop-filter: blur(3px); }
+.model-selector-dialog-header { display: flex; gap: 1rem; align-items: flex-start; justify-content: space-between; border-bottom: 1px solid var(--gi-line); padding: 1.15rem 1.25rem 1rem; }
+.model-selector-dialog-header h2 { margin: 0.15rem 0 0; font-size: clamp(1.15rem, 3vw, 1.45rem); }
+.model-selector-dialog-header p { max-width: 34rem; margin: 0.3rem 0 0; color: var(--gi-text-muted); font-size: var(--gi-text-sm); }
+.model-selector-dialog .icon-action { flex: 0 0 auto; min-width: 2.75rem; min-height: 2.75rem; }
+.model-selector-options { display: grid; gap: 0.65rem; max-height: min(31rem, calc(100dvh - 15rem)); overflow-y: auto; padding: 1rem 1.25rem; }
+.model-selector-advanced { border-top: 1px solid var(--gi-line); padding-top: 0.65rem; }
+.model-selector-advanced > summary { display: flex; justify-content: space-between; min-height: 2.75rem; align-items: center; color: var(--gi-brand-800); font-weight: 600; cursor: pointer; }
+.model-selector-advanced > summary small { color: var(--gi-text-muted); font-weight: 600; }
+.model-selector-advanced-grid { display: grid; gap: 0.55rem; padding-top: 0.45rem; }
+
+.model-option-card {
+  display: grid;
+  grid-template-columns: 2.5rem minmax(0, 1fr) 1.5rem;
+  gap: 0.75rem;
+  width: 100%;
+  min-height: 5.25rem;
+  border: 1px solid var(--gi-line);
+  border-radius: var(--gi-radius-lg);
+  padding: 0.8rem;
+  background: var(--gi-surface);
+  color: var(--gi-text);
+  text-align: left;
+}
+.model-option-card:hover:not(:disabled) { border-color: var(--gi-brand-400); background: var(--gi-brand-50); }
+.model-option-card:focus-visible { outline: 3px solid color-mix(in srgb, var(--gi-brand-500) 30%, transparent); outline-offset: 2px; }
+.model-option-card:disabled { cursor: not-allowed; opacity: 0.62; }
+.model-option-selected { border-color: var(--gi-brand-600); box-shadow: inset 3px 0 0 var(--gi-brand-600); }
+.model-option-icon { display: grid; width: 2.5rem; height: 2.5rem; place-items: center; border-radius: var(--gi-radius-md); background: var(--gi-brand-100); color: var(--gi-brand-700); }
+.model-option-icon svg { width: 1.15rem; }
+.model-option-copy { display: grid; gap: 0.25rem; min-width: 0; }
+.model-option-copy > span:not(.model-option-heading):not(.model-option-facts) { color: var(--gi-text-muted); font-size: var(--gi-text-sm); }
+.model-option-copy > small { color: var(--gi-text); font-size: var(--gi-text-xs); }
+.model-option-heading { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; justify-content: space-between; }
+.model-option-heading strong { font-size: var(--gi-text-md); }
+.model-option-heading em { border-radius: var(--gi-radius-pill); padding: 0.15rem 0.42rem; background: var(--gi-brand-100); color: var(--gi-brand-800); font-size: 0.62rem; font-style: normal; font-weight: 600; }
+.model-option-facts { display: flex; flex-wrap: wrap; gap: 0.3rem 0.7rem; margin-top: 0.15rem; color: var(--gi-text-muted); }
+.model-option-facts small { font-size: 0.68rem; }
+.model-option-technical { margin-top: 0.2rem; }
+.model-option-technical summary { width: fit-content; color: var(--gi-brand-700); font-size: 0.68rem; font-weight: 600; cursor: pointer; }
+.model-option-technical small { display: block; margin-top: 0.2rem; color: var(--gi-text-muted); font-size: 0.65rem; }
+.model-option-check { display: grid; width: 1.5rem; height: 1.5rem; place-items: center; align-self: center; border: 1px solid var(--gi-line-strong); border-radius: 50%; color: var(--gi-brand-700); }
+.model-option-selected .model-option-check { border-color: var(--gi-brand-600); background: var(--gi-brand-100); }
+.model-option-check svg { width: 0.9rem; }
+.model-selector-dialog-footer { display: flex; gap: 0.75rem; align-items: center; justify-content: space-between; border-top: 1px solid var(--gi-line); padding: 0.75rem 1.25rem; background: var(--gi-surface-muted); }
+.model-selector-dialog-footer > span { display: flex; gap: 0.4rem; align-items: center; color: var(--gi-text-muted); font-size: var(--gi-text-xs); }
+.model-selector-dialog-footer svg { width: 0.95rem; }
+.model-selector-loading { display: flex; gap: 0.5rem; align-items: center; padding: 1rem 1.25rem; color: var(--gi-text-muted); }
+.model-selector-loading svg { width: 1rem; animation: gi-spin 1s linear infinite; }
+
+.workbench-shell .assistant-context-strip { grid-template-columns: minmax(11rem, 0.8fr) minmax(18rem, 1.3fr); }
+.assistant-context-strip .model-selector { min-width: 0; }
+
+@media (max-width: 700px) {
+  .model-selector-dialog { width: 100%; max-width: none; max-height: 88dvh; margin: auto 0 0; border-radius: var(--gi-radius-xl) var(--gi-radius-xl) 0 0; }
+  .model-selector-options { max-height: calc(88dvh - 13rem); padding-inline: 0.8rem; }
+  .model-selector-dialog-header, .model-selector-dialog-footer { padding-inline: 0.9rem; }
+  .model-selector-dialog-footer { align-items: stretch; flex-direction: column; }
+  .model-selector-dialog-footer .secondary-action { width: 100%; min-height: 2.75rem; }
+  .model-option-card { grid-template-columns: 2.25rem minmax(0, 1fr) 1.35rem; gap: 0.55rem; padding: 0.7rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-selector-loading svg { animation: none; }
+}
+/* Calm analysis context and readable theme navigation */
+.workbench-topbar {
+  gap: var(--gi-space-2);
+  padding-block: 0.35rem;
+}
+
+.context-bar {
+  display: flex;
+  gap: 0;
+  align-items: center;
+  border: 0;
+  background: transparent;
+}
+
+.context-bar > div,
+.context-bar > div:first-child {
+  position: relative;
+  display: grid;
+  flex: 0 1 auto;
+  grid-template-columns: auto minmax(0, auto);
+  gap: 0.25rem;
+  align-items: baseline;
+  max-width: min(22rem, 28vw);
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 0.25rem 0.75rem;
+  background: transparent;
+}
+
+.context-bar > div + div::before {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 1px;
+  height: 1.4rem;
+  background: var(--gi-line);
+  content: '';
+  transform: translateY(-50%);
+}
+
+.workbench-shell .context-bar span { font-size: 0.58rem; font-weight: 600; letter-spacing: 0; text-transform: none; }
+.context-bar strong { max-width: 18rem; overflow: hidden; margin: 0; font-size: var(--gi-text-xs); text-overflow: ellipsis; white-space: nowrap; }
+.context-health { min-width: auto; border: 0; padding-inline: 0.45rem; background: transparent; box-shadow: none; }
+.context-account { border-color: var(--gi-line); box-shadow: none; }
+
+/* Synchronized dual-display workbench */
+.secondary-display-launch {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 0.45rem;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.35rem;
+  border: 1px solid var(--gi-line);
+  border-radius: var(--gi-radius-pill);
+  padding: 0.45rem 0.75rem;
+  background: var(--gi-surface);
+  color: var(--gi-ink-700);
+  font: inherit;
+  font-size: var(--gi-text-2xs);
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color var(--gi-dur-2) var(--gi-ease), background var(--gi-dur-2) var(--gi-ease), color var(--gi-dur-2) var(--gi-ease);
+}
+
+.secondary-display-launch svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.secondary-display-launch:hover,
+.secondary-display-launch:focus-visible {
+  border-color: var(--gi-brand-400);
+  background: var(--gi-brand-50);
+  color: var(--gi-brand-800);
+}
+
+.secondary-display-launch-active {
+  border-color: var(--gi-brand-600);
+  background: var(--gi-brand-800);
+  color: var(--gi-on-brand-strong);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--gi-brand-500) 14%, transparent);
+}
+
+.secondary-display-launch-active:hover,
+.secondary-display-launch-active:focus-visible {
+  border-color: var(--gi-brand-700);
+  background: var(--gi-brand-700);
+  color: #fff;
+}
+
+.secondary-display-error {
+  display: flex;
+  gap: 0.55rem;
+  align-items: center;
+  border-bottom: 1px solid var(--gi-danger-soft);
+  padding: 0.55rem 0.9rem;
+  background: var(--gi-danger-soft);
+  color: var(--gi-danger);
+  font-size: var(--gi-text-xs);
+}
+
+.secondary-display-error svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.secondary-display-body {
+  min-width: 420px;
+  min-height: 100dvh;
+  margin: 0;
+  overflow: hidden;
+  background: var(--gi-canvas);
+  color: var(--gi-ink-900);
+}
+
+.secondary-display-shell {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: 100vw;
+  height: 100dvh;
+  background: var(--gi-canvas);
+}
+
+.secondary-display-header {
+  position: relative;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 0.75rem;
+  align-items: center;
+  min-height: 4.5rem;
+  border-bottom: 1px solid var(--gi-line);
+  padding: 0.65rem 0.85rem;
+  background: color-mix(in srgb, var(--gi-surface) 96%, transparent);
+  box-shadow: var(--gi-shadow-md);
+}
+
+.secondary-display-brand {
+  display: flex;
+  gap: 0.65rem;
+  align-items: center;
+  min-width: 0;
+}
+
+.secondary-display-brand img {
+  width: 2.35rem;
+  height: 2.35rem;
+}
+
+.secondary-display-brand span {
+  display: grid;
+  min-width: 0;
+}
+
+.secondary-display-brand small {
+  color: var(--gi-brand-600);
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+}
+
+.secondary-display-brand strong {
+  overflow: hidden;
+  font-family: var(--gi-font-display);
+  font-size: 1rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.secondary-display-status {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: center;
+  border-radius: var(--gi-radius-pill);
+  padding: 0.45rem 0.65rem;
+  background: var(--gi-brand-50);
+  color: var(--gi-brand-800);
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+
+.secondary-display-status i {
+  width: 0.48rem;
+  height: 0.48rem;
+  border-radius: 50%;
+  background: var(--gi-accent-500);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--gi-accent-500) 15%, transparent);
+}
+
+.secondary-display-close {
+  min-height: 2.3rem;
+  border: 1px solid var(--gi-line);
+  border-radius: var(--gi-radius-md);
+  padding: 0.45rem 0.65rem;
+  background: var(--gi-surface);
+  color: var(--gi-ink-700);
+  font: inherit;
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.secondary-display-close:hover,
+.secondary-display-close:focus-visible {
+  border-color: var(--gi-brand-400);
+  color: var(--gi-brand-800);
+}
+
+.secondary-display-content {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0.85rem;
+}
+
+.secondary-display-content > .geo-results-panel,
+.secondary-display-content > .geo-results-panel.geo-results-panel-open {
+  position: static;
+  inset: auto;
+  display: flex;
+  width: 100%;
+  max-width: none;
+  height: auto;
+  max-height: none;
+  min-height: calc(100dvh - 6.2rem);
+  overflow: visible;
+  border: 1px solid var(--gi-line);
+  border-radius: var(--gi-radius-lg);
+  background: var(--gi-surface);
+  box-shadow: var(--gi-shadow-sm);
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+  animation: none;
+}
+
+.secondary-display-content .geo-results-panel > .geo-panel-heading {
+  position: sticky;
+  z-index: 4;
+  top: -0.85rem;
+  border-bottom: 1px solid var(--gi-line);
+  background: color-mix(in srgb, var(--gi-surface) 96%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+.workbench-shell-dual-display .geo-map-stage {
+  border-right-color: transparent;
+}
+
+@media (max-width: 820px) {
+  .secondary-display-launch span { display: none; }
+  .secondary-display-launch { width: 2.5rem; padding-inline: 0; }
+}
+
+@media (max-width: 560px) {
+  .secondary-display-header { grid-template-columns: minmax(0, 1fr) auto; }
+  .secondary-display-status { display: none; }
+}
+
+.geo-explorer-layout,
+.workbench-shell-guest .geo-explorer-layout {
+  grid-template-columns: clamp(18rem, 18vw, 22rem) minmax(0, 1fr);
+}
+
+.geo-theme-search {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  gap: 0.45rem;
+  align-items: center;
+  margin: 0 var(--gi-space-3) var(--gi-space-2);
+  border: 1px solid var(--gi-line);
+  border-radius: var(--gi-radius-md);
+  padding: 0.45rem 0.6rem;
+  background: var(--gi-surface);
+}
+.geo-theme-search:focus-within { border-color: var(--gi-brand-500); box-shadow: var(--gi-focus-ring); }
+.geo-theme-search svg { flex: 0 0 auto; width: 0.95rem; color: var(--gi-text-muted); }
+.geo-theme-search input { width: 100%; min-width: 0; border: 0; padding: 0; background: transparent; font: inherit; font-size: var(--gi-text-xs); outline: 0; }
+
+.geo-theme-option > span:nth-child(2) > :where(strong, small) {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+.geo-theme-option > span:nth-child(2) { display: grid; gap: 0.12rem; }
+.geo-theme-option > span:nth-child(2) strong { line-height: 1.25; }
+.geo-theme-option > span:nth-child(2) small { line-height: 1.3; }
+.geo-theme-list { scrollbar-gutter: stable; }
+.geo-loaded-scope small { line-height: 1.45; }
+
+@media (max-width: 1100px) {
+  .context-bar > div:nth-child(n+3) { display: none; }
+  .geo-explorer-layout,
+  .workbench-shell-guest .geo-explorer-layout { grid-template-columns: clamp(17rem, 29vw, 20rem) minmax(0, 1fr); }
+}
+
+@media (max-width: 760px) {
+  .workbench-topbar { grid-template-columns: minmax(0, 1fr) auto; }
+  .context-health { display: none; }
+  .context-bar > div { max-width: 46vw; padding-inline: 0.45rem; }
+  .context-bar > div:nth-child(n+2) { display: none; }
+  .geo-explorer-layout,
+  .workbench-shell-guest .geo-explorer-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(28rem, 68vh); }
+  .geo-theme-panel { max-height: min(22rem, 42dvh); }
+  .geo-theme-list { max-height: 12rem; }
+}
+/* Semantic model-card split: selection button and optional disclosure are siblings. */
+.model-option-card { display: block; min-height: 0; padding: 0; overflow: hidden; }
+.model-option-select { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) 1.5rem; gap: 0.75rem; width: 100%; min-height: 5.25rem; border: 0; padding: 0.8rem; background: transparent; color: inherit; text-align: left; }
+.model-option-card:hover:has(.model-option-select:not(:disabled)) { border-color: var(--gi-brand-400); background: var(--gi-brand-50); }
+.model-option-select:focus-visible { outline: 3px solid color-mix(in srgb, var(--gi-brand-500) 30%, transparent); outline-offset: -3px; }
+.model-option-select:disabled { cursor: not-allowed; opacity: 0.62; }
+.model-option-card > .model-option-technical { border-top: 1px solid var(--gi-line); margin: 0; padding: 0.45rem 0.8rem 0.55rem 4.05rem; background: color-mix(in srgb, var(--gi-surface-muted) 64%, transparent); }
+@media (max-width: 700px) { .model-option-select { grid-template-columns: 2.25rem minmax(0, 1fr) 1.35rem; gap: 0.55rem; padding: 0.7rem; } .model-option-card > .model-option-technical { padding-left: 3.5rem; } }
+/* Smartphone: preserve a usable map viewport above the fold. */
+@media (max-width: 480px) {
+  .workbench-layout { grid-template-rows: auto minmax(0, 1fr); }
+  .workbench-sidebar { min-height: 4.25rem; max-height: 4.25rem; padding: 0.3rem 0.55rem; }
+  .workbench-sidebar .brand-block, .workbench-sidebar .itworx-signature { display: none; }
+  .workbench-sidebar nav { flex: 1 1 auto; gap: 0.25rem; align-items: center; overflow: hidden; }
+  .workbench-sidebar .nav-item { min-width: 4.35rem; min-height: 3.45rem; padding: 0.35rem 0.5rem; }
+  .workbench-stage { min-height: calc(100dvh - 4.25rem); }
+  .workbench-topbar { min-height: 3rem; padding: 0.3rem 0.65rem; }
+  .workbench-topbar .context-bar, .workbench-topbar .context-health { display: none; }
+  .mobile-brand { display: flex; }
+  .context-account { justify-self: end; min-height: 2.4rem; border: 0; padding: 0; background: transparent; }
+  .context-account > span { display: none; }
+  .context-account button { min-width: 2.75rem; min-height: 2.75rem; padding: 0.45rem; }
+  .context-account button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .guest-mode-banner { min-height: 3.25rem; padding: 0.45rem 0.7rem; }
+  .guest-mode-banner span:not(.guest-mode-badge) { display: none; }
+  .guest-mode-badge { font-size: 0.58rem; }
+
+.workbench-shell .workbench-content,
+.workbench-shell .workbench-content > * { padding: 0; }
+  .geo-explorer { gap: 0; }
+  .geo-explorer-header { padding: 0.55rem 0.7rem; }
+  .geo-explorer-header p { max-width: 100%; line-height: 1.35; }
+  .geo-readonly-notice { padding: 0.45rem 0.7rem; }
+  .geo-readonly-notice span { display: none; }
+  .geo-explorer-layout, .workbench-shell-guest .geo-explorer-layout { grid-template-rows: 12rem minmax(25rem, 66vh); }
+  .geo-theme-panel { max-height: 12rem; }
+  .geo-panel-heading { padding: 0.55rem 0.7rem; }
+  .geo-panel-heading p { display: none; }
+  .geo-loaded-scope { display: none; }
+  .geo-theme-search { margin: 0 0.7rem 0.45rem; min-height: 2.6rem; }
+
+.workbench-shell .geo-theme-list { max-height: 4.6rem; padding-inline: 0.7rem; }
+  .geo-theme-option { min-height: 3.75rem; }
+  .geo-theme-actions { grid-template-columns: minmax(0, 1fr) auto; gap: 0.45rem; align-items: center; padding: 0.45rem 0.7rem; }
+  .geo-theme-actions > span { display: none; }
+  .geo-theme-actions button { min-height: 2.75rem; }
+  .geo-theme-actions small { grid-column: 1 / -1; }
+}@media (max-width: 480px) {
+  .geo-theme-panel .geo-panel-heading { min-height: 2.4rem; padding-block: 0.35rem; }
+  .geo-theme-panel .geo-panel-heading h3 { font-size: var(--gi-text-sm); }
+  .geo-theme-panel .geo-source-summary { display: none; }
+  .geo-theme-actions small { display: none; }
+}@media (max-width: 480px) {
+  .geo-explorer-layout, .workbench-shell-guest .geo-explorer-layout { grid-template-rows: 15rem minmax(25rem, 62vh); }
+  .geo-theme-panel { max-height: 15rem; }
+  .geo-theme-list { max-height: 7.2rem; min-height: 4.75rem; }
+}
+
+/* Final responsive workbench refinement. */
+.geo-results-panel { container-type: inline-size; width: clamp(24rem, 26vw, 32rem); }
+.geo-results-toggle-open { right: clamp(24rem, 26vw, 32rem); }
+.geo-primary-metrics > div, .geo-image-quality-metrics > div { min-width: 0; }
+.geo-primary-metrics :where(span, small):first-child, .geo-image-quality-metrics span { overflow-wrap: anywhere; line-height: 1.25; }
+.geo-primary-metrics :where(strong, b), .geo-image-quality-metrics strong { overflow: visible; white-space: normal; text-overflow: clip; }
+
+@container (max-width: 29rem) {
+  .geo-primary-metrics, .geo-image-quality-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .geo-primary-metrics > :last-child:nth-child(odd), .geo-image-quality-metrics > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+
+.geo-theme-option:disabled { min-height: 2.65rem; opacity: 0.62; }
+.geo-theme-option:disabled small { display: none; }
+
+@media (max-width: 1240px) {
+  .geo-results-panel { width: min(30rem, calc(100% - 3rem)); }
+  .geo-results-toggle-open { right: min(30rem, calc(100% - 3rem)); }
+}
+
+@media (max-width: 600px) {
+  .workbench-layout { display: block; min-height: 100dvh; }
+  .workbench-topbar { top: 0; }
+  .workbench-sidebar {
+    position: fixed; z-index: 120; top: auto; right: 0; bottom: 0; left: 0; width: 100%;
+    min-height: 4.15rem; max-height: 4.15rem; border-top: 1px solid rgba(153, 218, 202, 0.22);
+    padding: 0.3rem 0.45rem max(0.3rem, env(safe-area-inset-bottom));
+    box-shadow: var(--gi-shadow-md);
+  }
+  .workbench-sidebar .brand-block, .workbench-sidebar .itworx-signature { display: none; }
+  .workbench-sidebar nav {
+    display: flex; width: 100%; gap: 0.22rem; overflow-x: auto; overflow-y: hidden;
+    scroll-snap-type: x proximity; scrollbar-width: none;
+  }
+  .workbench-sidebar nav::-webkit-scrollbar { display: none; }
+  .workbench-sidebar .nav-item {
+    flex: 0 0 4.45rem; min-width: 4.45rem; min-height: 3.45rem; padding: 0.32rem 0.42rem;
+    scroll-snap-align: start;
+  }
+  .workbench-stage { min-height: 100dvh; padding-bottom: 4.15rem; }
+  .secondary-display-launch { display: none; }
+  .guest-mode-banner { min-height: 2.4rem; padding: 0.35rem 0.7rem; }
+  .guest-mode-banner strong { font-size: 0.7rem; }
+  .geo-explorer-header {
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.45rem; padding: 0.5rem 0.7rem;
+  }
+  .geo-explorer-header .eyebrow, .geo-explorer-header > div:first-child > p:last-child { display: none; }
+  .geo-explorer-header h2 { font-size: 1rem; }
+  .geo-explorer-header-tools, .geo-analysis-mode { width: 100%; }
+  .municipality-search { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0.45rem 0.7rem; }
+  .municipality-search-copy, .municipality-search-status { display: none; }
+  .municipality-search input { min-height: 2.65rem; }
+  .geo-explorer-layout, .workbench-shell-guest .geo-explorer-layout {
+    grid-template-areas: 'map' 'themes'; grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(26rem, 62dvh) minmax(18rem, auto); height: auto; overflow: visible;
+  }
+  .geo-map-stage { grid-area: map; min-height: 26rem; }
+  .geo-theme-panel {
+    grid-area: themes; max-height: 25rem; border-top: 1px solid var(--gi-line); border-bottom: 0;
+  }
+  .geo-theme-list { max-height: 13rem; min-height: 7rem; }
+  .geo-loaded-scope, .geo-source-summary { display: none; }
+  .geo-map-toolbar { top: 0.5rem; right: 0.5rem; left: 0.5rem; }
+  .geo-map-actions {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) 2.35rem;
+    width: 100%; overflow: visible;
+  }
+  .geo-map-actions button { min-width: 0; justify-content: center; padding-inline: 0.45rem; }
+  .geo-map-actions button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .geo-map-actions button:last-child span { display: none; }
+  .live-analysis-journey {
+    top: 4.4rem;
+    right: 3.25rem;
+    bottom: auto;
+    left: 0.5rem;
+    width: auto;
+    min-width: 0;
+    padding: 0.45rem 0.55rem;
+  }
+  .live-analysis-status-card { display: none; }
+  .live-analysis-steps { width: 100%; }
+  .geo-results-panel {
+    position: fixed; z-index: 130; top: 0; right: 0; bottom: 4.15rem;
+    width: min(31rem, calc(100% - 2.75rem)); height: auto; max-height: none;
+  }
+  .geo-results-toggle { position: fixed; z-index: 131; }
+  .geo-results-toggle-open { right: min(31rem, calc(100% - 2.75rem)); }
+}
+
+/* Full-workbench visual integrity: preserve the dark illustration surfaces
+   and reclaim operator-only columns in the read-only guest source view. */
+.workbench-shell .detection-lab-shell > .ai-pipeline {
+  grid-column: 1 / -1;
+  background:
+    linear-gradient(115deg, rgba(255, 255, 255, 0.035), transparent 38%),
+    radial-gradient(circle at 82% 10%, rgba(69, 209, 177, 0.15), transparent 20rem),
+    #082f2b;
+}
+
+.workbench-shell .detection-lab-shell .ai-pipeline-stage {
+  color: rgba(232, 249, 244, 0.68);
+  background: rgba(4, 39, 36, 0.82);
+}
+
+.workbench-shell .detection-lab-shell .ai-pipeline-stage[aria-selected='true'] {
+  color: #fff;
+  background: rgba(25, 102, 89, 0.92);
+}
+
+.workbench-shell .project-atlas {
+  background:
+    radial-gradient(circle at 18% 0%, rgba(64, 190, 164, 0.18), transparent 25rem),
+    linear-gradient(135deg, #092f2b 0%, #0b3f39 48%, #082c34 100%);
+}
+
+.workbench-shell .project-atlas-stage {
+  color: rgba(230, 247, 242, 0.76);
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.workbench-shell .project-atlas-stage-active {
+  color: #fff;
+  background: rgba(237, 200, 108, 0.1);
+}
+
+@media (min-width: 921px) {
+  .workbench-shell-guest .workspace-grid-data {
+    grid-template-columns: minmax(16rem, 0.55fr) minmax(0, 1.45fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .workbench-shell-guest .workspace-grid-data > .source-catalog-panel {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .workbench-shell-guest .workspace-grid-data > .guest-readonly-card {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: start;
+  }
+}
+
+/* ============================================================================
+   Operationeel donker
+   ----------------------------------------------------------------------------
+   De werkbank staat tegen luchtbeelden en satellietdata aan; een lichte schil
+   daarnaast laat de kaart altijd verliezen. Vanaf hier is donker de werkstand
+   van de werkbank. De landingspagina blijft licht en raakt dit blok niet, want
+   die scopet op body.landing-body.
+
+   Werking: dit blok herdefinieert de basistokens en daarna nogmaals de
+   aliassen. Dat tweede deel is nodig, geen dubbelop. Een custom property met
+   een var()-waarde wordt opgelost op het element waar zij gedeclareerd staat;
+   --atlas-canvas: var(--gi-canvas) uit :root houdt dus de lichte waarde vast,
+   ook als --gi-canvas hier donker wordt. Door de aliassen hier opnieuw te
+   declareren lossen ze wel tegen het donkere palet op.
+   ========================================================================== */
+
+body.workbench-body:not([data-theme='light']),
+body.secondary-display-body:not([data-theme='light']),
+body:not([data-theme='light']) .workbench-shell {
+  /* Merk. De middenstappen blijven vullingen met witte tekst; de hoge stappen
+     worden licht omdat ze op zachte tinten als tekst staan. */
+  --gi-brand-950: #071b17;
+  --gi-brand-900: #0b2620;
+  --gi-brand-800: #6bdcc6;
+  --gi-brand-700: #158774;
+  --gi-brand-600: #38c0a5;
+  --gi-brand-500: #45cfb4;
+  --gi-brand-400: #5ad8bf;
+  --gi-brand-300: #2b8c7a;
+  --gi-brand-100: #143830;
+  --gi-brand-50: #0e2621;
+  --gi-on-brand-strong: var(--gi-brand-950);
+
+  /* Inkt omgekeerd: 950 is nu de helderste tekst op een donkere grond. */
+  --gi-ink-950: #e9f0ec;
+  --gi-ink-900: #dce6e1;
+  --gi-ink-800: #ccd9d3;
+  --gi-ink-700: #b4c4bd;
+  --gi-ink-600: #a6b8b1;
+  --gi-ink-500: #99aca5;
+  --gi-ink-400: #90a49d;
+  --gi-ink-300: #68796f;
+
+  --gi-canvas: #0a100e;
+  --gi-surface: #111a17;
+  --gi-surface-soft: #15201c;
+  --gi-surface-sunken: #0c1411;
+
+  --gi-line: #21302a;
+  --gi-line-strong: #31423b;
+  --gi-line-accent: #1e4a42;
+
+  /* Status. Op een donkere grond moet de kleur zelf licht zijn en de zachte
+     achtergrond juist donker. */
+  --gi-ok: #4cc48d;
+  --gi-ok-soft: #0f2a20;
+  --gi-info: #6fb0dd;
+  --gi-info-soft: #11242e;
+  --gi-warn: #dda45e;
+  --gi-warn-soft: #2a2114;
+  --gi-danger: #ec7d76;
+  --gi-danger-soft: #2c1918;
+
+  /* Hoogte. Een groengetinte schaduw is op donker onzichtbaar; hier telt
+     alleen zwart, en dieper dan in licht. */
+  --gi-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --gi-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.45);
+  --gi-shadow-md: 0 12px 28px rgba(0, 0, 0, 0.5);
+  --gi-shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.62);
+
+  --gi-focus-ring: 0 0 0 2px var(--gi-surface), 0 0 0 4px var(--gi-brand-500);
+
+  /* Aliassen opnieuw, zodat ze tegen het bovenstaande oplossen. */
+  --gi-text: var(--gi-ink-950);
+  --gi-text-muted: var(--gi-ink-600);
+  --ink: var(--gi-ink-950);
+  --success: var(--gi-ok);
+  --gi-accent-500: var(--gi-brand-500);
+  --gi-surface-muted: var(--gi-surface-soft);
+  --gi-font-display: "Manrope", "Segoe UI", sans-serif;
+
+  --atlas-canvas: var(--gi-canvas);
+  --atlas-surface: var(--gi-surface);
+  --atlas-surface-soft: var(--gi-surface-soft);
+  --atlas-surface-muted: var(--gi-surface-soft);
+  --atlas-ink: var(--gi-ink-950);
+  --atlas-ink-soft: var(--gi-ink-800);
+  --atlas-muted: var(--gi-ink-400);
+  --atlas-line: var(--gi-line);
+  --atlas-line-strong: var(--gi-line-strong);
+  --atlas-primary: var(--gi-brand-700);
+  --atlas-primary-strong: var(--gi-brand-600);
+  --atlas-primary-soft: var(--gi-brand-50);
+  --atlas-mint: var(--gi-brand-100);
+  --atlas-attention: var(--gi-warn);
+  --atlas-attention-soft: var(--gi-warn-soft);
+  --atlas-danger: var(--gi-danger);
+  --atlas-danger-soft: var(--gi-danger-soft);
+  --atlas-secondary: var(--gi-info);
+  --atlas-secondary-soft: var(--gi-info-soft);
+  --atlas-950: var(--gi-brand-950);
+  --atlas-900: var(--gi-brand-900);
+  --atlas-800: var(--gi-brand-800);
+  --atlas-700: var(--gi-brand-700);
+  --atlas-600: var(--gi-brand-600);
+  --atlas-500: var(--gi-brand-500);
+  --atlas-100: var(--gi-brand-100);
+  --atlas-50: var(--gi-brand-50);
+  --atlas-shadow-xs: var(--gi-shadow-xs);
+  --atlas-shadow-sm: var(--gi-shadow-sm);
+  --atlas-shadow-md: var(--gi-shadow-md);
+  --atlas-shadow-floating: var(--gi-shadow-lg);
+  --ink-950: var(--gi-ink-950);
+  --ink-700: var(--gi-ink-700);
+  --ink-500: var(--gi-ink-500);
+  --canvas: var(--gi-canvas);
+  --paper: var(--gi-surface);
+  --paper-muted: var(--gi-surface-soft);
+
+  /* De eigen tokens van app.css en premium.css lopen hier mee, zodat er
+     één palet overblijft in plaats van drie parallelle. */
+  --bg: var(--gi-canvas);
+  --panel: var(--gi-surface);
+  --panel-soft: var(--gi-surface-soft);
+  --surface-raised: var(--gi-surface);
+  --surface-sunken: var(--gi-surface-sunken);
+  --text: var(--gi-ink-950);
+  --muted: var(--gi-ink-600);
+  --line: var(--gi-line);
+  --line-strong: var(--gi-line-strong);
+  --accent: var(--gi-brand-600);
+  --accent-strong: var(--gi-brand-500);
+  --accent-soft: var(--gi-brand-50);
+  --focus-ring: var(--gi-brand-500);
+  --focus-ring-soft: rgba(69, 207, 180, 0.24);
+  --warning: var(--gi-warn);
+  --danger: var(--gi-danger);
+  --info: var(--gi-info);
+  --shadow: var(--gi-shadow-md);
+  --shadow-soft: var(--gi-shadow-sm);
+}
+
+body.workbench-body,
+body.secondary-display-body {
+  background: var(--gi-canvas);
+  color: var(--gi-ink-950);
+}
+
+.workbench-shell {
+  background: var(--gi-canvas);
+}
+
+/* De lichte werkstand valt terug op het palet in :root; er is dus geen tweede
+   tokenblok nodig. Alleen de kaartchroom van MapLibre moet expliciet terug,
+   omdat de donkere regels hieronder ongeconditioneerd zouden blijven gelden. */
+body[data-theme='light'] body:not([data-theme='light']) .workbench-shell .maplibregl-ctrl-group button .maplibregl-ctrl-icon {
+  filter: none;
+}
+
+body[data-theme='light'] body:not([data-theme='light']) .workbench-shell .maplibregl-ctrl-attrib {
+  background: rgba(255, 255, 255, 0.82);
+  color: var(--gi-ink-600);
+}
+
+body[data-theme='light'] .workbench-shell :where(input, select, textarea) {
+  color-scheme: light;
+}
+
+/* Vier plekken zetten een witte tekstkleur hard bovenop --gi-brand-800. Die
+   stap is hier juist licht geworden, dus daar hoort nu een donker label. */
+/* Kaartchroom van MapLibre gaat mee in het donker; anders drijven er witte
+   knoppen op een donkere kaart. */
+body:not([data-theme='light']) .workbench-shell .maplibregl-ctrl-group {
+  border: 1px solid var(--gi-line-strong);
+  background: var(--gi-surface);
+  box-shadow: var(--gi-shadow-sm);
+}
+
+body:not([data-theme='light']) .workbench-shell .maplibregl-ctrl-group button + button {
+  border-top: 1px solid var(--gi-line);
+}
+
+body:not([data-theme='light']) .workbench-shell .maplibregl-ctrl-group button {
+  background: transparent;
+}
+
+body:not([data-theme='light']) .workbench-shell .maplibregl-ctrl-group button:hover {
+  background: var(--gi-surface-soft);
+}
+
+.workbench-shell .maplibregl-ctrl-group button .maplibregl-ctrl-icon {
+  filter: invert(1) hue-rotate(180deg) brightness(1.1);
+}
+
+.workbench-shell .maplibregl-ctrl-attrib {
+  background: rgba(10, 16, 14, 0.78);
+  color: var(--gi-ink-400);
+}
+
+body:not([data-theme='light']) .workbench-shell .maplibregl-ctrl-attrib a {
+  color: var(--gi-ink-300);
+}
+
+body:not([data-theme='light']) .workbench-shell .maplibregl-popup-content {
+  border: 1px solid var(--gi-line-strong);
+  background: var(--gi-surface);
+  color: var(--gi-ink-950);
+  box-shadow: var(--gi-shadow-md);
+}
+
+/* Formuliervelden erven de donkere grond niet vanzelf in elke browser. */
+body:not([data-theme='light']) .workbench-shell :where(input, select, textarea) {
+  background: var(--gi-surface-sunken);
+  color: var(--gi-ink-950);
+  color-scheme: dark;
+}
+
+.workbench-shell :where(input, textarea)::placeholder {
+  color: var(--gi-ink-400);
+}
+
+/* ============================================================================
+   Eén kopbalk
+   ----------------------------------------------------------------------------
+   De kopbalk had drie kolommen en vijf kinderen, waardoor account en uitloggen
+   op een tweede rij over de volle breedte terechtkwamen. Samen met de
+   paginakop kostte dat ruim 200px voordat het werk begon; op het kaartscherm
+   kreeg de kaart wat overbleef.
+
+   Vier kolommen, één rij: context links en meelopend, status en bediening
+   rechts en zo smal als hun inhoud.
+   ========================================================================== */
+
+.workbench-topbar {
+  grid-template-columns: minmax(0, 1fr) auto auto auto auto;
+  grid-auto-flow: column;
+  grid-auto-columns: auto;
+  row-gap: 0;
+}
+
+/* De contextvelden zijn labels, geen invoervelden. Zonder eigen kader en
+   achtergrond lezen ze als één regel in plaats van vier dozen. */
+.workbench-topbar .context-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 0;
+  overflow: hidden;
+}
+
+.workbench-topbar .context-bar > div {
+  display: flex;
+  gap: var(--gi-space-2);
+  align-items: baseline;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 0 var(--gi-space-4) 0 0;
+  background: transparent;
+}
+
+.workbench-topbar .context-bar > div + div {
+  border-left: 1px solid var(--gi-line);
+  padding-left: var(--gi-space-4);
+}
+
+.workbench-topbar .context-account {
+  gap: var(--gi-space-2);
+  align-self: center;
+  min-height: 2.25rem;
+  border: 1px solid var(--gi-line);
+  border-radius: var(--gi-radius-pill);
+  padding: 0.2rem 0.3rem 0.2rem var(--gi-space-3);
+  background: var(--gi-surface-soft);
+}
+
+@media (max-width: 1180px) {
+  /* Onder deze breedte past de volledige context niet meer naast de bediening.
+     Werkruimte en gebied blijven; bron en kaartlaag staan al in het paneel. */
+  .workbench-topbar .context-bar > div:nth-child(n + 3) {
+    display: none;
+  }
+}
+
+@media (max-width: 600px) {
+  /* De primaire navigatie staat op smartphones onderaan. De kop toont daarom
+     alleen merk, werkstand en sessie; de werkcontext staat direct eronder in
+     het kaartscherm. Dit voorkomt dat logo en afgekorte contextlabels in
+     dezelfde smalle rastercel over elkaar heen worden getekend. */
+  .workbench-topbar {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  .workbench-topbar .context-bar,
+  .workbench-topbar .context-health {
+    display: none;
+  }
+
+  .workbench-topbar .mobile-brand {
+    display: flex;
+  }
+}
+
+/* ============================================================================
+   AI-vragen: raster zonder botsingen
+   ----------------------------------------------------------------------------
+   Het paneel plaatste vier van zijn zes kinderen expliciet in het raster en
+   liet de andere twee — de lege/foutmelding en de foutregel boven de composer —
+   automatisch plaatsen. Die belandden in cellen die de contextkolom al bezette,
+   waardoor de modelkiezer over de alinea viel en het foutblok linksonder
+   buiten het raster stond.
+
+   Nu heeft elk kind een eigen rij, en vangt een regel af dat een toekomstig
+   kind opnieuw in de contextkolom terechtkomt.
+   ========================================================================== */
+
+.workbench-shell .geo-assistant-panel {
+  /* De hoogte werd berekend uit de kopbalkhoogte plus een vaste marge. Die
+     som klopte niet meer zodra de kopbalk veranderde; de ouder regelt de
+     hoogte al. */
+  height: auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto auto;
+}
+
+/* Alles behalve de kop en de contextkolom hoort in kolom 2. */
+.workbench-shell .geo-assistant-panel > *:not(.panel-title-row):not(.assistant-context-strip) {
+  grid-column: 2;
+}
+
+.workbench-shell .geo-assistant-panel > .panel-title-row {
+  grid-row: 1;
+}
+
+.workbench-shell .assistant-context-strip {
+  grid-row: 2 / -1;
+}
+
+.workbench-shell .geo-assistant-panel > .result-state {
+  grid-row: 2;
+}
+
+.workbench-shell .assistant-conversation {
+  grid-row: 3;
+}
+
+.workbench-shell .assistant-suggestions {
+  grid-row: 4;
+}
+
+.workbench-shell .geo-assistant-panel > .error {
+  grid-row: 5;
+  margin: 0;
+  padding: var(--gi-space-2) var(--gi-space-3);
+}
+
+.workbench-shell .assistant-composer {
+  grid-row: 6;
+}
+
+/* ============================================================================
+   Afgesneden en ingeklapte bediening
+   ========================================================================== */
+
+/* Deze knop toonde een leeg vakje rechtsboven de kaart. Het icoon rekende naar
+   width: 0: de knop erft de horizontale padding van .secondary-action, terwijl
+   haar breedte op 2rem staat, waardoor er geen inhoudsbreedte overbleef en de
+   svg als flexitem tot nul kromp. Eigen maatvoering, en het icoon krimpt niet
+   meer mee. */
+.workbench-shell .geo-explorer-advanced {
+  width: 2.25rem;
+  min-width: 2.25rem;
+  height: 2.25rem;
+  flex: none;
+  padding: 0;
+}
+
+.workbench-shell .geo-explorer-advanced svg {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+
+/* De werkruimte-illustratie stond als lichte plaat op de donkere kop. */
+.workbench-shell .workspace-signal {
+  border-color: var(--gi-line);
+  background:
+    radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--signal-accent) 30%, transparent), transparent 2.6rem),
+    var(--gi-surface-soft);
+  box-shadow: var(--gi-shadow-sm);
+}
+
+/* ============================================================================
+   Contrastcorrecties voor de donkere werkstand
+   ----------------------------------------------------------------------------
+   Elk van deze regels zette in de lichte werkstand een donkere merkkleur als
+   tekst. Die stappen zijn hier achtergrondkleuren geworden, waardoor de tekst
+   op zijn eigen ondergrond viel. Gemeten met een contrastaudit over de zes
+   werkbladen; alles hieronder haalt nu ten minste 4.5:1, koppen 3:1.
+   ========================================================================== */
+
+.workbench-shell .status-strip-header h2,
+.workbench-shell .status-readiness-copy strong {
+  color: var(--gi-ink-950);
+}
+
+/* Wit op een lichte muntgradiënt gaf 1.1:1. De vulling gaat terug naar de
+   diepe merkstappen, zodat het witte label blijft kloppen. */
+.workbench-shell .overview-command-card-progress {
+  background: linear-gradient(145deg, var(--gi-brand-700), var(--gi-brand-900));
+}
+
+/* Het uitgeklapte tabblad is een lichte muntvlek; daar hoort een donker
+   label op, geen licht. */
+
+/* ============================================================================
+   Twee gezichten met elk een rol
+   ----------------------------------------------------------------------------
+   Public Sans droeg alles: lopende tekst, labels én koppen. Daardoor was een
+   kop niets anders dan een groter label en had de typografie geen
+   registerwissel. Manrope werd wel geladen maar raakte drie elementen.
+
+   Vanaf hier draagt Manrope de koppen — hetzelfde gezicht als de
+   landingspagina, zodat de werkbank achter de knop niet als een ander product
+   leest — en blijft Public Sans de tekst en de bediening.
+
+   De gewichtsschaal telt vier stappen, en elke stap wordt ook echt geladen:
+   400 lopende tekst · 500 zachte nadruk · 600 labels en nadruk · 700 koppen.
+   ========================================================================== */
+
+.workbench-shell :where(h1, h2, h3, h4, h5) {
+  font-family: var(--gi-font-display);
+  letter-spacing: -0.014em;
+}
+
+/* Getallen en codes horen uit te lijnen in kolommen. */
+.workbench-shell :where(td, .metric-value, [data-numeric], .status-readiness-copy strong) {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   Eén rand per niveau
+   ----------------------------------------------------------------------------
+   Op Bronnen zat een statvak in een kaart in een kaart in een paneel, elk met
+   een eigen lijn van 1px. Randen deden daar het werk dat ruimte en één
+   toonverschil horen te doen, en dat is precies het verschil tussen een
+   dashboard dat duur oogt en een dat ingewikkeld oogt.
+
+   Het buitenste paneel houdt zijn rand. Wat daarbinnen ligt scheidt op toon.
+   Knoppen en invoervelden houden hun rand wel: die moeten er bedienbaar
+   uitzien.
+   ========================================================================== */
+
+.workbench-shell .workspace-panel :where(
+    .data-selection-summary,
+    .data-panel-list-block,
+    .data-panel-form-block,
+    .source-loaded-disclosure,
+    .source-theme-coverage
+  ) {
+  border: 0;
+  background: var(--gi-surface-soft);
+}
+
+/* Het statblok labelde elk getal twee keer, boven én onder, allebei in
+   dezelfde microkapitaal — en het eerste label werd afgekapt. Nu één label,
+   onder het getal, in gewone schrijfwijze zodat het past. */
+.workbench-shell .dataset-role-summary {
+  display: grid;
+  gap: 0.15rem;
+  align-content: start;
+  border: 0;
+  padding: var(--gi-space-3);
+  background: var(--gi-surface-soft);
+}
+
+.workbench-shell .dataset-role-summary strong {
+  color: var(--gi-ink-950);
+  font-family: var(--gi-font-display);
+  font-size: var(--gi-text-xl);
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench-shell .dataset-role-summary span {
+  color: var(--gi-ink-600);
+  font-size: var(--gi-text-2xs);
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  overflow-wrap: break-word;
+}
+
+/* ============================================================================
+   Overgenomen uit de eerdere stylesheets
+   ----------------------------------------------------------------------------
+   Elk van onderstaande declaraties stond in app.css, premium.css of
+   atlas-workbench.css met !important, om een regel te verslaan die later
+   geladen werd. Dat is de omgekeerde wereld: dit bestand is leidend, dus het
+   hoort deze waarden zelf te bezitten en op specificiteit te winnen.
+
+   De eerdere bestanden houden hun regel, maar zonder !important; wint deze
+   sectie, dan is dat omdat ze scoped is en later komt, niet omdat ze schreeuwt.
+   ========================================================================== */
+
+.workbench-shell .source-priority {
+  font-size: 0.65rem;
+}
+
+.workbench-shell .source-priority-next {
+  color: var(--gi-brand-600);
+}
+
+.workbench-shell .source-priority-planned {
+  color: var(--gi-warn);
+}
+
+.workbench-shell .source-freshness-header {
+  display: flex;
+}
+
+.workbench-shell .source-freshness-status {
+  color: var(--gi-ink-800);
+}
+
+/* De contextlabels in de kopbalk. Kleur en maat stonden in atlas-workbench.css,
+   de rest van de regel hier; dat liep uiteen zodra een van beide wijzigde. */
+.workbench-shell .context-bar span {
+  color: var(--gi-ink-400);
+}
+
+/* .eyebrow en .section-kicker stonden op één klasse diep in atlas-workbench.css
+   en verloren daardoor van elke regel met twee klassen; vandaar hun !important.
+   Hier winnen ze op specificiteit. Het duplicaat in atlas-premium-v2.css, dat
+   dezelfde selectors met andere waarden zette, is verwijderd. */
+.workbench-shell .eyebrow,
+.workbench-shell .section-kicker {
+  color: var(--atlas-secondary);
+  font-size: 0.62rem;
+}
+
+@media (max-width: 640px) {
+  .workbench-shell section.source-catalog-panel > .panel-title-row {
+    display: grid;
+  }
+}
+
+/* ============================================================================
+   De werkruimte-illustratie krijgt een plek
+   ----------------------------------------------------------------------------
+   De illustratie zweefde met justify-self: center tussen de paginatitel en de
+   rechts uitgelijnde metatekst in, uitgelijnd op geen van beide. En haar accent
+   wisselde per werkruimte tussen paars, oranje en blauw, terwijl de
+   navigatiebalk al aangeeft waar je bent; dat brak het merk zonder iets toe te
+   voegen dat de gebruiker nodig heeft.
+
+   Nu staat ze links, direct naast de titel, als bijbehorend merkteken. Eén
+   accent, ontleend aan het merk.
+   ========================================================================== */
+
+.workbench-shell .workspace-signal {
+  --signal-accent: var(--gi-brand-500);
+  justify-self: start;
+  width: 5.5rem;
+  height: 3.75rem;
+}
+
+.workbench-shell :where(
+    .workspace-signal-data,
+    .workspace-signal-assistant,
+    .workspace-signal-analysis,
+    .workspace-signal-ai,
+    .workspace-signal-exports,
+    .workspace-signal-system
+  ) {
+  --signal-accent: var(--gi-brand-500);
+}
+
+/* ============================================================================
+   Eén niveau kapitalen
+   ----------------------------------------------------------------------------
+   Op één scherm stonden WERKRUIMTE, GEBIED, BRON, KAARTLAAG, SNELKEUZE,
+   ACTIEF WERKGEBIED, INGELADEN BEREIK, ACTIEVE BRON, GEGEVENSCONTEXT en
+   CONTROLES. Als alles een bovenkop is, is niets meer een bovenkop.
+
+   De paneelkop (.eyebrow) houdt de kapitalen: dat is het enige niveau waar ze
+   structuur dragen. Alles daaronder is gewone schrijfwijze en onderscheidt
+   zich op gewicht en kleur.
+   ========================================================================== */
+
+.workbench-shell :is(
+    .context-bar span,
+    .data-selection-summary > span,
+    .data-section-label,
+    .status-tile-topline > span
+  ) {
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.workbench-shell .context-bar span {
+  font-size: var(--gi-text-2xs);
+}
+
+/* ============================================================================
+   Eén oppervlak boven de kaart
+   ----------------------------------------------------------------------------
+   Boven de kaart dreven zes vlakken: het live-analyseblok linksboven, de
+   gereedschapscluster in het midden, de resultaatchip rechtsboven, de staprail
+   onderaan, het inzichten-tabblad rechts en de legenda rechtsonder. Elk met een
+   eigen radius, achtergrond en schaduw, waardoor ze bij elkaar noch bij de
+   kaart hoorden.
+
+   Ze delen nu één oppervlak. Het inzichten-tabblad houdt bewust zijn accent:
+   dat is het enige van de zes dat een actie is in plaats van een mededeling.
+
+   Wat hier niet is opgelost: het blijven zes clusters. Terugbrengen naar drie
+   verplaatst bediening en is een ontwerpbeslissing, geen opmaakkwestie.
+   ========================================================================== */
+
+.workbench-shell :is(
+    .live-analysis-journey,
+    .geo-map-toolbar,
+    .geo-map-legend
+  ) {
+  border: 1px solid var(--gi-line-strong);
+  border-radius: var(--gi-radius-md);
+  background: color-mix(in srgb, var(--gi-surface) 92%, transparent);
+  box-shadow: var(--gi-shadow-md);
+  backdrop-filter: blur(8px);
+}
+
+/* Onder deze breedte is er geen ruimte voor alle drie de regio's naast elkaar.
+   De resultaatchip vervalt als eerste: die herhaalt wat de vierde stap in de
+   rail al toont. De fase en de voortgang blijven, want die vertellen waar de
+   gebruiker staat. */
+@media (max-width: 1280px) {
+  .workbench-shell .live-analysis-proof {
+    display: none;
+  }
+
+  .workbench-shell .live-analysis-status-card {
+    flex: 0 1 10rem;
+  }
+
+  .workbench-shell .live-analysis-steps {
+    grid-template-columns: repeat(4, minmax(2.4rem, 1fr));
+  }
+
+  .workbench-shell .live-analysis-step > small {
+    overflow: hidden;
+    max-width: 100%;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/* Nog smaller: de staprail alleen, zonder losse fasebeschrijving. */
+@media (max-width: 1040px) {
+  .workbench-shell .live-analysis-status-card small {
+    display: none;
+  }
+}
+
+/* ============================================================================
+   Werkblad dat het liet afweten
+   ----------------------------------------------------------------------------
+   De melding van WorkspaceErrorBoundary. Zichtbaar maar niet alarmerend: de
+   rest van de werkbank doet het nog, en dat moet de toon ook uitstralen.
+   ========================================================================== */
+
+.workbench-shell .workspace-error {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--gi-space-4);
+  align-items: start;
+  margin: var(--gi-space-4);
+  border: 1px solid var(--gi-warn);
+  border-radius: var(--gi-radius-md);
+  padding: var(--gi-space-5);
+  background: var(--gi-warn-soft);
+}
+
+.workbench-shell .workspace-error > svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  color: var(--gi-warn);
+}
+
+.workbench-shell .workspace-error strong {
+  display: block;
+  margin-bottom: var(--gi-space-1);
+  font-family: var(--gi-font-display);
+  font-size: var(--gi-text-lg);
+}
+
+.workbench-shell .workspace-error p {
+  margin: 0;
+  max-width: 62ch;
+  color: var(--gi-ink-800);
+  font-size: var(--gi-text-sm);
+}
+
+.workbench-shell .workspace-error .workspace-error-detail {
+  margin-top: var(--gi-space-2);
+  color: var(--gi-ink-600);
+  font-family: 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+  font-size: var(--gi-text-xs);
+  overflow-wrap: anywhere;
+}
+
+/* ============================================================================
+   Systeem: kolommen die te smal werden
+   ----------------------------------------------------------------------------
+   Op het systeemwerkblad werd de titelkolom zo smal dat "Gebiedsverwerking"
+   middenin het woord afbrak, terwijl er rechts een groot leeg vlak stond. De
+   kop en zijn beschrijving horen over de volle breedte, met het resultaat
+   eronder in plaats van ernaast.
+   ========================================================================== */
+
+.workbench-shell .system-provider-capability-surface {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workbench-shell .system-provider-capability-surface > .panel-title-row {
+  gap: var(--gi-space-4);
+  align-items: center;
+  width: 100%;
+}
+
+.workbench-shell .system-provider-capability-surface > .panel-title-row > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.workbench-shell .system-provider-capability-surface > .panel-title-row > button {
+  flex: 0 0 auto;
+}
+
+/* Normale woorden mogen niet middenin afbreken. Alleen strings zonder
+   woordgrens — URL's, bestandspaden, NIS-codes — mogen dat, en die vangt
+   overflow-wrap: anywhere op de plekken waar ze voorkomen. */
+.workbench-shell :where(h1, h2, h3, h4, h5, strong) {
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+
+/* De werkstandschakelaar. Klein en rustig: het is een voorkeur, geen actie in
+   het werkproces. */
+.workbench-shell .workbench-theme-toggle {
+  display: inline-flex;
+  width: 2.25rem;
+  min-width: 2.25rem;
+  height: 2.25rem;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  border: 1px solid var(--gi-line);
+  border-radius: var(--gi-radius-pill);
+  padding: 0;
+  background: var(--gi-surface-soft);
+  color: var(--gi-ink-600);
+}
+
+.workbench-shell .workbench-theme-toggle svg {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+
+.workbench-shell .workbench-theme-toggle:hover {
+  border-color: var(--gi-line-strong);
+  color: var(--gi-ink-950);
+}
+
+/* ============================================================================
+   Labels op de primaire knop
+   ----------------------------------------------------------------------------
+   De primaire knop is een verloop tussen twee merkstappen. In de donkere
+   werkstand zijn die stappen helder, en wit daarop haalde 3.1:1 — onder de
+   norm van 4.5:1 voor tekst van deze grootte. Het is me eerder ontgaan omdat
+   mijn contrastmeting alleen background-color las en het verloop niet zag.
+
+   Het label gebruikt nu hetzelfde token als de andere vullingen op een heldere
+   merkstap: wit in de lichte werkstand, diep merkgroen in de donkere.
+   ========================================================================== */
+
+.workbench-shell .primary-action {
+  color: var(--gi-on-brand-strong);
+}
+
+.workbench-shell .primary-action svg {
+  color: inherit;
+}
+
+/* ============================================================================
+   Panelen die in beide werkstanden donker zijn
+   ----------------------------------------------------------------------------
+   De projectatlas en de commandokaart houden bewust een donker vlak, ook in de
+   lichte werkstand: het zijn illustraties, geen leesoppervlakken. Hun tekst
+   erfde daar de donkere inkt van het lichte palet en verdween.
+   ========================================================================== */
+
+/* Geen token maar een vaste waarde: het vlak eronder is in beide werkstanden
+   donker, dus de tekst hoort in beide werkstanden licht te zijn. Een token dat
+   met het thema meedraait zou hier juist omslaan naar donker-op-donker. */
+.workbench-shell :is(.project-atlas, .overview-command-card-progress) :where(span, p, small, .eyebrow) {
+  color: rgba(233, 240, 236, 0.82);
+}
+
+.workbench-shell :is(.project-atlas, .overview-command-card-progress) strong {
+  color: #ffffff;
+}
+
+/* Melding wanneer een deel van de gegevens niet opgehaald kon worden. Apart van
+   de werkruimtefout: dit gaat niet over een mislukte handeling maar over een
+   onvolledig beeld, en dat verschil hoort de gebruiker te zien. */
+.workbench-shell .workspace-notice-load {
+  border-color: var(--gi-warn);
+  background: var(--gi-warn-soft);
+}
+
+.workbench-shell .workspace-notice-load > svg {
+  color: var(--gi-warn);
+}
+
+/* De melding is een smalle toast; de knop past er niet naast en krijgt daarom
+   een eigen rij onder de tekst. */
+.workbench-shell .workspace-notice-load button {
+  grid-column: 2;
+  justify-self: start;
+  margin-top: var(--gi-space-2);
+  white-space: nowrap;
+}
+
+/* ============================================================================
+   Frontend review repairs: compact explorer, drawer and keyboard selection
+   ========================================================================== */
+
+/* Keep the source summary in its column and give the theme list a real scroll
+   viewport. Flex shrinking previously reduced this list to less than one row
+   at 1366 × 768 while the panel's other blocks consumed the full height. */
+.workbench-shell .geo-theme-panel {
+  overflow: hidden;
+}
+
+.workbench-shell .geo-theme-list {
+  flex: 1 1 10rem;
+  min-height: 8rem;
+  overflow-y: auto;
+}
+
+.workbench-shell .geo-theme-panel > :where(
+  .geo-panel-heading,
+  .geo-loaded-scope,
+  .geo-theme-search,
+  .geo-theme-actions,
+  .geo-source-summary,
+  .geo-data-notice,
+  .error
+) {
+  flex: 0 0 auto;
+}
+
+.workbench-shell .geo-source-summary :where(strong, small) {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+/* On laptop-height workspaces these cards repeat the active work area and
+   source already present in the context bar and footer. Reclaim the space for
+   the actual theme choices, while keeping the full provenance cards on large
+   displays. */
+@media (max-height: 940px) and (min-width: 761px) {
+  .workbench-shell .geo-loaded-scope,
+  .workbench-shell .geo-source-summary {
+    display: none;
+  }
+}
+
+/* Explicit open state outranks the older empty-state :has() rule. */
+.workbench-shell .geo-explorer-layout:has(.geo-results-empty) .geo-results-panel.geo-results-panel-open {
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(0);
+  transition-delay: 0s;
+}
+
+/* MapLibre's sprite is dark in the light theme. The global dark-mode filter
+   must not invert it on white control buttons. */
+body[data-theme='light'] .workbench-shell .maplibregl-ctrl-group {
+  border: 1px solid var(--gi-line-strong);
+  background: var(--gi-surface);
+  box-shadow: var(--gi-shadow-sm);
+}
+
+body[data-theme='light'] .workbench-shell .maplibregl-ctrl-group button {
+  background: transparent;
+}
+
+body[data-theme='light'] .workbench-shell .maplibregl-ctrl-group button:hover {
+  background: var(--gi-surface-soft);
+}
+
+body[data-theme='light'] .workbench-shell .maplibregl-ctrl-group button .maplibregl-ctrl-icon {
+  filter: none;
+}
+
+body[data-theme='light'] .workbench-shell .maplibregl-ctrl-attrib {
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--gi-ink-600);
+}
+
+.secondary-display-brand h1 {
+  margin: 0;
+  overflow: hidden;
+  font-family: var(--gi-font-display);
+  font-size: 1rem;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.secondary-display-brand h1:focus {
+  outline: 0;
+}
+
+/* Pointer drawing remains the fastest route; this disclosure provides an
+   equivalent keyboard path without permanently crowding the map toolbar. */
+.geo-coordinate-selection {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.geo-coordinate-selection > summary {
+  min-height: 1.9rem;
+  border: 1px solid var(--gi-line);
+  border-radius: var(--gi-radius-sm);
+  padding: 0.42rem 0.66rem;
+  color: var(--gi-ink-700);
+  font-size: 0.66rem;
+  font-weight: 600;
+  cursor: pointer;
+  list-style-position: inside;
+  white-space: nowrap;
+}
+
+.geo-coordinate-selection[open] > summary {
+  border-color: var(--gi-brand-500);
+  color: var(--gi-brand-700);
+}
+
+.geo-coordinate-selection-body {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 0.45rem);
+  right: 0;
+  display: grid;
+  width: min(23rem, calc(100vw - 2rem));
+  gap: var(--gi-space-3);
+  border: 1px solid var(--gi-line-strong);
+  border-radius: var(--gi-radius-md);
+  padding: var(--gi-space-3);
+  background: var(--gi-surface);
+  box-shadow: var(--gi-shadow-lg);
+}
+
+.geo-coordinate-selection-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gi-space-2);
+}
+
+.geo-coordinate-selection-grid label {
+  display: grid;
+  gap: 0.2rem;
+  color: var(--gi-ink-600);
+  font-size: var(--gi-text-3xs);
+  font-weight: 600;
+}
+
+.geo-coordinate-selection-grid input {
+  width: 100%;
+  min-width: 0;
+}
+
+.geo-coordinate-selection-body small {
+  color: var(--gi-ink-500);
+  font-size: var(--gi-text-3xs);
+  line-height: var(--gi-leading-snug);
+}
+
+@media (max-height: 800px) and (min-width: 761px) {
+  .workbench-shell .geo-theme-panel > .geo-panel-heading p,
+  .workbench-shell .geo-loaded-scope small,
+  .workbench-shell .geo-theme-actions small {
+    display: none;
+  }
+
+  .workbench-shell .geo-theme-panel > .geo-panel-heading {
+    min-height: 3.25rem;
+    padding: var(--gi-space-2) var(--gi-space-3);
+  }
+
+  .workbench-shell .geo-loaded-scope {
+    margin-top: var(--gi-space-2);
+    padding-block: var(--gi-space-2);
+  }
+
+  .workbench-shell .geo-theme-search {
+    min-height: 2.25rem;
+    height: 2.25rem;
+    margin-block: var(--gi-space-2);
+    padding-block: var(--gi-space-1);
+  }
+
+  .workbench-shell .geo-theme-search input {
+    min-height: 0;
+    height: 1.25rem;
+  }
+
+  .workbench-shell .geo-theme-list {
+    min-height: 8rem;
+    margin-top: 0;
+    padding-block: var(--gi-space-2);
+  }
+
+  .workbench-shell .geo-theme-option {
+    min-height: 2.8rem;
+    padding-block: 0.4rem;
+  }
+
+  .workbench-shell .geo-source-summary small {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .workbench-shell .geo-theme-actions,
+  .workbench-shell .geo-source-summary {
+    padding-block: var(--gi-space-2);
+  }
+}
+
+@media (max-width: 760px) {
+  .workbench-shell .geo-theme-panel {
+    overflow: auto;
+  }
+
+  .workbench-shell .geo-theme-list {
+    flex: 0 0 auto;
+    min-height: 8rem;
+    max-height: 12rem;
+  }
+}

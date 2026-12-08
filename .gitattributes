@@ -1,0 +1,17 @@
+*.sh text eol=lf
+deploy/unraid/gosu-setpriv text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.ini text eol=lf
+Dockerfile text eol=lf
+*.md text eol=lf
+*.tsx text eol=lf
+*.ts text eol=lf
+*.css text eol=lf
+*.json text eol=lf
+
+# Retained audit exports preserve source bytes, including line endings and
+# tool-emitted whitespace.
+artifacts/evidence/accuracy/** -text -whitespace

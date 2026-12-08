@@ -1,0 +1,38 @@
+{
+  "type": "FeatureCollection",
+  "name": "golden_predicted_buildings_multipolygon",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "pred-multipolygon-1",
+      "properties": {
+        "id": "pred-multipolygon-1",
+        "class": "building",
+        "confidence": 0.91
+      },
+      "geometry": {
+        "type": "MultiPolygon",
+        "coordinates": [
+          [
+            [
+              [4.9900, 51.1600],
+              [4.9903, 51.1600],
+              [4.9903, 51.1603],
+              [4.9900, 51.1603],
+              [4.9900, 51.1600]
+            ]
+          ],
+          [
+            [
+              [4.9910, 51.1610],
+              [4.9913, 51.1610],
+              [4.9913, 51.1613],
+              [4.9910, 51.1613],
+              [4.9910, 51.1610]
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}

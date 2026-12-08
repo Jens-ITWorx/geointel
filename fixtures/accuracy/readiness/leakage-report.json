@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "status": "not_evaluable",
+  "limitations": [
+    "Public source does not contain runtime datasets or split geometry."
+  ]
+}

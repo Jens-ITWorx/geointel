@@ -1,0 +1,76 @@
+{
+  "type": "FeatureCollection",
+  "name": "reference_buildings_fixture",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "ref-1",
+        "source": "fixture_grb",
+        "class": "building"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              4.99,
+              51.16
+            ],
+            [
+              4.9905,
+              51.16
+            ],
+            [
+              4.9905,
+              51.1604
+            ],
+            [
+              4.99,
+              51.1604
+            ],
+            [
+              4.99,
+              51.16
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "ref-2",
+        "source": "fixture_grb",
+        "class": "building"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              4.991,
+              51.1602
+            ],
+            [
+              4.9914,
+              51.1602
+            ],
+            [
+              4.9914,
+              51.1606
+            ],
+            [
+              4.991,
+              51.1606
+            ],
+            [
+              4.991,
+              51.1602
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}

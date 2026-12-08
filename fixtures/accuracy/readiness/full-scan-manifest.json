@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "scan_id": "synthetic-public-fixture",
+  "content_hash": "not-runtime-evidence",
+  "grb_consistency": "not_evaluable"
+}

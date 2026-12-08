@@ -1,0 +1,76 @@
+{
+  "type": "FeatureCollection",
+  "name": "predicted_buildings_fixture",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "pred-1",
+        "class": "building",
+        "confidence": 0.86
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              4.99002,
+              51.16002
+            ],
+            [
+              4.99052,
+              51.16002
+            ],
+            [
+              4.99052,
+              51.16038
+            ],
+            [
+              4.99002,
+              51.16038
+            ],
+            [
+              4.99002,
+              51.16002
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "pred-2",
+        "class": "building",
+        "confidence": 0.63
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              4.992,
+              51.1608
+            ],
+            [
+              4.9923,
+              51.1608
+            ],
+            [
+              4.9923,
+              51.1611
+            ],
+            [
+              4.992,
+              51.1611
+            ],
+            [
+              4.992,
+              51.1608
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}

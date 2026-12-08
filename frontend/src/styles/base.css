@@ -1,0 +1,139 @@
+/*
+ * Kleine, route-onafhankelijke basis.
+ *
+ * De kaartwerkbank importeert zijn omvangrijke app.css zelf via de lazy
+ * WorkbenchApp-chunk. Houd hier alleen de globale regels die ook het
+ * aanmeldscherm en de korte laadstatus nodig hebben; MapLibre hoort niet in de
+ * publieke landing-bundel.
+ */
+
+:root {
+  --bg: #f4f7f5;
+  --panel: #ffffff;
+  --panel-soft: #fafcfb;
+  --surface-raised: #ffffff;
+  --surface-sunken: #f7faf8;
+  --text: #132018;
+  --muted: #5f6f67;
+  --line: #dbe4de;
+  --line-strong: #b8c8bf;
+  --accent: #0f766e;
+  --accent-strong: #115e59;
+  --accent-soft: #e3f4ef;
+  --focus-ring: #0f766e;
+  --focus-ring-soft: rgba(15, 118, 110, 0.2);
+  --warning: #b45309;
+  --danger: #991b1b;
+  --shadow: 0 10px 26px rgba(33, 48, 41, 0.06);
+  --shadow-soft: 0 6px 18px rgba(33, 48, 41, 0.045);
+
+  /* De landing gebruikt dezelfde vormtaal, maar laadt het volledige
+     werkbank-designsysteem bewust pas na authenticatie. */
+  --gi-radius-sm: 6px;
+  --gi-radius-md: 10px;
+  --gi-radius-lg: 14px;
+  --gi-radius-xl: 20px;
+  --gi-radius-pill: 999px;
+  --gi-shadow-md: 0 12px 28px rgba(6, 37, 31, 0.1);
+  --gi-shadow-lg: 0 24px 60px rgba(6, 37, 31, 0.16);
+
+  color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  overflow-x: hidden;
+  background: var(--bg);
+}
+
+body {
+  overflow-x: hidden;
+  margin: 0;
+  font-family: 'Public Sans', 'Segoe UI', Arial, sans-serif;
+  color: var(--text);
+  background:
+    linear-gradient(180deg, rgba(15, 118, 110, 0.08), rgba(238, 244, 241, 0) 18rem),
+    var(--bg);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  min-height: 2.35rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--gi-radius-sm);
+  padding: 0.52rem 0.78rem;
+  background: linear-gradient(180deg, #ffffff, #eef8f6);
+  color: var(--text);
+  cursor: pointer;
+  font-weight: 600;
+  transition: border-color 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12);
+}
+
+button:active:not(:disabled) { transform: translateY(1px); }
+button:disabled { cursor: not-allowed; opacity: 0.52; }
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  border-color: var(--focus-ring);
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--focus-ring-soft);
+}
+
+input,
+select,
+textarea {
+  width: 100%;
+  min-height: 2.35rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--gi-radius-sm);
+  padding: 0.52rem 0.62rem;
+  background: #ffffff;
+  color: var(--text);
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.16);
+}
+
+h1,
+h2,
+h3,
+p { overflow-wrap: anywhere; }
+
+h1 {
+  max-width: 42rem;
+  margin: 0;
+  font-size: clamp(1.85rem, 2.6vw, 2.7rem);
+  letter-spacing: 0;
+  line-height: 1.02;
+}
+
+h2 { margin: 0 0 0.9rem; font-size: 1.28rem; letter-spacing: 0; line-height: 1.15; }
+h3 { margin: 1.1rem 0 0.55rem; font-size: 1rem; letter-spacing: 0; line-height: 1.2; }
+p { line-height: 1.45; }

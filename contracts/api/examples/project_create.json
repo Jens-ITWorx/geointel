@@ -1,0 +1,5 @@
+{
+  "name": "Geel Building QA Demo",
+  "description": "Detect buildings and compare against reference polygons.",
+  "region": "Kempen"
+}
