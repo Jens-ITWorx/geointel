@@ -1,26 +1,24 @@
 # GeoIntel
 
-<p align="center"><img src="frontend/public/geointel-icon-180.png" width="88" alt="GeoIntel icon"></p>
-<p align="center"><strong>Evidence-first geospatial analysis for Belgium and the Belgian North Sea.</strong></p>
-<p align="center"><a href="#explore-the-workbench">Workbench</a> · <a href="#what-it-does">Capabilities</a> · <a href="#quick-start">Quick start</a> · <a href="#technical-overview">Architecture</a></p>
+**A map-first geospatial workbench for Belgium and the Belgian North Sea.**
 
-GeoIntel combines official geospatial sources, map-based analysis, computer vision, QA/QC and reproducible exports. A saved result carries its source, spatial context, model revision and review evidence. The application covers Belgium and the legally distinct Belgian North Sea zones without hiding differences between regional source datasets.
+Choose an area, inspect source coverage and compare spatial results with the evidence behind them. GeoIntel keeps data versions, spatial context and review records together so a GeoJSON export can be traced back to the analysis that produced it.
 
-Mol and the Kempen remain golden regression areas for the Belgium-wide workbench; they do not limit its geographic scope.
-
-![GeoIntel demo landing page](docs/assets/portfolio/geointel-landing-hero.png)
+![GeoIntel map showing two synthetic building footprints, their calculated coverage, and the GeoJSON download](docs/assets/portfolio/geointel-demo-map.webp)
 
 ## Explore the workbench
 
-The following captures use public or synthetic demonstration content. Select an official boundary or draw an area of interest, choose compatible layers, run an analysis, inspect object-level evidence, and export the reviewed result.
+These screenshots show GeoIntel v1.0.0 on source revision `d769835e`. The built-in **Geel Building QA** demo compares a synthetic candidate layer with a synthetic reference layer. It includes a generated context raster and runs without a model download. Its measurements describe the sample only.
 
-| Map workbench | Quality review |
-| --- | --- |
-| ![Area selection and source layers](docs/assets/portfolio/geointel-workbench-map.png) | ![QA/QC results and object evidence](docs/assets/portfolio/geointel-workbench-quality.png) |
+1. In **Bronnen** (Sources), open **Geavanceerd projectbeheer** and choose **Demonstratiegegevens laden**.
+2. In **Kaart** (Map), choose **Volledig werkgebied**, select **Bebouwing** and run **Analyseer selectie** to see building coverage and GeoJSON export.
+3. In **Kwaliteit** (Quality), inspect the saved comparison, precision, recall and the counts of missed and extra detections.
 
-The mobile workbench keeps the same analysis context on a narrow screen. [Asset provenance](docs/ASSET_PROVENANCE.md) describes these captures and project artwork.
+![Saved quality comparison showing precision, recall, and mismatched object counts](docs/assets/portfolio/geointel-demo-quality.webp)
 
-<p align="center"><img src="docs/assets/portfolio/geointel-workbench-mobile.png" width="300" alt="GeoIntel mobile workbench demo"></p>
+[Demo sources](docs/assets/portfolio/geointel-demo-sources.webp) · [Mobile workbench](docs/assets/portfolio/geointel-demo-mobile.webp) · [Asset provenance](docs/ASSET_PROVENANCE.md)
+
+The interactive map requires WebGL 2.
 
 ## What it does
 
