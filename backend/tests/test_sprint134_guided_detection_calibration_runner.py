@@ -8,12 +8,10 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_detection_lab_has_guided_threshold_calibration_runner() -> None:
     hook = ROOT / "frontend" / "src" / "hooks" / "useDetectionWorkflow.ts"
     lab = ROOT / "frontend" / "src" / "components" / "detection" / "DetectionLab.tsx"
-    todo = ROOT / "docs" / "TODO.md"
 
     hook_source = hook.read_text(encoding="utf-8")
     lab_source = lab.read_text(encoding="utf-8")
     app_source = read_feature("shell")
-    todo_source = todo.read_text(encoding="utf-8")
 
     assert "interface DetectionCalibrationRunRow" in hook_source
     assert "parseCalibrationThresholds" in hook_source
@@ -54,4 +52,3 @@ def test_detection_lab_has_guided_threshold_calibration_runner() -> None:
     assert "runningDetectionCalibration={runningDetectionCalibration}" in app_source
     assert "detectionCalibrationRows={detectionCalibrationRows}" in app_source
     assert "onRunCalibration={runDetectionCalibration}" in app_source
-    assert "[x] Add guided in-app detection calibration runner" in todo_source

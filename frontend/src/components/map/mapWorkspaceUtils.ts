@@ -78,10 +78,20 @@ export function selectionAreaSquareMetres(bbox: VectorSelectionBBox | null): num
   if (!bbox) {
     return null
   }
-  const middleLatitudeRadians = ((bbox.min_y + bbox.max_y) / 2) * (Math.PI / 180)
-  const widthMetres = (bbox.max_x - bbox.min_x) * 111_320 * Math.cos(middleLatitudeRadians)
-  const heightMetres = (bbox.max_y - bbox.min_y) * 110_574
-  return Math.max(0, widthMetres * heightMetres)
+  // The rectangle follows WGS84 meridians and parallels. Integrate the
+  // ellipsoid's surface element between its two latitudes.
+  const radians = Math.PI / 180
+  const axis = 6_378_137
+  const flattening = 1 / 298.257223563
+  const eccentricitySquared = flattening * (2 - flattening)
+  const eccentricity = Math.sqrt(eccentricitySquared)
+  const latitudeIntegral = (latitude: number) => {
+    const sine = Math.sin(latitude * radians)
+    return (sine / (1 - eccentricitySquared * sine * sine)
+      + Math.atanh(eccentricity * sine) / eccentricity) / 2
+  }
+  return Math.max(0, axis ** 2 * (1 - eccentricitySquared) * (bbox.max_x - bbox.min_x) * radians
+    * (latitudeIntegral(bbox.max_y) - latitudeIntegral(bbox.min_y)))
 }
 
 export interface SelectionDimensions {
@@ -119,7 +129,7 @@ export function persistedDatasetSupportsSelection(
   const scale = selectionAnalysisScale(bbox)
   if (scale === 'overview') return false
   const dimensions = selectionDimensions(bbox)
-  if (dataset.source_name === 'digitaal_vlaanderen_dhmv' || dataset.source_name === 'spw_terrain' || dataset.source_name === 'vmm_flood_hazard') {
+  if (['digitaal_vlaanderen_dhmv', 'spw_terrain', 'brussels_terrain', 'vmm_flood_hazard'].includes(dataset.source_name ?? '')) {
     return dimensions.areaSquareMetres <= 280_000_000
   }
   if (dataset.source_name === 'department_omgeving_thematic_raster') {
@@ -419,6 +429,44 @@ export function copyText(text: string): void {
     return
   }
   fallbackCopyText(text)
+}
+
+export function vectorSelectionDownloadPayload(result: VectorSelectionResponse, dataset: DatasetCreateResponse | null) {
+  const metadata = dataset?.source_metadata
+  const manifest = metadata?.['partition_manifest_sha256']
+  if (
+    dataset?.provenance_status !== 'complete'
+    || metadata?.['aoi_vector_layer_complete'] !== true
+    || typeof manifest !== 'string'
+    || !/^[0-9a-f]{64}$/.test(manifest)
+  ) {
+    return result.geojson
+  }
+  const total = result.total_feature_count
+  return {
+    ...result.geojson,
+    geointel_provenance: {
+      source: 'vector_selection',
+      project_id: dataset.project_id,
+      dataset_id: dataset.id,
+      source_name: dataset.source_name ?? undefined,
+      source_version: dataset.source_version ?? undefined,
+      observed_at: dataset.observed_at ?? undefined,
+      selection_bbox: result.selection_bbox,
+      selection_area_id: result.selection_area_id ?? undefined,
+      feature_count: result.feature_count,
+      total_feature_count: total ?? undefined,
+      complete: !result.truncated && (total == null || result.feature_count >= total),
+      partition_manifest_sha256: manifest,
+      ...(metadata['aoi_vector_coverage_zone'] ? {
+        coverage_zone: metadata['aoi_vector_coverage_zone'],
+        attribution: metadata['attribution'] ?? undefined,
+        license_note: metadata['license_note'] ?? undefined,
+        source_version_basis: metadata['source_version_basis'] ?? undefined,
+        observed_at_basis: metadata['observed_at_basis'] ?? undefined,
+      } : {}),
+    },
+  }
 }
 
 export function downloadJsonFile(

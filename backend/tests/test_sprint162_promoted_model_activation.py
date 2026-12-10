@@ -220,4 +220,4 @@ def test_promoted_yolo_activation_rejects_failed_or_unbound_phase4_gate(
 def test_readiness_gate_compiles_promoted_activation_script() -> None:
     readiness = (ROOT / "scripts" / "run_readiness_check.sh").read_text(encoding="utf-8")
 
-    assert "-m py_compile scripts/activate_promoted_yolo_candidate.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness

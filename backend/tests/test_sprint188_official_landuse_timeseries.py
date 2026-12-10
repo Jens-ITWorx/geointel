@@ -11,7 +11,7 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import Polygon, shape
 from shapely.ops import transform
-from tests.frontend_contract import read_map_workspace
+from tests.frontend_contract import read_map_workspace, read_frontend_styles
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -182,9 +182,9 @@ def test_official_landuse_operator_is_packaged_and_readiness_checked() -> None:
     dockerfile = (ROOT / "deploy/unraid/Dockerfile.all-in-one").read_text(encoding="utf-8")
     workspace = read_map_workspace()
     geo_map = (ROOT / "frontend/src/components/GeoMap.tsx").read_text(encoding="utf-8")
-    premium_css = (ROOT / "frontend/src/styles/premium.css").read_text(encoding="utf-8")
+    premium_css = read_frontend_styles()
 
-    assert "py_compile scripts/provision_official_landuse_timeseries.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "COPY scripts/provision_official_landuse_timeseries.py" in dockerfile
     assert "department_omgeving_land_use' ? 90_000" in workspace
     assert "activeTemporalSeriesGroups.length > 1" in workspace

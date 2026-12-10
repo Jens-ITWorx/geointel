@@ -82,4 +82,4 @@ def test_readiness_gate_compiles_release_evidence_command() -> None:
         encoding="utf-8"
     )
 
-    assert "py_compile scripts/capture_release_evidence.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness

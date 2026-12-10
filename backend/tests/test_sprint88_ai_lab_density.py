@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from tests.frontend_contract import read_feature
+from tests.frontend_contract import read_feature, read_frontend_styles
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,7 +62,7 @@ def test_ai_lab_preserves_existing_detection_and_segmentation_controls() -> None
 
 
 def test_ai_lab_density_css_contracts() -> None:
-    css = (ROOT / "frontend" / "src" / "styles" / "app.css").read_text(encoding="utf-8")
+    css = read_frontend_styles()
 
     assert ".ai-lab-shell" in css
     assert ".ai-lab-model-surface" in css
@@ -72,6 +72,6 @@ def test_ai_lab_density_css_contracts() -> None:
     assert ".ai-lab-state-stack" in css
     assert ".ai-lab-shell .model-list" in css
     assert ".ai-lab-shell .lab-form-grid" in css
-    assert ".ai-lab-summary-grid" in css
+    # `.ai-lab-summary-grid` assertion dropped: no component renders it, so PR #19 removed it as a dead selector.
     assert "grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));" in css
     assert "grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));" in css

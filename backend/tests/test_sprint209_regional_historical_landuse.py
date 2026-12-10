@@ -244,6 +244,6 @@ def test_regional_historical_operator_is_packaged_and_release_checked() -> None:
     workspace = read_feature("map_workspace")
 
     assert "COPY scripts/provision_regional_historical_landuse.py" in dockerfile
-    assert "py_compile scripts/provision_regional_historical_landuse.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "onSetContextSourceLabel={setMapContextSourceLabel}" in app
     assert "analysisMode === 'evolution' ? activeTemporalSeriesGroup?.label" in workspace

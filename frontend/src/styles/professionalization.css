@@ -11,9 +11,6 @@
 }
 
 @media (min-width: 1361px) {
-  .workbench-layout {
-    grid-template-columns: 13.75rem minmax(0, 1fr);
-  }
 
   .workbench-sidebar {
     padding-inline: 0.72rem;
@@ -24,15 +21,8 @@
   }
 }
 
-.context-bar > div {
-  min-width: 0;
-}
-
 .context-bar strong {
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .context-account-guest {
@@ -198,14 +188,6 @@
   max-width: 48rem;
 }
 
-.workbench-shell-guest .geo-explorer-header {
-  min-height: 5.25rem;
-}
-
-.workbench-shell-guest .geo-explorer-layout {
-  grid-template-columns: minmax(13.5rem, 0.7fr) minmax(28rem, 1.75fr) minmax(18rem, 0.8fr);
-}
-
 @media (max-width: 1120px) {
   .guest-mode-banner {
     padding-inline: 0.9rem;
@@ -213,10 +195,6 @@
 
   .guest-mode-banner span:not(.guest-mode-badge) {
     white-space: normal;
-  }
-
-  .workbench-shell-guest .geo-explorer-layout {
-    grid-template-columns: 13rem minmax(24rem, 1fr);
   }
 }
 

@@ -8,10 +8,11 @@ import {
 
 interface CoverageResolverOptions {
   projectId: string | null
+  areaId?: string
   bbox: VectorSelectionBBox | null
 }
 
-export function useCoverageResolver({ projectId, bbox }: CoverageResolverOptions) {
+export function useCoverageResolver({ projectId, areaId, bbox }: CoverageResolverOptions) {
   const [coverage, setCoverage] = useState<CoverageResolveResponse | null>(null)
   const [loadingCoverage, setLoadingCoverage] = useState(false)
   const [coverageError, setCoverageError] = useState<string | null>(null)
@@ -36,6 +37,7 @@ export function useCoverageResolver({ projectId, bbox }: CoverageResolverOptions
       const startedAt = Date.now()
       externalApi.resolveCoverage({
         projectId,
+        areaId,
         bbox: {
           minx: bbox.min_x,
           miny: bbox.min_y,
@@ -65,7 +67,7 @@ export function useCoverageResolver({ projectId, bbox }: CoverageResolverOptions
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [projectId, bbox?.min_x, bbox?.min_y, bbox?.max_x, bbox?.max_y])
+  }, [projectId, areaId, bbox?.min_x, bbox?.min_y, bbox?.max_x, bbox?.max_y])
 
   return {
     coverage,

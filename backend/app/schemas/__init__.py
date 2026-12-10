@@ -114,6 +114,7 @@ from .bathymetry import (
     BathymetryRasterSelectionSummary,
     BathymetrySourceProbeRead,
     BathymetrySourceRead,
+    MarineBathymetryAcquireRequest,
     MdkBathymetryAcquireRequest,
     MdkBathymetryAcquisitionResult,
 )
@@ -297,6 +298,7 @@ __all__ = [
     "BathymetryPartitionFinalizationResult",
     "BathymetrySourceProbeRead",
     "BathymetrySourceRead",
+    "MarineBathymetryAcquireRequest",
     "MdkBathymetryAcquireRequest",
     "MdkBathymetryAcquisitionResult",
     "ThematicRasterAcquireRequest",

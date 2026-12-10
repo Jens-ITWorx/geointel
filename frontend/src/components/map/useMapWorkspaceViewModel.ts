@@ -17,9 +17,11 @@ import { useMapImageOverlays } from '../../hooks/useMapImageOverlays'
 import { useMapRectangleSelection } from '../../hooks/useMapRectangleSelection'
 import { useFullGisWorkflow } from '../../hooks/useFullGisWorkflow'
 import { FLANDERS_WORKSPACE_PROJECT_NAME } from '../../config/primaryFocus'
-import { bboxesEqual, copyText, datasetIntersectsSelection, downloadJsonFile, getFeatureBBox, getFeatureCollectionBBox, getFeatureGeometrySummary, isMunicipalityAreaName, operationalScopeProjectLabel, parseBboxInput, persistedDatasetSupportsSelection, productCoversZones, safeFileStem, selectedAreaCoverageZones, selectedFeatureCollection, selectionAnalysisScale, selectionAreaSquareMetres, selectionDimensions, selectionFeatureLimit, selectionMetricLabel, splitSelectionBbox } from './mapWorkspaceUtils'
-import { COVERAGE_THEME_BY_MAP_THEME, DATA_THEMES, DATA_THEME_MAP_STYLES, DEFAULT_AREA_SELECTION_FILENAME, DEFAULT_SELECTED_FEATURE_FILENAME, EMPTY_TEMPORAL_SERIES, coverageZoneLabel, datasetCoversSelectedArea, datasetProductKey, floodScenarioLabel, isPartitionedBathymetry, isPartitionedRaster, listThemeTemporalSeries, pickThemeDataset, productSupportsSelection, rasterPartitionsForDataset, themeIdForDataset, type DataTheme, type DataThemeId, type OnDemandMapProduct, type PlannedOnDemandMapProduct, type TemporalSeriesGroup } from './mapWorkspaceThemes'
+import { bboxesEqual, copyText, datasetIntersectsSelection, downloadJsonFile, getFeatureBBox, getFeatureCollectionBBox, getFeatureGeometrySummary, isMunicipalityAreaName, operationalScopeProjectLabel, parseBboxInput, persistedDatasetSupportsSelection, productCoversZones, safeFileStem, selectedAreaCoverageZones, selectedFeatureCollection, selectionAnalysisScale, selectionAreaSquareMetres, selectionDimensions, selectionFeatureLimit, selectionMetricLabel, splitSelectionBbox, vectorSelectionDownloadPayload } from './mapWorkspaceUtils'
+import { COVERAGE_THEME_BY_MAP_THEME, DATA_THEMES, DATA_THEME_MAP_STYLES, DEFAULT_AREA_SELECTION_FILENAME, DEFAULT_SELECTED_FEATURE_FILENAME, EMPTY_TEMPORAL_SERIES, SCOPED_VECTOR_ZONES, coverageZoneLabel, datasetCoversSelectedArea, datasetProductKey, floodScenarioLabel, isPartitionedBathymetry, isPartitionedRaster, listThemeTemporalSeries, scopedVectorZone, scopedVectorLayersByTheme, pickThemeDataset, productSupportsSelection, rasterPartitionsForDataset, themeIdForDataset, type DataTheme, type DataThemeId, type ScopedVectorZone, type OnDemandMapProduct, type PlannedOnDemandMapProduct, type TemporalSeriesGroup } from './mapWorkspaceThemes'
 import type { MapWorkspaceProps } from './mapWorkspaceProps'
+import { datasetMatchesTheme } from './mapWorkspaceThemes'
+import { analyzeRegionalOrthophotos, type RegionalOrthophoto } from './regionalOrthophotos'
 
 export function useMapWorkspaceViewModel({
 
@@ -55,6 +57,7 @@ export function useMapWorkspaceViewModel({
   selectedMapFeature,
   selectedFeature = selectedMapFeature,
   mapSelectionBbox,
+  mapSelectionAreaId,
   mapSelectionResult,
   mapSelectionLoading,
   mapSelectionError,
@@ -132,6 +135,12 @@ export function useMapWorkspaceViewModel({
   const activeScopeProject = projects.find((project) => project.id === selectedProjectId) ?? null
   const activeScopeLabel = activeScopeProject ? operationalScopeProjectLabel(activeScopeProject) : 'Werkgebied'
   const selectedMapArea = areas.find((area) => area.id === selectedMapAreaId)
+  const selectedMapAreaBBox = useMemo(
+    () => (selectedMapArea?.geometry
+      ? getFeatureBBox({ type: 'Feature', properties: {}, geometry: selectedMapArea.geometry })
+      : null),
+    [selectedMapArea?.geometry],
+  )
   const selectedCoverageZones = useMemo(
     () => selectedAreaCoverageZones(selectedMapArea?.name),
     [selectedMapArea?.name],
@@ -141,12 +150,15 @@ export function useMapWorkspaceViewModel({
       || (!selectedCoverageZones && activeScopeProject?.name === FLANDERS_WORKSPACE_PROJECT_NAME),
   )
   const walloniaScopeSelected = Boolean(selectedCoverageZones?.includes('wallonia'))
+  const dhmvScopeSelected = flandersScopeSelected || Boolean(selectedCoverageZones?.includes('brussels'))
   const {
     themeInsights,
-    themeInsightsLoading: themeResultsLoading,
+    themeEmptyResults = [],
+    themeFailures,
+    themeInsightsLoading,
     themeInsightsError: themeResultsError,
     loadThemeInsights,
-    clearThemeInsights,
+    clearThemeInsights: resetInsightResults,
   } = useMapThemeSelectionInsights<DataThemeId>(selectedProjectId, onRefreshProjectData)
   const {
     products: officialMapProducts,
@@ -178,6 +190,27 @@ export function useMapWorkspaceViewModel({
   } = rectangle
   const [mapAnalysisDurationMs, setMapAnalysisDurationMs] = useState<number | null>(null)
   const mapAnalysisRequestSequence = useRef(0)
+  const analysisInFlight = useRef(false)
+  const [analysisPending, setAnalysisPending] = useState(false)
+  const [regionalOrthophotos, setRegionalOrthophotos] = useState<RegionalOrthophoto[]>([])
+  const [rectangleCoverageFailed, setRectangleCoverageFailed] = useState(false)
+  const themeResultsLoading = themeInsightsLoading || analysisPending
+  useEffect(() => {
+    mapAnalysisRequestSequence.current += 1
+    setRegionalOrthophotos([])
+    analysisInFlight.current = false
+    setAnalysisPending(false)
+    setMapAnalysisDurationMs(null)
+  }, [selectedProjectId])
+  const clearThemeInsights = () => {
+    mapAnalysisRequestSequence.current += 1
+    analysisInFlight.current = false
+    setAnalysisPending(false)
+    setRegionalOrthophotos([])
+    setRectangleCoverageFailed(false)
+    setMapAnalysisDurationMs(null)
+    resetInsightResults()
+  }
   const regionalScopeSelected = Boolean(selectedMapArea && !isMunicipalityAreaName(selectedMapArea.name))
   const featureProperties = selectedMapFeature?.properties ?? null
   const isBathymetryProfile = featureProperties?.['provider'] === 'vmm_vha_bathymetry_profiles'
@@ -212,7 +245,7 @@ export function useMapWorkspaceViewModel({
         .filter(
           (dataset) =>
             dataset.source_name === 'vmm_flood_hazard'
-            && datasetCoversSelectedArea(dataset, selectedMapAreaId, selectedMapArea?.name, regionalScopeSelected),
+            && datasetCoversSelectedArea(dataset, selectedMapAreaId, selectedMapArea?.name, regionalScopeSelected, selectedMapAreaBBox),
         )
         .sort((left, right) => floodScenarioLabel(left).localeCompare(floodScenarioLabel(right), 'nl'))
       if (!regionalScopeSelected) {
@@ -227,8 +260,26 @@ export function useMapWorkspaceViewModel({
       }
       return Array.from(products.values())
     },
-    [availableMapDatasets, regionalScopeSelected, selectedMapArea?.name, selectedMapAreaId],
+    [availableMapDatasets, regionalScopeSelected, selectedMapArea?.name, selectedMapAreaBBox, selectedMapAreaId],
   )
+  const exactCoverageForArea = mapSelectionAreaId === selectedMapAreaId && selectedMapAreaBBox && coverage?.bbox && bboxesEqual(selectedMapAreaBBox, {
+    min_x: coverage.bbox.minx,
+    min_y: coverage.bbox.miny,
+    max_x: coverage.bbox.maxx,
+    max_y: coverage.bbox.maxy,
+    crs: 'EPSG:4326',
+  }) ? coverage.intersected_zones : null
+  const areaCoverageZones = exactCoverageForArea ?? selectedCoverageZones
+  const scopedZonesForArea = useMemo(
+    () => SCOPED_VECTOR_ZONES.filter((zone) => areaCoverageZones?.includes(zone)),
+    [areaCoverageZones],
+  )
+  const scopedLayersByTheme = useMemo(
+    () => scopedVectorLayersByTheme(availableMapDatasets, selectedMapAreaId, scopedZonesForArea, selectedMapArea?.name),
+    [availableMapDatasets, selectedMapAreaId, scopedZonesForArea, selectedMapArea?.name],
+  )
+  const displayedScopedZones = scopedZonesForArea.length > 0 ? scopedZonesForArea : SCOPED_VECTOR_ZONES
+  const [selectedScopedZoneByTheme, setSelectedScopedZoneByTheme] = useState<Partial<Record<DataThemeId, ScopedVectorZone>>>({})
   const themeDatasetMap = useMemo(() => {
     const result = Object.fromEntries(
       DATA_THEMES.map((theme) => [
@@ -239,9 +290,17 @@ export function useMapWorkspaceViewModel({
           selectedMapAreaId,
           selectedMapArea?.name,
           regionalScopeSelected,
+          selectedMapAreaBBox,
         ),
       ]),
     ) as Record<DataThemeId, DatasetCreateResponse | null>
+    for (const theme of DATA_THEMES) {
+      const layers = scopedLayersByTheme[theme.id]
+      if (layers) {
+        result[theme.id] = layers.find((item) => scopedVectorZone(item) === selectedScopedZoneByTheme[theme.id])
+          ?? layers[0] ?? null
+      }
+    }
     const selectedFloodHazard = floodHazardDatasets.find(
       (dataset) =>
         dataset.id === selectedFloodHazardDatasetId
@@ -252,12 +311,12 @@ export function useMapWorkspaceViewModel({
     } else if (flandersScopeSelected && officialMapProducts.floodHazard.length > 0) {
       result.flood_hazard = null
     }
-    if (flandersScopeSelected && officialMapProducts.dhmv.length > 0) {
+    if (dhmvScopeSelected && officialMapProducts.dhmv.length > 0) {
       result.elevation = availableMapDatasets.find(
         (dataset) =>
           dataset.source_name === 'digitaal_vlaanderen_dhmv'
           && datasetProductKey(dataset) === selectedDhmvProductKey
-          && datasetCoversSelectedArea(dataset, selectedMapAreaId, selectedMapArea?.name, regionalScopeSelected),
+          && datasetCoversSelectedArea(dataset, selectedMapAreaId, selectedMapArea?.name, regionalScopeSelected, selectedMapAreaBBox),
       ) ?? null
     }
     if (walloniaScopeSelected && officialMapProducts.spwTerrain.some((product) => product.configured)) {
@@ -265,7 +324,7 @@ export function useMapWorkspaceViewModel({
         (dataset) =>
           dataset.source_name === 'spw_terrain'
           && datasetProductKey(dataset) === 'spw_mnt_1m_2021_2022'
-          && datasetCoversSelectedArea(dataset, selectedMapAreaId, selectedMapArea?.name, regionalScopeSelected),
+          && datasetCoversSelectedArea(dataset, selectedMapAreaId, selectedMapArea?.name, regionalScopeSelected, selectedMapAreaBBox),
       ) ?? null
     }
     if (flandersScopeSelected && officialMapProducts.thematic.length > 0) {
@@ -295,6 +354,7 @@ export function useMapWorkspaceViewModel({
   }, [
     availableMapDatasets,
     flandersScopeSelected,
+    dhmvScopeSelected,
     floodHazardDatasets,
     officialMapProducts.dhmv.length,
     officialMapProducts.spwTerrain,
@@ -307,8 +367,11 @@ export function useMapWorkspaceViewModel({
     selectedFloodHazardDatasetId,
     selectedFloodHazardProductKey,
     selectedMapArea?.name,
+    selectedMapAreaBBox,
     selectedMapAreaId,
     selectedCoverageZones,
+    scopedLayersByTheme,
+    selectedScopedZoneByTheme,
     walloniaScopeSelected,
   ])
   const themePartitionMap = useMemo(
@@ -353,6 +416,7 @@ export function useMapWorkspaceViewModel({
       for (const product of officialMapProducts.thematic) {
         result.push({
           kind: 'thematic_raster',
+          sourceName: 'department_omgeving_thematic_raster',
           productKey: product.key,
           displayName: product.display_name,
           theme: product.theme,
@@ -365,6 +429,7 @@ export function useMapWorkspaceViewModel({
       for (const product of officialMapProducts.grb) {
         result.push({
           kind: 'grb',
+          sourceName: 'grb',
           productKey: product.key,
           displayName: product.display_name,
           theme: product.key,
@@ -382,6 +447,7 @@ export function useMapWorkspaceViewModel({
       )) {
         result.push({
           kind: 'bathymetry_profiles',
+          sourceName: 'vmm_vha_bathymetry_profiles',
           productKey: source.key,
           displayName: source.display_name,
           theme: 'bathymetry',
@@ -392,12 +458,29 @@ export function useMapWorkspaceViewModel({
         })
       }
     }
+    const marineZones = ['belgian_north_sea', 'territorial_sea', 'exclusive_economic_zone', 'continental_shelf']
+    const emodnet = officialMapProducts.bathymetry.find((source) => source.key === 'emodnet_mean_lat_2024'
+      && source.acquisition_supported && source.configured)
+    if (emodnet && productCoversZones(marineZones, effectiveZones)) {
+      result.push({
+        kind: 'emodnet_bathymetry',
+        sourceName: 'emodnet_bathymetry',
+        productKey: emodnet.key,
+        displayName: emodnet.display_name,
+        theme: 'bathymetry',
+        availabilityLabel: '1/16 boogminuut · editie 2024 · automatisch bij selectie',
+        attribution: emodnet.attribution,
+        limitationMessage: emodnet.limitation_message,
+        coverageZones: marineZones,
+      })
+    }
     const latestWalous = officialMapProducts.walous
       .filter((product) => product.configured && productCoversZones(product.coverage_zones, effectiveZones))
       .sort((left, right) => right.observation_year - left.observation_year)[0]
     if (latestWalous) {
       result.push({
         kind: 'walous',
+        sourceName: 'spw_walous_land_cover',
         productKey: latestWalous.key,
         historyProductKeys: officialMapProducts.walous
           .filter(
@@ -420,6 +503,7 @@ export function useMapWorkspaceViewModel({
     )) {
       result.push({
         kind: 'official_vector',
+        sourceName: product.source_name,
         productKey: product.key,
         displayName: product.display_name,
         theme: product.theme,
@@ -429,19 +513,37 @@ export function useMapWorkspaceViewModel({
         coverageZones: product.coverage_zones,
       })
     }
-    const dhmvProduct = includesFlanders
+    const brusselsTerrainProduct = effectiveZones?.includes('brussels')
+      ? officialMapProducts.brusselsTerrain.find((product) => product.configured)
+      : null
+    if (brusselsTerrainProduct) {
+      result.push({
+        kind: 'brussels_terrain',
+        sourceName: 'brussels_terrain',
+        productKey: brusselsTerrainProduct.key,
+        displayName: brusselsTerrainProduct.display_name,
+        theme: 'elevation',
+        availabilityLabel: `${brusselsTerrainProduct.analysis_resolution_m} m analyse · ${brusselsTerrainProduct.acquisition_period}`,
+        attribution: brusselsTerrainProduct.attribution,
+        limitationMessage: brusselsTerrainProduct.limitation_message,
+        coverageZones: brusselsTerrainProduct.coverage_zones,
+      })
+    }
+    const dhmvZones = ['flanders', 'brussels']
+    const dhmvProduct = includesFlanders || effectiveZones?.includes('brussels')
       ? officialMapProducts.dhmv.find((product) => product.key === selectedDhmvProductKey)
       : null
     if (dhmvProduct) {
       result.push({
         kind: 'dhmv',
+        sourceName: 'digitaal_vlaanderen_dhmv',
         productKey: dhmvProduct.key,
         displayName: dhmvProduct.display_name,
         theme: 'elevation',
         availabilityLabel: `${dhmvProduct.native_resolution_m} m · ${dhmvProduct.acquisition_period} · automatisch bij selectie`,
         attribution: dhmvProduct.attribution,
         limitationMessage: dhmvProduct.limitation_message,
-        coverageZones: ['flanders'],
+        coverageZones: dhmvZones,
       })
     }
     const spwTerrainProduct = includesWallonia
@@ -450,6 +552,7 @@ export function useMapWorkspaceViewModel({
     if (spwTerrainProduct) {
       result.push({
         kind: 'spw_terrain',
+        sourceName: 'spw_terrain',
         productKey: spwTerrainProduct.key,
         displayName: spwTerrainProduct.display_name,
         theme: 'elevation',
@@ -467,6 +570,7 @@ export function useMapWorkspaceViewModel({
     if (floodProduct) {
       result.push({
         kind: 'flood_hazard',
+        sourceName: 'vmm_flood_hazard',
         productKey: floodProduct.key,
         displayName: floodProduct.display_name,
         theme: 'flood_hazard',
@@ -487,14 +591,15 @@ export function useMapWorkspaceViewModel({
   const onDemandProductMap = useMemo(() => {
     const result = new Map<DataThemeId, OnDemandMapProduct>()
     const productsByTheme = new Map<DataThemeId, OnDemandMapProduct[]>()
-    for (const product of onDemandProductsForZones(selectedCoverageZones)) {
+    const zones = coverage?.intersected_zones ?? selectedCoverageZones
+    for (const product of onDemandProductsForZones(zones)) {
       productsByTheme.set(product.theme, [...(productsByTheme.get(product.theme) ?? []), product])
     }
     for (const [theme, products] of productsByTheme) {
       if (products.length === 1) {
         const product = products[0]
-        const scopeZones = product.coverageZones.filter((zone) => selectedCoverageZones?.includes(zone) ?? true)
-        result.set(theme, selectedCoverageZones && selectedCoverageZones.length > 1
+        const scopeZones = product.coverageZones.filter((zone) => zones?.includes(zone) ?? true)
+        result.set(theme, zones && zones.length > 1
           ? {
               ...product,
               availabilityLabel: `${product.availabilityLabel} · alleen ${scopeZones.map(coverageZoneLabel).join(', ')}`,
@@ -504,7 +609,7 @@ export function useMapWorkspaceViewModel({
       }
       const coverageZones = Array.from(new Set(
         products.flatMap((product) => product.coverageZones)
-          .filter((zone) => selectedCoverageZones?.includes(zone) ?? true),
+          .filter((zone) => zones?.includes(zone) ?? true),
       ))
       result.set(theme, {
         ...products[0],
@@ -516,8 +621,17 @@ export function useMapWorkspaceViewModel({
       })
     }
     return result
-  }, [onDemandProductsForZones, selectedCoverageZones])
+  }, [coverage?.intersected_zones, onDemandProductsForZones, selectedCoverageZones])
   const mapSelectionScale = mapSelectionBbox ? selectionAnalysisScale(mapSelectionBbox) : null
+  const missingRasterSources: Partial<Record<DataThemeId, string>> = {}
+  if (coverage?.intersected_zones.includes('wallonia')) {
+    if (officialMapProducts.walous.length && !officialMapProducts.walous.some((product) => product.configured)) {
+      missingRasterSources.land_cover = 'De WALOUS-bronrasters voor Wallonië zijn op deze server niet beschikbaar.'
+    }
+    if (officialMapProducts.spwTerrain.length && !officialMapProducts.spwTerrain.some((product) => product.configured)) {
+      missingRasterSources.elevation = 'Het SPW-terreinraster voor Wallonië is op deze server niet beschikbaar.'
+    }
+  }
   const selectionRelevantThemes = useMemo(() => {
     if (!mapSelectionBbox || !coverage) {
       return DATA_THEMES
@@ -531,6 +645,10 @@ export function useMapWorkspaceViewModel({
         .map((product) => product.theme),
     )
     return DATA_THEMES.filter((theme) => {
+      const scopedLayers = scopedLayersByTheme[theme.id]
+      if (scopedLayers) {
+        return scopedLayers.some((layer) => datasetIntersectsSelection(layer, mapSelectionBbox))
+      }
       if (boundedThemes.has(theme.id)) {
         return true
       }
@@ -543,9 +661,9 @@ export function useMapWorkspaceViewModel({
         (item) => item.theme === coverageTheme && item.status === 'operational',
       )
     })
-  }, [coverage, mapSelectionBbox, mapSelectionScale, onDemandProductsForZones, themeDatasetMap])
+  }, [coverage, mapSelectionBbox, mapSelectionScale, onDemandProductsForZones, scopedLayersByTheme, themeDatasetMap])
   const activeThemeSupportsCurrentSelection = selectionRelevantThemes.some((theme) => theme.id === activeTheme.id)
-  const activeOnDemandMapProduct = mapSelectionScale === 'overview' || themeDatasetMap[activeTheme.id]
+  const activeOnDemandMapProduct = mapSelectionScale === 'overview' || themeDatasetMap[activeTheme.id] || scopedLayersByTheme[activeTheme.id]
     ? null
     : onDemandProductMap.get(activeTheme.id) ?? null
   const activeThemeMapStyle = DATA_THEME_MAP_STYLES[activeTheme.id]
@@ -613,6 +731,12 @@ export function useMapWorkspaceViewModel({
     () => DATA_THEMES.filter((theme) => selectedThemeIds.includes(theme.id)),
     [selectedThemeIds],
   )
+  const allThemesSelected = selectedThemes.length === DATA_THEMES.length
+  const toggleAllThemes = () => {
+    if (analysisMode !== 'current') return
+    setSelectedThemeIds(allThemesSelected ? [] : DATA_THEMES.map((theme) => theme.id))
+    clearThemeInsights()
+  }
 
   useEffect(() => {
     if (
@@ -719,10 +843,15 @@ export function useMapWorkspaceViewModel({
       }),
     [themeInsights],
   )
-  const activeThemeInsight = themeResults.find((item) => item.theme.id === activeThemeId)
+  const activeScopedLayers = analysisMode === 'current' ? scopedLayersByTheme[activeThemeId] : undefined
+  const activeThemeInsight = activeScopedLayers
+    ? themeResults.find((item) => item.dataset.id === activeThemeDataset?.id)
+    : themeResults.find((item) => item.theme.id === activeThemeId)
   const activeResultDataset = activeThemeInsight?.dataset ?? activeThemeDataset
+  const activeScopedResultZone = activeScopedLayers ? scopedVectorZone(activeResultDataset) : null
+  const activeResultSlug = activeScopedResultZone ? [activeTheme.id, activeScopedResultZone].join('-') : activeTheme.id
   const activeSelectionResult = activeThemeInsight?.result
-    ?? (!regionalPartitionedThemeActive && selectedMapDataset?.id === activeThemeDataset?.id ? mapSelectionResult : null)
+    ?? (!activeScopedLayers && !regionalPartitionedThemeActive && selectedMapDataset?.id === activeThemeDataset?.id ? mapSelectionResult : null)
   useEffect(() => {
     const contextLayerLabel = analysisMode === 'current' && activeOnDemandMapProduct
       ? activeSelectionResult
@@ -752,10 +881,10 @@ export function useMapWorkspaceViewModel({
     : null
   const selectedAreaSquareMetres = useMemo(
     () =>
-      bboxesEqual(mapSelectionBbox, selectedAreaBbox) && selectedMapArea?.area_m2
+      mapSelectionAreaId === selectedMapArea?.id && bboxesEqual(mapSelectionBbox, selectedAreaBbox) && selectedMapArea?.area_m2
         ? selectedMapArea.area_m2
         : selectionAreaSquareMetres(mapSelectionBbox),
-    [mapSelectionBbox, selectedAreaBbox, selectedMapArea?.area_m2],
+    [mapSelectionAreaId, mapSelectionBbox, selectedAreaBbox, selectedMapArea?.area_m2, selectedMapArea?.id],
   )
   const selectionScaleNotice = useMemo(() => {
     if (!mapSelectionBbox || !mapSelectionScale) return null
@@ -772,9 +901,6 @@ export function useMapWorkspaceViewModel({
     return null
   }, [mapSelectionBbox, mapSelectionScale])
   const selectedResultTotal = activeSelectionResult?.total_feature_count ?? activeSelectionResult?.feature_count ?? 0
-  const selectedDensity = selectedAreaSquareMetres && selectedAreaSquareMetres > 0
-    ? selectedResultTotal / (selectedAreaSquareMetres / 1_000_000)
-    : null
   const activeMetricValue = activeSelectionResult?.summary?.metric_value ?? selectedResultTotal
   const activeMetricUnit = activeSelectionResult?.summary?.metric_unit ?? 'objecten'
   const activeMetricLabel = activeSelectionResult?.summary?.metric_label ?? activeTheme.shortLabel
@@ -784,7 +910,8 @@ export function useMapWorkspaceViewModel({
   const terrainReliefMetric = activeSupportingMetrics.find((metric) => metric.metric_key === 'relief_m')
   const populationDensityMetric = activeSupportingMetrics.find((metric) => metric.metric_key === 'population_density_mean_per_ha')
   const scoreMedianMetric = activeSupportingMetrics.find((metric) => metric.metric_key.endsWith('_median'))
-  const activeSecondaryMetric = activeMetricUnit === 'm TAW' || activeMetricUnit === 'm DNG'
+  const activeSecondaryMetric = !activeSelectionResult ? null
+    : activeMetricUnit === 'm TAW' || activeMetricUnit === 'm DNG'
     ? terrainReliefMetric ? `${terrainReliefMetric.metric_value.toLocaleString('nl-BE', { maximumFractionDigits: 2 })} m reliëf` : null
     : activeMetricUnit === 'inwoners'
       ? populationDensityMetric ? selectionMetricLabel(populationDensityMetric) : null
@@ -912,13 +1039,13 @@ export function useMapWorkspaceViewModel({
     copyText(JSON.stringify(featureProperties ?? {}, null, 2))
   }
 
-  const setSelectionBbox = (bbox: VectorSelectionBBox | null) => {
-    onSetMapSelectionBbox(bbox)
+  const setSelectionBbox = (bbox: VectorSelectionBBox | null, areaId?: string) => {
+    onSetMapSelectionBbox(bbox, areaId)
     rectangle.showBbox((bbox))
   }
 
   const areaIdForSelection = (bbox: VectorSelectionBBox | null): string | undefined => (
-    bbox && selectedMapArea ? selectedMapArea.id : undefined
+    bboxesEqual(bbox, mapSelectionBbox) ? mapSelectionAreaId : undefined
   )
 
   const startBboxSelection = () => {
@@ -967,11 +1094,22 @@ export function useMapWorkspaceViewModel({
     if (!mapSelectionResult) {
       return
     }
-    downloadJsonFile(DEFAULT_AREA_SELECTION_FILENAME, mapSelectionResult.geojson, 'application/geo+json')
+    downloadJsonFile(
+      DEFAULT_AREA_SELECTION_FILENAME,
+      vectorSelectionDownloadPayload(mapSelectionResult, selectedMapDataset),
+      'application/geo+json',
+    )
   }
 
   const copyAreaSelection = () => {
     copyText(JSON.stringify(mapSelectionResult?.geojson ?? { type: 'FeatureCollection', features: [] }, null, 2))
+  }
+
+  const selectScopedSource = (dataset: DatasetCreateResponse) => {
+    const zone = scopedVectorZone(dataset)
+    if (!zone) return
+    setSelectedScopedZoneByTheme((current) => ({ ...current, [activeThemeId]: zone }))
+    onOpenDatasetInMap(dataset)
   }
 
   const downloadActiveThemeResult = () => {
@@ -982,7 +1120,7 @@ export function useMapWorkspaceViewModel({
       downloadJsonFile(`${activeTheme.id}-analysis.json`, {
         project_id: selectedProjectId,
         area_id: areaIdForSelection(mapSelectionBbox) ?? null,
-        area_name: selectedMapArea?.name ?? null,
+        area_name: mapSelectionAreaId === selectedMapArea?.id ? selectedMapArea?.name ?? null : null,
         theme: activeTheme,
         dataset_id: activeResultDataset.id,
         dataset_name: activeResultDataset.name,
@@ -991,7 +1129,11 @@ export function useMapWorkspaceViewModel({
       })
       return
     }
-    downloadJsonFile(`${activeTheme.id}-selection.geojson`, activeSelectionResult.geojson, 'application/geo+json')
+    downloadJsonFile(
+      activeScopedResultZone ? `${activeResultSlug}-selection.geojson` : `${activeTheme.id}-selection.geojson`,
+      vectorSelectionDownloadPayload(activeSelectionResult, activeResultDataset),
+      'application/geo+json',
+    )
   }
 
   const copyActiveThemeResult = () => {
@@ -1043,7 +1185,7 @@ export function useMapWorkspaceViewModel({
               ? String(activeResultDataset.source_metadata?.['partition_scope_key'] ?? 'flanders')
               : undefined,
             theme_id: activeTheme.id,
-            name: `${activeTheme.id}-analysis`,
+            name: `${activeResultSlug}-analysis`,
           }
         : null
     if (!payload) {
@@ -1087,7 +1229,7 @@ export function useMapWorkspaceViewModel({
     const onDemandProduct = analysisMode === 'current'
       ? onDemandProductMap.get(theme.id)
       : null
-    if (!dataset && !onDemandProduct) {
+    if (!dataset && !onDemandProduct && !(analysisMode === 'current' && scopedLayersByTheme[theme.id])) {
       return
     }
     setSelectedThemeIds((current) => (
@@ -1138,28 +1280,31 @@ export function useMapWorkspaceViewModel({
     })
   }
 
-  const loadSelectedThemeResult = async (bbox: VectorSelectionBBox, areaId?: string) => {
+  const loadSelectedThemeResult = async (bbox: VectorSelectionBBox, areaId: string | undefined, requestId: number) => {
     let resolvedZones = selectedCoverageZones
+    let resolvedCoverage = coverage
     const scale = selectionAnalysisScale(bbox)
-    if (analysisMode === 'current' && selectedProjectId && sourceAcquisitionEnabled) {
-      const resolvedCoverage = await resolveCoverage({
+    const usesOnDemandThemes = allThemesSelected || selectedThemes.some((theme) => !scopedLayersByTheme[theme.id])
+    if (analysisMode === 'current' && selectedProjectId && (sourceAcquisitionEnabled || allThemesSelected) && usesOnDemandThemes) {
+      const sameSelection = coverage?.bbox && areaId === mapSelectionAreaId && bboxesEqual(bbox, {
+        min_x: coverage.bbox.minx, min_y: coverage.bbox.miny, max_x: coverage.bbox.maxx, max_y: coverage.bbox.maxy,
+      }) && bboxesEqual(bbox, mapSelectionBbox)
+      resolvedCoverage = (sameSelection && coverage) || await resolveCoverage({
         minx: bbox.min_x,
         miny: bbox.min_y,
         maxx: bbox.max_x,
         maxy: bbox.max_y,
-      })
-      if (!resolvedCoverage) {
-        clearThemeInsights()
-        return
-      }
-      resolvedZones = resolvedCoverage.intersected_zones
+      }, areaId)
+      if (mapAnalysisRequestSequence.current !== requestId) return
+      setRectangleCoverageFailed(!resolvedCoverage)
+      resolvedZones = resolvedCoverage?.intersected_zones ?? []
     }
     let resolvedProducts: PlannedOnDemandMapProduct[] = []
-    if (analysisMode === 'current' && sourceAcquisitionEnabled) {
+    if (analysisMode === 'current' && sourceAcquisitionEnabled && usesOnDemandThemes) {
       const zoneProducts = resolvedZones
         ? onDemandProductsForZones(resolvedZones)
         : []
-      if (scale === 'detail' || !selectedProjectId || scale === 'overview') {
+      if (allThemesSelected || zoneProducts.length === 0 || scale === 'detail' || !selectedProjectId || scale === 'overview') {
         resolvedProducts = zoneProducts
           .filter((product) => productSupportsSelection(product, bbox))
           .map((product) => ({
@@ -1168,15 +1313,12 @@ export function useMapWorkspaceViewModel({
           }))
       } else {
         const detailTiles = splitSelectionBbox(bbox)
-        const tileCoverage = await resolveCoveragePartitions(detailTiles)
-        if (!tileCoverage) {
-          clearThemeInsights()
-          return
-        }
+        const tileCoverage = await resolveCoveragePartitions(detailTiles, areaId)
+        if (mapAnalysisRequestSequence.current !== requestId) return
         const grouped = new Map<string, PlannedOnDemandMapProduct>()
-        for (const item of tileCoverage) {
+        for (const item of tileCoverage ?? []) {
           for (const product of onDemandProductsForZones(item.coverage.intersected_zones)) {
-            if (product.kind === 'thematic_raster' || !productSupportsSelection(product, bbox)) continue
+            if (['thematic_raster', 'emodnet_bathymetry'].includes(product.kind) || !productSupportsSelection(product, bbox)) continue
             const key = `${product.kind}:${product.productKey}`
             const existing = grouped.get(key)
             if (existing) {
@@ -1187,7 +1329,7 @@ export function useMapWorkspaceViewModel({
           }
         }
         for (const product of zoneProducts.filter(
-          (candidate) => candidate.kind === 'thematic_raster' && productSupportsSelection(candidate, bbox),
+          (candidate) => ['thematic_raster', 'emodnet_bathymetry'].includes(candidate.kind) && productSupportsSelection(candidate, bbox),
         )) {
           grouped.set(`${product.kind}:${product.productKey}`, {
             ...product,
@@ -1200,6 +1342,57 @@ export function useMapWorkspaceViewModel({
     const availableThemes: Array<MapThemeQuery<DataThemeId>> = []
     const resultFeatureLimit = selectionFeatureLimit(bbox)
     for (const theme of selectedThemes) {
+      // The rectangle can be anywhere in Belgium, including outside the saved
+      // workspace. Use the server's intersecting evidence per authority there.
+      const coveredProducts = new Set<string>()
+      if (allThemesSelected) {
+        for (const item of resolvedCoverage?.items ?? []) {
+          if (item.theme !== COVERAGE_THEME_BY_MAP_THEME[theme.id]) continue
+          const sourceIds = new Set(item.materialized_dataset_ids)
+          const candidates = availableMapDatasets.filter((layer) => sourceIds.has(layer.id)
+            && datasetMatchesTheme(layer, theme) && persistedDatasetSupportsSelection(layer, bbox)
+            && datasetIntersectsSelection(layer, bbox))
+          // Equivalent editions of one product are alternatives. Prefer the
+          // active product where possible, otherwise the latest observation.
+          const ordered = candidates.sort((left, right) =>
+            Number(right.id === themeDatasetMap[theme.id]?.id) - Number(left.id === themeDatasetMap[theme.id]?.id)
+            || (right.observed_at ?? right.imported_at ?? '').localeCompare(left.observed_at ?? left.imported_at ?? '')
+            || left.id.localeCompare(right.id))
+          const seenSources = new Set<string>()
+          for (const layer of ordered) {
+            const source = JSON.stringify([
+              layer.source_name || layer.source, datasetProductKey(layer), layer.reference_layer_name,
+              layer.area_id, layer.source_metadata?.['bbox_epsg4326'],
+            ])
+            if (seenSources.has(source)) continue
+            seenSources.add(source)
+            if (item.evidence.some((entry) => entry.dataset_id === layer.id
+              && entry.source_name === layer.source_name && entry.covers_selection === true)) {
+              coveredProducts.add(JSON.stringify([item.zone, layer.source_name, datasetProductKey(layer)]))
+            }
+            availableThemes.push({
+              themeId: theme.id,
+              queryKey: [theme.id, layer.id].join(':'),
+              dataset: layer,
+              featureLimit: resultFeatureLimit,
+            })
+          }
+        }
+      }
+      const scopedLayers = scopedLayersByTheme[theme.id]
+      if (!allThemesSelected && scopedLayers) {
+        for (const layer of scopedLayers) {
+          if (datasetIntersectsSelection(layer, bbox)) {
+            availableThemes.push({
+              themeId: theme.id,
+              queryKey: layer.id,
+              dataset: layer,
+              featureLimit: resultFeatureLimit,
+            })
+          }
+        }
+        continue
+      }
       const dataset = themeDatasetMap[theme.id]
       const partitioned = Boolean(
         dataset
@@ -1212,9 +1405,12 @@ export function useMapWorkspaceViewModel({
       const persistedCoverageAvailable = Boolean(
         dataset
         && persistedDatasetSupportsSelection(dataset, bbox)
+        && (partitioned || datasetIntersectsSelection(dataset, bbox))
         && (!partitioned || coveringPartitions.length > 0),
       )
-      if (dataset && persistedCoverageAvailable) {
+      const needsBrusselsTerrain = theme.id === 'elevation' && dataset?.source_name !== 'brussels_terrain'
+        && resolvedProducts.some((product) => product.kind === 'brussels_terrain')
+      if (!allThemesSelected && dataset && persistedCoverageAvailable && !needsBrusselsTerrain) {
         availableThemes.push({
           themeId: theme.id,
           dataset,
@@ -1224,47 +1420,67 @@ export function useMapWorkspaceViewModel({
         })
         continue
       }
-      const onDemandProducts = resolvedProducts.filter((product) => product.theme === theme.id)
-      if (onDemandProducts.length > 0) {
-        for (const onDemandProduct of onDemandProducts) {
+      for (const onDemandProduct of resolvedProducts) {
+        if (onDemandProduct.theme !== theme.id) continue
+        const missingZones = onDemandProduct.coverageZones.filter((zone) => resolvedZones?.includes(zone)
+          && !coveredProducts.has(JSON.stringify([zone, onDemandProduct.sourceName, onDemandProduct.productKey])))
+        // Detail endpoints query the rectangle once. Regional jobs take a single jurisdiction.
+        const direct = scale === 'detail' || onDemandProduct.kind === 'emodnet_bathymetry'
+        for (const zone of direct ? missingZones.slice(0, 1) : missingZones) {
           availableThemes.push({
             themeId: theme.id,
+            queryKey: [theme.id, onDemandProduct.kind, onDemandProduct.productKey, zone].join(':'),
             acquisition: {
               kind: onDemandProduct.kind,
               productKey: onDemandProduct.productKey,
               displayName: onDemandProduct.displayName,
               historyProductKeys: onDemandProduct.historyProductKeys,
-              coverageZone: onDemandProduct.coverageZones.find((zone) => resolvedZones?.includes(zone)),
-              serverOrchestrated: scale !== 'detail',
+              coverageZone: zone,
+              serverOrchestrated: !direct,
             },
             acquisitionBboxes: onDemandProduct.acquisitionBboxes,
             featureLimit: resultFeatureLimit,
           })
         }
-        continue
       }
     }
-    await loadThemeInsights(bbox, availableThemes, areaId)
+    const distinctSources = new Map(availableThemes.map((query) => [query.queryKey ?? query.themeId, query]))
+    const images = allThemesSelected && selectedProjectId
+      ? analyzeRegionalOrthophotos(selectedProjectId, bbox, areaId, resolvedCoverage, orthophotoProducts, sourceAcquisitionEnabled)
+      : Promise.resolve([])
+    await Promise.all([
+      loadThemeInsights(bbox, [...distinctSources.values()], areaId),
+      images.then((orthophotos) => {
+        if (mapAnalysisRequestSequence.current === requestId) setRegionalOrthophotos(orthophotos)
+      }),
+    ])
   }
 
   const analyzeSelection = async (bbox: VectorSelectionBBox, areaId?: string) => {
-    if (analysisMode === 'current' && selectedThemes.length === 0) {
+    if (analysisInFlight.current || (analysisMode === 'current' && selectedThemes.length === 0)) {
       return
     }
     setResultsPanelOpen(true)
+    resetInsightResults()
+    setRegionalOrthophotos([])
+    setRectangleCoverageFailed(false)
+    analysisInFlight.current = true
+    setAnalysisPending(true)
     const requestId = mapAnalysisRequestSequence.current + 1
     mapAnalysisRequestSequence.current = requestId
     const startedAt = Date.now()
     setMapAnalysisDurationMs(null)
-    setSelectionBbox(bbox)
+    setSelectionBbox(bbox, areaId)
     const tasks: Array<Promise<unknown>> = analysisMode === 'current'
-      ? [loadSelectedThemeResult(bbox, areaId)]
+      ? [loadSelectedThemeResult(bbox, areaId, requestId)]
       : []
     const activeDatasetSupportsSelection = !activeThemeDataset
       || persistedDatasetSupportsSelection(activeThemeDataset, bbox)
     if (
       analysisMode === 'current'
       && advancedMode
+      && !allThemesSelected
+      && !activeScopedLayers
       && activeThemeAvailable && !regionalPartitionedThemeActive && !onDemandThemeActive
       && activeDatasetSupportsSelection
     ) {
@@ -1277,6 +1493,8 @@ export function useMapWorkspaceViewModel({
       await Promise.all(tasks)
     } finally {
       if (mapAnalysisRequestSequence.current === requestId) {
+        analysisInFlight.current = false
+        setAnalysisPending(false)
         setMapAnalysisDurationMs(Date.now() - startedAt)
       }
     }
@@ -1311,8 +1529,9 @@ export function useMapWorkspaceViewModel({
     if (!bbox) {
       return
     }
-    setSelectionBbox(bbox)
-    void analyzeSelection(bbox, areaIdForSelection(bbox))
+    const areaId = selectedAreaBbox ? selectedMapArea?.id : undefined
+    setSelectionBbox(bbox, areaId)
+    void analyzeSelection(bbox, areaId)
   }
 
   const fullWorkflow = useFullGisWorkflow({
@@ -1320,7 +1539,7 @@ export function useMapWorkspaceViewModel({
     latestSelectionDataset,
     qaReferenceDatasetId: selectedMapQaReferenceDatasetId,
     resolveBbox: () => currentSelectionBbox ?? selectedAreaBbox ?? activeLayerBbox,
-    resolveAreaId: areaIdForSelection,
+    resolveAreaId: (bbox) => currentSelectionBbox ? areaIdForSelection(bbox) : selectedAreaBbox ? selectedMapArea?.id : undefined,
     setSelectionBbox,
     onRunSelectionExtract: onRunMapSelectionExtract,
     onDeriveDataset: onDeriveMapSelectionDataset,
@@ -1337,6 +1556,11 @@ export function useMapWorkspaceViewModel({
   } = fullWorkflow
 
   return {
+    activeScopedLayers,
+    activeScopedResultZone,
+    displayedScopedZones,
+    scopedLayersByTheme,
+    selectScopedSource,
     activeCoverageItems,
     activeImageOverlays,
     activeLayerBbox,
@@ -1428,7 +1652,6 @@ export function useMapWorkspaceViewModel({
     selectDataTheme,
     selectedAreaBbox,
     selectedAreaSquareMetres,
-    selectedDensity,
     selectedDhmvProductKey,
     selectedFeatureBbox,
     selectedFloodHazardProductKey,
@@ -1440,6 +1663,7 @@ export function useMapWorkspaceViewModel({
     selectedThemeIds,
     selectedThemes,
     selectionRelevantThemes,
+    missingRasterSources,
     selectionScaleNotice,
     setAdvancedMode,
     setBboxInput,
@@ -1464,6 +1688,12 @@ export function useMapWorkspaceViewModel({
     themeDatasetMap,
     themeFilter,
     themeInsights,
+    themeEmptyResults,
+    themeFailures,
+    allThemesSelected,
+    regionalOrthophotos,
+    rectangleCoverageFailed,
+    toggleAllThemes,
     themeResults,
     themeResultsError,
     themeResultsLoading,

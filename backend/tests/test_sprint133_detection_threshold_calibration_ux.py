@@ -7,11 +7,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_detection_lab_exposes_persisted_threshold_calibration_comparison() -> None:
     detection_lab = ROOT / "frontend" / "src" / "components" / "detection" / "DetectionLab.tsx"
-    todo = ROOT / "docs" / "TODO.md"
 
     source = detection_lab.read_text(encoding="utf-8")
     app_source = read_feature("shell")
-    todo_source = todo.read_text(encoding="utf-8")
 
     assert "qualityChecks: QualityCheckRead[]" in source
     assert "buildCalibrationRows(detectionRuns, qualityChecks)" in source
@@ -34,4 +32,3 @@ def test_detection_lab_exposes_persisted_threshold_calibration_comparison() -> N
     assert "metricValue(check, 'false_positives')" in source
     assert "confidenceThresholdForRun(run)" in source
     assert "qualityChecks={qualityChecks}" in app_source
-    assert "[x] Add full threshold calibration comparison UX" in todo_source

@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = ROOT / "frontend" / "src" / "components" / "detection" / "detectionProfiles.ts"
-EVIDENCE = ROOT / "docs" / "CODEX_EXECUTION_LOG.md"
+EVIDENCE = ROOT / "docs" / "EVIDENCE_LOG.md"
 
 METRIC_FIELDS = ("precision", "recall", "f1")
 # The log rounds; the source file may carry more digits of the same value.
@@ -55,7 +55,7 @@ def test_every_published_accuracy_figure_appears_in_the_evidence_record() -> Non
 
     assert not untraceable, (
         "These figures are shown to operators but were never recorded in "
-        f"docs/CODEX_EXECUTION_LOG.md: {untraceable}. Publish the measurement "
+        f"docs/EVIDENCE_LOG.md: {untraceable}. Publish the measurement "
         "that was taken, or record the evaluation that produced these."
     )
 

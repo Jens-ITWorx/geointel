@@ -2,7 +2,7 @@ from __future__ import annotations
 
 
 from pathlib import Path
-from tests.frontend_contract import assert_calls, assert_wired, read_map_workspace, read_feature
+from tests.frontend_contract import assert_calls, assert_wired, read_map_workspace, read_feature, read_frontend_styles
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,14 +16,18 @@ def test_map_first_explorer_is_the_default_product_flow() -> None:
     app = read_feature("shell")
     workspace = read_map_workspace()
 
-    assert "useState<WorkspaceKey>('map')" in app
+    # PR #19 moved the active workspace into useHashWorkspace; 'map' stays the default.
+    assert_calls(app, "useHashWorkspace<WorkspaceKey>", first_argument="'map'")
     assert "Gebied analyseren" in workspace
     assert "Focus" in workspace
     assert "Inzichten" in workspace
     assert "Teken rechthoek" in workspace
     assert "Volledig werkgebied" in workspace
     assert "Gekozen thema" in workspace
-    assert "Kies kleiner gebied" in workspace
+    # A theme can be unavailable for the selected zone as well as its scale.
+    assert "const unavailableAtScale = !themeSupportsCurrentSelection" in workspace
+    assert ": unavailableAtScale" in workspace
+    assert "{selectionScaleNotice}" in workspace
     # Wording changed; the availability statement itself is the contract.
     assert_wired(workspace, "availabilityLabel")
     assert "useMapThemeSelectionInsights" in workspace
@@ -37,13 +41,15 @@ def test_map_first_explorer_is_the_default_product_flow() -> None:
 def test_map_rectangle_drag_is_wired_to_automatic_analysis() -> None:
     workspace = read_map_workspace()
     geomap = read("frontend/src/components/GeoMap.tsx")
-    styles = read("frontend/src/styles/app.css")
+    styles = read_frontend_styles()
 
     assert "onMapBboxPreview={handleMapBboxPreview}" in workspace
     assert "onMapBboxSelect={handleMapBboxSelect}" in workspace
     assert "void analyzeSelection(bbox, areaIdForSelection(bbox))" in workspace
     assert "const areaIdForSelection" in workspace
-    assert "bbox && selectedMapArea ? selectedMapArea.id : undefined" in workspace
+    assert "bboxesEqual(bbox, mapSelectionBbox) ? mapSelectionAreaId : undefined" in workspace
+    assert "setSelectionBbox(selectedAreaBbox, selectedMapArea?.id)" in workspace
+    assert "onSetMapSelectionBbox(bbox, areaId)" in workspace
     assert_wired(workspace, "selectedAreaBbox")
     assert_calls(workspace, "analyzeSelection", first_argument="bbox")
     assert "map.on('mousedown'" in geomap
@@ -65,7 +71,9 @@ def test_map_rectangle_drag_is_wired_to_automatic_analysis() -> None:
     assert ".workbench-main .geo-map-canvas .map-container" in styles
     assert "position: absolute;" in styles
     assert "inset: 0;" in styles
-    assert "grid-template-rows: clamp(34rem, calc(100dvh - 10rem), 52rem) auto;" in styles
+    # The 1500px clamp() rows were always overridden by the geointel-system explorer grid
+    # (removed in PR #19); the map row is now a viewport-filling minmax(0, 1fr) track.
+    assert ".geo-explorer-layout,\n.workbench-shell-guest .geo-explorer-layout {\n  display: grid;\n  grid-template-rows: minmax(0, 1fr);" in styles
 
 
 def test_dataset_detail_responses_cannot_overwrite_the_latest_map_layer() -> None:
@@ -100,4 +108,4 @@ def test_official_mol_context_provisioner_uses_existing_dataset_flow() -> None:
     assert '"source_name": "grb"' in script
     assert "/datasets/upload" in script
     assert "provision_mol_context_layers.py" in dockerfile
-    assert "py_compile scripts/provision_mol_context_layers.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness

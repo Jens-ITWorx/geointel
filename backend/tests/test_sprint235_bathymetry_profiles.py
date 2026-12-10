@@ -168,6 +168,7 @@ def test_bathymetry_source_registry_is_honest_and_nationally_extensible() -> Non
 
     assert set(by_key) == {
         "vha_inland_profiles",
+        "emodnet_mean_lat_2024",
         "mdk_bcp_bathymetry",
         "spw_walloon_waterway_bathymetry",
         "port_antwerp_bathymetry",
@@ -175,6 +176,8 @@ def test_bathymetry_source_registry_is_honest_and_nationally_extensible() -> Non
     assert by_key["vha_inland_profiles"]["integration_status"] == "operational"
     assert by_key["vha_inland_profiles"]["acquisition_supported"] is True
     assert by_key["mdk_bcp_bathymetry"]["vertical_reference"] == "LAT"
+    assert by_key["emodnet_mean_lat_2024"]["vertical_reference"] == "LAT"
+    assert by_key["emodnet_mean_lat_2024"]["configured"] is True
     # Bounded MDK acquisition now exists but stays fail-closed until the
     # operator enables it explicitly with a live-validated coverage id.
     assert by_key["mdk_bcp_bathymetry"]["acquisition_supported"] is True
@@ -317,7 +320,7 @@ def test_bathymetry_source_api_uses_canonical_envelope() -> None:
 
     assert response.status_code == 200
     assert set(response.json()) == {"data"}
-    assert response.json()["data"]["total"] == 4
+    assert response.json()["data"]["total"] == 5
     assert response.json()["data"]["items"][0]["integration_status"] == "operational"
 
 
@@ -358,7 +361,7 @@ def test_bathymetry_contract_and_expansion_roadmap_are_documented() -> None:
     assert "LAT" in contents and "mDNG" in contents and "territoriale zee" in contents
     readiness = (ROOT / "scripts" / "run_readiness_check.sh").read_text(encoding="utf-8")
     dockerfile = (ROOT / "deploy" / "unraid" / "Dockerfile.all-in-one").read_text(encoding="utf-8")
-    assert "py_compile scripts/provision_mol_bathymetry_profiles.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "COPY scripts/provision_mol_bathymetry_profiles.py" in dockerfile
     operator = (ROOT / "scripts" / "provision_mol_bathymetry_profiles.py").read_text(encoding="utf-8")
     map_workspace = read_map_workspace()

@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import UUID
 
 from geoalchemy2.shape import to_shape
-from pyproj import Transformer
+from pyproj import Geod, Transformer
 from shapely.geometry import box, mapping
 from shapely.ops import transform as shapely_transform
 
@@ -21,6 +21,9 @@ from app.schemas.bathymetry import (
     BathymetryRasterSelectionResponse,
     BathymetryRasterSelectionSummary,
 )
+from app.services.coverage_registry_service import CoverageRegistryService
+from app.services.dataset_consumption_gate_service import DatasetConsumptionGate
+from app.services.emodnet_bathymetry_acquisition_service import EMODNET_LIMITATION, EMODNET_PRODUCT, EMODNET_SOURCE
 
 
 class BathymetryRasterAnalysisService:
@@ -42,10 +45,10 @@ class BathymetryRasterAnalysisService:
         dataset = db.get(Dataset, dataset_id)
         if not dataset or dataset.project_id != project_id:
             raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
-        if dataset.dataset_type != "raster" or dataset.source_name != BathymetryRasterAnalysisService.SOURCE_NAME:
+        if dataset.dataset_type != "raster" or dataset.source_name not in (BathymetryRasterAnalysisService.SOURCE_NAME, EMODNET_SOURCE):
             raise AppError(
                 code="INVALID_BATHYMETRY_RASTER_DATASET",
-                message="Bathymetry analysis requires a governed SPW bathymetry raster dataset",
+                message="Bathymetry analysis requires a governed SPW or EMODnet raster dataset",
                 status_code=400,
             )
         if dataset.status != "ready" or not dataset.storage_path or not Path(dataset.storage_path).is_file():
@@ -54,17 +57,24 @@ class BathymetryRasterAnalysisService:
                 message="Persisted bathymetry raster file is unavailable",
                 status_code=404,
             )
+        if dataset.source_name == EMODNET_SOURCE and not DatasetConsumptionGate.eligible_for_authoritative_coverage(dataset):
+            raise AppError(code="INVALID_BATHYMETRY_RASTER_METADATA", message="De bronvalidatie van dit raster ontbreekt.", status_code=409)
         return dataset
 
     @staticmethod
     def _metadata(dataset: Dataset) -> dict:
         metadata = dataset.source_metadata if isinstance(dataset.source_metadata, dict) else {}
+        product, datum, crs = (
+            (EMODNET_PRODUCT, "LAT", "EPSG:4326")
+            if dataset.source_name == EMODNET_SOURCE
+            else (BathymetryRasterAnalysisService.PRODUCT_KEY, "mDNG", "EPSG:3812")
+        )
         if (
-            metadata.get("product_key") != BathymetryRasterAnalysisService.PRODUCT_KEY
+            metadata.get("product_key") != product
             or metadata.get("theme") != "bathymetry"
             or metadata.get("value_semantics") != "bed_elevation"
-            or metadata.get("vertical_reference") != "mDNG"
-            or metadata.get("source_crs") != "EPSG:3812"
+            or metadata.get("vertical_reference") != datum
+            or metadata.get("source_crs") != crs
         ):
             raise AppError(
                 code="INVALID_BATHYMETRY_RASTER_METADATA",
@@ -108,6 +118,7 @@ class BathymetryRasterAnalysisService:
         resolved_settings = settings or get_settings()
         dataset = BathymetryRasterAnalysisService._load_dataset(db, project_id, dataset_id)
         source_metadata = BathymetryRasterAnalysisService._metadata(dataset)
+        is_marine_model = dataset.source_name == EMODNET_SOURCE
         selection_4326 = BathymetryRasterAnalysisService._selection_geometry(db, project_id, payload)
         try:
             import numpy as np
@@ -122,20 +133,29 @@ class BathymetryRasterAnalysisService:
 
         try:
             with rasterio.open(dataset.storage_path) as source:
-                if source.crs is None or source.crs.to_epsg() != 3812:
+                if source.crs is None or f"EPSG:{source.crs.to_epsg()}" != source_metadata["source_crs"]:
                     raise AppError(
                         code="INVALID_DATASET_CRS",
-                        message="SPW bathymetry raster CRS must be EPSG:3812",
+                        message="Bathymetry raster CRS differs from its source contract",
                         status_code=409,
                     )
                 if source.count != 1:
                     raise AppError(
                         code="INVALID_BATHYMETRY_RASTER_BANDS",
-                        message="SPW bathymetry requires one bed-elevation band",
+                        message="Bathymetry requires one bed-elevation band",
                         status_code=409,
                     )
                 transformer = Transformer.from_crs("EPSG:4326", source.crs, always_xy=True)
                 selection_metric = shapely_transform(transformer.transform, selection_4326)
+                if is_marine_model:
+                    evidence_geometry = CoverageRegistryService._stored_coverage_geometry(dataset)
+                    if evidence_geometry is None:
+                        raise AppError(
+                            code="INVALID_BATHYMETRY_RASTER_METADATA",
+                            message="The persisted EMODnet raster has no verified sea footprint",
+                            status_code=409,
+                        )
+                    selection_metric = selection_metric.intersection(evidence_geometry)
                 analysis_geometry = selection_metric.intersection(box(*source.bounds))
                 if analysis_geometry.is_empty or analysis_geometry.area <= 0:
                     raise AppError(
@@ -171,11 +191,20 @@ class BathymetryRasterAnalysisService:
                 )
                 band = np.ma.asarray(clipped[0], dtype="float64")
                 raw = band.filled(np.nan)
+                resolution_x, resolution_y = map(abs, source.res)
+                cell_area_m2 = resolution_x * resolution_y
+                geod = Geod(ellps="WGS84") if is_marine_model else None
+                if geod is not None:
+                    centre_y = clipped_transform.f + clipped_transform.e * band.shape[0] / 2
+                    west, east = clipped_transform.c, clipped_transform.c + resolution_x
+                    _, _, metre_x = geod.inv(west, centre_y, east, centre_y)
+                    _, _, metre_y = geod.inv(west, centre_y, west, centre_y - resolution_y)
+                    cell_area_m2 = metre_x * metre_y
                 cell_selection = select_cells(
                     analysis_geometry,
                     out_shape=band.shape,
                     transform=clipped_transform,
-                    cell_area_m2=abs(float(source.res[0])) * abs(float(source.res[1])),
+                    cell_area_m2=cell_area_m2,
                 )
                 selected_cells = cell_selection.mask
                 valid_cells = selected_cells & ~np.ma.getmaskarray(band) & np.isfinite(raw)
@@ -185,12 +214,20 @@ class BathymetryRasterAnalysisService:
                 if values.size == 0:
                     raise AppError(
                         code="BATHYMETRY_NO_VALID_DATA",
-                        message="No surveyed waterbed cells occur in this selection",
+                        message="No valid waterbed cells occur in this selection",
                         status_code=422,
                     )
-                resolution_x = abs(float(source.res[0]))
-                resolution_y = abs(float(source.res[1]))
-                cell_area_m2 = resolution_x * resolution_y
+                surveyed_area_m2 = values.size * cell_area_m2
+                if geod is not None:
+                    def row_cell_area(row: int) -> float:
+                        north = clipped_transform.f + clipped_transform.e * row
+                        south = north - resolution_y
+                        return abs(geod.polygon_area_perimeter(
+                            [west, east, east, west], [north, north, south, south],
+                        )[0])
+
+                    surveyed_area_m2 = sum(int(count) * row_cell_area(row) for row, count in enumerate(valid_cells.sum(axis=1)) if count)
+                    resolution_x, resolution_y = metre_x, metre_y
         except AppError:
             raise
         except Exception as exc:
@@ -252,14 +289,14 @@ class BathymetryRasterAnalysisService:
             ),
             metric(
                 "surveyed_bed_surface_ha",
-                "Oppervlakte met gemeten waterbodem",
-                valid_cell_count * cell_area_m2 / 10_000.0,
+                "Oppervlakte van geldige modelcellen" if is_marine_model else "Oppervlakte met gemeten waterbodem",
+                surveyed_area_m2 / 10_000.0,
                 "ha",
                 "valid_source_cells_times_cell_area",
             ),
             metric(
                 "bathymetry_coverage_pct",
-                "Dekking waterbodemmeting",
+                "Dekking zeebodemmodel" if is_marine_model else "Dekking waterbodemmeting",
                 coverage_ratio * 100.0,
                 "%",
                 "valid_source_cells_divided_by_selected_cells",
@@ -268,7 +305,7 @@ class BathymetryRasterAnalysisService:
         primary = metrics[0]
         response = BathymetryRasterSelectionResponse(
             dataset_id=dataset.id,
-            product_key=BathymetryRasterAnalysisService.PRODUCT_KEY,
+            product_key=str(source_metadata["product_key"]),
             selection_bbox=payload.bbox,
             selection_area_id=payload.area_id,
             selected_cell_count=selected_cell_count,
@@ -277,7 +314,11 @@ class BathymetryRasterAnalysisService:
             cell_selection_warning=cell_selection.warning,
             resolution_m=round(max(resolution_x, resolution_y), 4),
             vertical_reference=vertical_unit,
-            survey_period=str(source_metadata.get("survey_period") or "2019-2022"),
+            survey_period=(
+                "Samengestelde editie 2024, meetjaren verschillen per bron"
+                if is_marine_model
+                else str(source_metadata.get("survey_period") or "2019-2022")
+            ),
             summary=BathymetryRasterSelectionSummary(
                 metric_label=primary.metric_label,
                 metric_value=primary.metric_value,
@@ -287,7 +328,7 @@ class BathymetryRasterAnalysisService:
                 metrics=metrics,
             ),
             unsupported_metrics=BathymetryRasterAnalysisService.UNSUPPORTED_METRICS,
-            limitation_message=BathymetryRasterAnalysisService.LIMITATION,
+            limitation_message=EMODNET_LIMITATION if is_marine_model else BathymetryRasterAnalysisService.LIMITATION,
             generated_at=datetime.now(UTC).isoformat(),
         )
         return response.model_dump(mode="json")

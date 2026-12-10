@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from tests.frontend_contract import assert_wired, read_map_workspace, read_feature
 
@@ -39,15 +40,18 @@ def test_selection_reads_and_bounded_acquires_all_relevant_themes() -> None:
     assert "loadSelectedThemeResult" in workspace
     assert "? onDemandProductsForZones(resolvedZones)" in workspace
     assert ".filter((product) => product.theme === activeThemeId)" not in workspace
-    assert "await loadThemeInsights(bbox, availableThemes, areaId)" in workspace
+    assert "for (const theme of selectedThemes)" in workspace
+    assert "const distinctSources = new Map(availableThemes.map(" in workspace
+    assert "loadThemeInsights(bbox, [...distinctSources.values()], areaId)" in workspace
     assert "!regionalPartitionedThemeActive && !onDemandThemeActive" in workspace
     assert "onRefreshProjectData" in workspace
     assert "selectedProjectId ? loadProjectData(selectedProjectId)" in app
     assert "successful.some((item) => item.acquisition)" in selection_hook
     assert "await onDatasetsChanged()" in selection_hook
     assert "settleWithConcurrency(" in selection_hook
-    assert "queries," in selection_hook
-    assert "3," in selection_hook
+    assert "const queryIndexes = queries.map(" in selection_hook
+    assert re.search(r"settleWithConcurrency\(\s*uniqueQueries,\s*3,", selection_hook)
+    assert "queryIndexes.map((index) => uniqueResults[index])" in selection_hook
 
 
 def test_regional_on_demand_sources_require_a_bounded_drawn_selection() -> None:

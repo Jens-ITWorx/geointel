@@ -202,7 +202,7 @@ export const OFFICIAL_SOURCE_PORTFOLIO: OfficialSourceDefinition[] = [
     metricExamples: 'hoogte in de regionale verticale referentie, reliëf en helling in graden',
     priority: 'next',
     url: 'https://www.vlaanderen.be/digitaal-vlaanderen/onze-diensten-en-platformen/earth-observation-data-science-eodas/het-digitaal-hoogtemodel/digitaal-hoogtemodel-vlaanderen-ii',
-    matches: (dataset) => sourceNameIs(dataset, 'digitaal_vlaanderen_dhmv') || sourceNameIs(dataset, 'spw_terrain'),
+    matches: (dataset) => ['digitaal_vlaanderen_dhmv', 'spw_terrain', 'brussels_terrain'].some((source) => sourceNameIs(dataset, source)),
   },
   {
     key: 'soil_map',

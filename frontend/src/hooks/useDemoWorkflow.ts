@@ -26,7 +26,6 @@ interface DemoWorkflowOptions {
 }
 
 export function useDemoWorkflow({
-  restrictedMode = false,
   loadProjects,
   loadProjectData,
   loadDatasetDetails,

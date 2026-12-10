@@ -1,37 +1,52 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import math
-from pathlib import Path
 import re
-from typing import Any, Callable
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, ClassVar
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request
 from uuid import UUID
-
-from geoalchemy2.shape import to_shape
-from pyproj import Transformer
-from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon, box, mapping, shape
-from shapely.ops import transform, unary_union
-from shapely.validation import make_valid
+from xml.etree import ElementTree
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
-from app.services.outbound_request_guard import guarded_opener
-from app.models import Area, Dataset, Project
+from app.models import Area, Dataset, Job, Project
 from app.schemas.official_vector import (
     OfficialVectorAcquireRequest,
     OfficialVectorAcquisitionResult,
     OfficialVectorProductRead,
 )
+from app.services import ngi_topography_snapshot
+from app.services.aoi_operation_service import AoiOperationService
+from app.services.coverage_boundary_service import (
+    SCOPE_AREA_NAMES,
+    CoverageBoundaryService,
+)
 from app.services.dataset_service import DatasetService
-
+from app.services.outbound_request_guard import guarded_opener
+from geoalchemy2.shape import to_shape
+from pyproj import Transformer
+from shapely.geometry import (
+    LineString,
+    MultiLineString,
+    MultiPolygon,
+    Polygon,
+    box,
+    mapping,
+    shape,
+)
+from shapely.ops import transform, unary_union
+from shapely.validation import make_valid
 
 _TO_LAMBERT72 = Transformer.from_crs("EPSG:4326", "EPSG:31370", always_xy=True)
+_TO_LAMBERT2008 = Transformer.from_crs("EPSG:4326", "EPSG:3812", always_xy=True)
 _TO_WGS84 = Transformer.from_crs("EPSG:31370", "EPSG:4326", always_xy=True)
 
 
@@ -64,12 +79,29 @@ class OfficialVectorProduct:
     endpoint_kind: str = "wfs"
     response_crs: str = "EPSG:4326"
     identity_field: str | None = None
+    identity_manifest: bool = False
     requires_coverage_area: bool = False
     property_filter: dict[str, tuple[str, ...]] | None = None
 
 
+_ARCGIS_THEMATIC_ENDPOINTS = {
+    "aapd_cadastral_parcels": "https://eservices.minfin.fgov.be/geoservices/arcgis/rest/services/INSPIRE/CP/MapServer",
+    "spw_cnsw": "https://geoservices.wallonie.be/arcgis/rest/services/SOL_SOUS_SOL/CNSW/MapServer",
+    "spw_natura2000": "https://geoservices.wallonie.be/arcgis/rest/services/FAUNE_FLORE/NATURA2000/MapServer",
+    "spw_natura_habitats": "https://geoservices.wallonie.be/arcgis/rest/services/FAUNE_FLORE/NATURA_HN/MapServer",
+    "spw_sigec": "https://geoservices.wallonie.be/arcgis/rest/services/AGRICULTURE/SIGEC_PARC_AGRI_2025/MapServer",
+}
+_ARCGIS_ENDPOINT_KINDS = {"spw_arcgis", "spw_flood_arcgis", *_ARCGIS_THEMATIC_ENDPOINTS}
+_BRUSSELS_ENVIRONMENT_ENDPOINTS = {
+    "brussels_green_wfs": "https://ows.environnement.brussels/green",
+    "brussels_soil_wfs": "https://ows.environnement.brussels/soil",
+    "brussels_flood_wfs": "https://ows.environnement.brussels/water",
+    "brussels_profiles_wfs": "https://ows.environnement.brussels/water",
+}
+
+
 class OfficialVectorAcquisitionService:
-    _BWK_EVALUATION_LABELS = {
+    _BWK_EVALUATION_LABELS: ClassVar[dict[str, str]] = {
         "z": "Biologisch zeer waardevol",
         "w": "Biologisch waardevol",
         "m": "Biologisch minder waardevol",
@@ -86,6 +118,41 @@ class OfficialVectorAcquisitionService:
             "ze evenredig geschaald en blijven ze dus een oppervlakte-inschatting."
         )
         products = (
+            OfficialVectorProduct(
+                key=ngi_topography_snapshot.PRODUCT_KEY,
+                display_name="NGI Top10Vector constructies",
+                theme="buildings",
+                provider="Nationaal Geografisch Instituut",
+                source_name=ngi_topography_snapshot.SOURCE_NAME,
+                reference_layer_name="buildings",
+                service_type="GeoPackage",
+                collection=ngi_topography_snapshot.LAYER,
+                source_crs=ngi_topography_snapshot.SOURCE_CRS,
+                source_version=ngi_topography_snapshot.SOURCE_VERSION,
+                observation_label="Landelijke editie 2026",
+                authority_level="authoritative",
+                catalog_url=ngi_topography_snapshot.CATALOG_URL,
+                attribution=ngi_topography_snapshot.ATTRIBUTION,
+                license_note=ngi_topography_snapshot.LICENSE_NOTE,
+                limitation_message=ngi_topography_snapshot.LIMITATION,
+                source="NGI Top10Vector Constructies",
+                observed_at=None,
+                valid_from=None,
+                valid_to=None,
+                primary_metric={
+                    "metric_key": "ngi_construction_area",
+                    "method": "intersection_area",
+                    "label": "Oppervlakte NGI-constructies",
+                    "unit": "ha",
+                    "geometry_dimension": 2,
+                    "is_estimate": False,
+                },
+                selection_metrics=(),
+                coverage_zones=("belgium", "flanders", "wallonia", "brussels"),
+                endpoint_kind="ngi_topography",
+                identity_field="tgid",
+                requires_coverage_area=True,
+            ),
             OfficialVectorProduct(
                 key="bwk_natura2000_2025",
                 display_name="BWK en Natura 2000-habitatkaart 2025",
@@ -455,6 +522,166 @@ class OfficialVectorAcquisitionService:
                 requires_coverage_area=True,
             ),
             OfficialVectorProduct(
+                key="spw_cnsw",
+                display_name="Waalse bodemkaart (CNSW)",
+                theme="soil",
+                provider="Service public de Wallonie",
+                source_name="spw_cnsw",
+                reference_layer_name="soil",
+                service_type="ArcGIS REST",
+                collection="2",
+                source_crs="EPSG:31370",
+                source_version="2022-03-14",
+                observation_label="Veldkartering 1947–1991",
+                authority_level="authoritative_historical_baseline",
+                catalog_url="https://geoportail.wallonie.be/catalogue/38c2a87e-d38a-4359-9899-9d4a6b9f0c2a.html",
+                attribution="Service public de Wallonie (SPW) - Carte Numérique des Sols de Wallonie (2022-03-14)",
+                license_note="CC BY 4.0. Citeer SPW en vermeld de uitsnede.",
+                limitation_message="Historische bodemkartering op schaal 1:20.000. Grondwerken en latere veranderingen kunnen ontbreken.",
+                source="SPW CNSW ArcGIS REST",
+                observed_at=datetime(1991, 12, 31, tzinfo=UTC),
+                valid_from=datetime(1947, 1, 1, tzinfo=UTC),
+                valid_to=datetime(1991, 12, 31, tzinfo=UTC),
+                primary_metric={
+                    "metric_key": "soil_mapped_area",
+                    "method": "intersection_area",
+                    "label": "Gekarteerde bodemoppervlakte",
+                    "unit": "ha",
+                    "geometry_dimension": 2,
+                    "is_estimate": False,
+                },
+                selection_metrics=(),
+                coverage_zones=("wallonia",),
+                endpoint_kind="spw_cnsw",
+                identity_field="OBJECTID",
+                requires_coverage_area=True,
+            ),
+            OfficialVectorProduct(
+                key="spw_natura2000",
+                display_name="Aangewezen Natura 2000-gebieden in Wallonië",
+                theme="nature_value",
+                provider="Service public de Wallonie",
+                source_name="spw_natura2000",
+                reference_layer_name="nature_value",
+                service_type="ArcGIS REST",
+                collection="10",
+                source_crs="EPSG:31370",
+                source_version="2025-12-04",
+                observation_label="Aangewezen gebieden, toestand 31 december 2017",
+                authority_level="authoritative",
+                catalog_url="https://geoportail.wallonie.be/catalogue/80a837d8-2c0b-4f77-b5d5-824e9780a4ae.html",
+                attribution="Service public de Wallonie (SPW) - Réseau Natura 2000 désignés sur base de l’AGW du 24 mars 2011 en vigueur au 31/12/2017 (2025-12-04)",
+                license_note="CC BY 4.0. Citeer SPW en vermeld de uitsnede.",
+                limitation_message="De omtrek geeft de aanwijzing als beschermd gebied aan. De laag beoordeelt de biologische waarde buiten en binnen die omtrek niet.",
+                source="SPW Natura 2000 ArcGIS REST",
+                observed_at=datetime(2017, 12, 31, tzinfo=UTC),
+                valid_from=None,
+                valid_to=None,
+                primary_metric={
+                    "metric_key": "natura2000_designated_area",
+                    "method": "intersection_area",
+                    "label": "Aangewezen Natura 2000-oppervlakte",
+                    "unit": "ha",
+                    "geometry_dimension": 2,
+                    "is_estimate": False,
+                },
+                selection_metrics=(),
+                coverage_zones=("wallonia",),
+                endpoint_kind="spw_natura2000",
+                identity_field="OBJECTID",
+                requires_coverage_area=True,
+            ),
+            OfficialVectorProduct(
+                key="spw_natura_inventoried_habitats",
+                display_name="Geïnventariseerde habitats in Waalse Natura 2000-gebieden",
+                theme="nature_value",
+                provider="Service public de Wallonie",
+                source_name="spw_natura_habitats",
+                reference_layer_name="nature_value",
+                service_type="ArcGIS REST",
+                collection="7",
+                source_crs="EPSG:3812",
+                source_version="2025-12-31",
+                observation_label="Cataloguseditie 31 december 2025, opnamedatum verschilt per habitat",
+                authority_level="authoritative",
+                catalog_url="https://geoportail.wallonie.be/catalogue/3c35881c-dde1-4d85-8873-b60229afea9b.html",
+                attribution="Service public de Wallonie (SPW) - [Brouillon] Habitats Naturels dans les sites Natura 2000 (2025-12-31)",
+                license_note="CC BY 4.0. Citeer SPW en vermeld de uitsnede.",
+                limitation_message=(
+                    "De oppervlakte omvat de gekarteerde EUNIS-habitatvlakken binnen de geïnventariseerde "
+                    "Natura 2000-locaties. Buiten de opnamezones is de aanwezigheid van habitats onbekend. "
+                    "Punt- en lijnhabitats vallen buiten deze vlakkeninventaris."
+                ),
+                source="SPW NATURA_HN ArcGIS REST",
+                observed_at=None, valid_from=None, valid_to=None,
+                primary_metric={
+                    "metric_key": "inventoried_habitat_area", "method": "intersection_area",
+                    "label": "Geïnventariseerde habitatoppervlakte", "unit": "ha",
+                    "geometry_dimension": 2, "is_estimate": False,
+                },
+                selection_metrics=(), coverage_zones=("wallonia",),
+                endpoint_kind="spw_natura_habitats", identity_field="ID_UNIQUE",
+                requires_coverage_area=True,
+            ),
+            OfficialVectorProduct(
+                key="spw_sigec_agricultural_parcels_2025",
+                display_name="Waalse landbouwpercelen (SIGEC 2025)",
+                theme="agriculture",
+                provider="Service public de Wallonie / Organisme Payeur de Wallonie",
+                source_name="spw_sigec_agricultural_parcels",
+                reference_layer_name="agriculture",
+                service_type="ArcGIS REST",
+                collection="4",
+                source_crs="EPSG:3812",
+                source_version="2025",
+                observation_label="Teeltjaar 2025, gepubliceerd op 21 oktober 2026",
+                authority_level="authoritative",
+                catalog_url="https://geoportail.wallonie.be/catalogue/2cf5879d-5758-4f11-a47c-f12ecfd394f9.html",
+                attribution="Service public de Wallonie (SPW) – Parcellaire agricole issu du SIGEC 2025 (2026-10-21)",
+                license_note="CC BY 4.0. Citeer SPW en vermeld de uitsnede of andere wijzigingen.",
+                limitation_message=(
+                    "Publieke landbouwdeclaraties voor teeltjaar 2025, zonder persoonsgegevens. "
+                    "Perceelsgrenzen volgen subsidiabiliteitsregels en zijn geen eigendomsgrenzen."
+                ),
+                source="SPW SIGEC 2025 GSA ArcGIS REST",
+                observed_at=None,
+                valid_from=datetime(2025, 1, 1, tzinfo=UTC),
+                valid_to=datetime(2025, 12, 31, 23, 59, 59, tzinfo=UTC),
+                primary_metric={
+                    "metric_key": "declared_agricultural_parcel_area",
+                    "method": "intersection_area",
+                    "label": "Gedeclareerde landbouwoppervlakte",
+                    "unit": "ha",
+                    "geometry_dimension": 2,
+                    "is_estimate": False,
+                },
+                selection_metrics=(
+                    {
+                        "metric_key": "sigec_cereals_area",
+                        "method": "intersection_area",
+                        "label": "Granen",
+                        "unit": "ha",
+                        "geometry_dimension": 2,
+                        "filter_property": "crop_class_id",
+                        "filter_values": ["cereals"],
+                    },
+                    {
+                        "metric_key": "sigec_pasture_meadow_area",
+                        "method": "intersection_area",
+                        "label": "Grasland en weiden",
+                        "unit": "ha",
+                        "geometry_dimension": 2,
+                        "filter_property": "crop_class_id",
+                        "filter_values": ["pasturesAndMeadows"],
+                    },
+                ),
+                coverage_zones=("wallonia",),
+                endpoint_kind="spw_sigec",
+                identity_field="LOCALID",
+                identity_manifest=True,
+                requires_coverage_area=True,
+            ),
+            OfficialVectorProduct(
                 key="spw_flood_hazard_2021",
                 display_name="Waalse overstromingsgevaarkaart 2021",
                 theme="flood_hazard",
@@ -521,6 +748,219 @@ class OfficialVectorAcquisitionService:
                 coverage_zones=("wallonia",),
                 endpoint_kind="spw_flood_arcgis",
                 identity_field="LOCALID",
+                identity_manifest=True,
+                requires_coverage_area=True,
+            ),
+            OfficialVectorProduct(
+                key="aapd_cadastral_parcels",
+                display_name="Kadastrale planpercelen (AAPD)",
+                theme="parcels",
+                provider="FOD Financiën – Algemene Administratie van de Patrimoniumdocumentatie",
+                source_name="aapd_cadastral_parcels",
+                reference_layer_name="parcels",
+                service_type="ArcGIS REST",
+                collection="1",
+                source_crs="EPSG:3857",
+                source_version="INSPIRE CP – versie per perceel in id_versionId",
+                observation_label="Versie en geldigheidsdatum per bronobject",
+                authority_level="authoritative",
+                catalog_url="https://data.europa.eu/data/datasets/gapd-tt098dcb-f5c7-49b8-8e0b-7c3811630d85",
+                attribution="FOD Financiën – AAPD, Kadastrale percelen INSPIRE",
+                license_note="CC BY 4.0. Bronvermelding FOD Financiën – AAPD. Geometrie uitgesneden.",
+                limitation_message="Planpercelen voor de Waalse selectie. De perceelsgrens op het plan is indicatief en bevat geen eigendomsgegevens.",
+                source="AAPD INSPIRE CP ArcGIS REST",
+                observed_at=None,
+                valid_from=None,
+                valid_to=None,
+                primary_metric={
+                    "metric_key": "cadastral_parcel_area",
+                    "method": "intersection_area",
+                    "label": "Gekarteerde perceeloppervlakte",
+                    "unit": "ha",
+                    "geometry_dimension": 2,
+                    "is_estimate": False,
+                },
+                selection_metrics=({
+                    "metric_key": "parcel_count",
+                    "method": "feature_count",
+                    "label": "Planpercelen",
+                    "unit": "percelen",
+                    "geometry_dimension": 2,
+                },),
+                coverage_zones=("wallonia",),
+                endpoint_kind="aapd_cadastral_parcels",
+                identity_field="nationalCadastralRef",
+                identity_manifest=True,
+                requires_coverage_area=True,
+            ),
+            OfficialVectorProduct(
+                key="brussels_biological_value_biotopes",
+                display_name="Brusselse biologische waarderingskaart – biotopen",
+                theme="nature_value",
+                provider="Leefmilieu Brussel",
+                source_name="brussels_biological_value",
+                reference_layer_name="nature_value",
+                service_type="WFS 1.1.0",
+                collection="map_bio_value_biotope",
+                source_crs="EPSG:31370",
+                source_version="2019-2020",
+                observation_label="Actualisatie 2019–2020",
+                authority_level="authoritative",
+                catalog_url="https://geobru-geonetwork.irisnet.be/geonetwork/srv/dut/catalog.search#/metadata/e4458d17-5cb2-422f-93ec-d36325877771",
+                attribution="Bruxelles Environnement / Leefmilieu Brussel",
+                license_note="CC BY 4.0. Citeer Leefmilieu Brussel en vermeld de uitsnede.",
+                limitation_message="Indicatieve biotoopkartering uit 2019–2020. De waardering geeft op zichzelf geen wettelijke bescherming.",
+                source="Leefmilieu Brussel Groene ruimten en biodiversiteit WFS",
+                observed_at=None,
+                valid_from=datetime(2019, 1, 1, tzinfo=UTC),
+                valid_to=datetime(2020, 12, 31, 23, 59, 59, tzinfo=UTC),
+                primary_metric={
+                    "metric_key": "brussels_biotope_area",
+                    "method": "intersection_area",
+                    "label": "Gekarteerde biotoopoppervlakte",
+                    "unit": "ha",
+                    "geometry_dimension": 2,
+                    "is_estimate": False,
+                },
+                selection_metrics=(),
+                coverage_zones=("brussels",),
+                endpoint_kind="brussels_green_wfs",
+                response_crs="EPSG:31370",
+                identity_field="gid",
+                requires_coverage_area=True,
+            ),
+            OfficialVectorProduct(
+                key="brussels_soil_quality_index",
+                display_name="Brusselse index voor bodemkwaliteit (IBKB/IQSB)",
+                theme="soil",
+                provider="Leefmilieu Brussel",
+                source_name="brussels_soil_quality_index",
+                reference_layer_name="soil_quality",
+                service_type="WFS 1.1.0",
+                collection="soil_quality_index_parcel",
+                source_crs="EPSG:31370",
+                source_version="live_reference",
+                observation_label="Beschikbare meetpercelen uit de bodemkwaliteitsatlas",
+                authority_level="authoritative",
+                catalog_url="https://geobru-geonetwork.irisnet.be/geonetwork/srv/dut/catalog.search#/metadata/13c09cbf-b211-4144-b0eb-faaccb8a6701",
+                attribution="Bruxelles Environnement / Leefmilieu Brussel",
+                license_note="CC BY 4.0. Citeer Leefmilieu Brussel en vermeld de uitsnede.",
+                limitation_message="Indicatieve bodemkwaliteit op onderzochte percelen. Duidt geen bodemtypes aan en vervangt geen bodemattest.",
+                source="Leefmilieu Brussel Bodem WFS",
+                observed_at=None,
+                valid_from=None,
+                valid_to=None,
+                primary_metric={
+                    "metric_key": "brussels_soil_quality_measured_parcel_area",
+                    "method": "intersection_area",
+                    "label": "Oppervlakte onderzochte bodemkwaliteitspercelen",
+                    "unit": "ha",
+                    "geometry_dimension": 2,
+                    "is_estimate": False,
+                },
+                selection_metrics=(),
+                coverage_zones=("brussels",),
+                endpoint_kind="brussels_soil_wfs",
+                response_crs="EPSG:31370",
+                identity_field="id",
+                requires_coverage_area=True,
+            ),
+            *(
+                OfficialVectorProduct(
+                    key=f"brussels_flood_hazard_{origin}_2025",
+                    display_name=f"Brusselse overstromingsgevaarkaart 2025 – {label}",
+                    theme="flood_hazard",
+                    provider="Leefmilieu Brussel",
+                    source_name="brussels_flood_hazard",
+                    reference_layer_name="flood_hazard",
+                    service_type="WFS 1.1.0",
+                    collection=f"flood_hazardmap_{origin}_2025",
+                    source_crs="EPSG:31370",
+                    source_version="2025",
+                    observation_label="Modelkaart 2025",
+                    authority_level="authoritative",
+                    catalog_url="https://datastore.brussels/web/data/dataset/5b0aca75-af4c-4e2f-86ad-8f5bc56ee0e4",
+                    attribution="Bruxelles Environnement / Leefmilieu Brussel",
+                    license_note="CC BY 4.0. Citeer Leefmilieu Brussel en vermeld de uitsnede.",
+                    limitation_message=(
+                        f"Indicatief overstromingsgevaar door {label} volgens de modelkaart 2025. "
+                        "De kaart heeft geen verordenende waarde en bevat geen waterdiepte. "
+                        "Overlappende oorzaken afzonderlijk lezen."
+                    ),
+                    source="Leefmilieu Brussel water WFS",
+                    observed_at=None,
+                    valid_from=None,
+                    valid_to=None,
+                    primary_metric={
+                        "metric_key": f"brussels_flood_{origin}_hazard_area",
+                        "method": "intersection_area",
+                        "label": f"Gemodelleerde gevarenzone door {label}",
+                        "unit": "ha",
+                        "geometry_dimension": 2,
+                        "is_estimate": False,
+                    },
+                    selection_metrics=tuple(
+                        {
+                            "metric_key": f"brussels_flood_{origin}_{scenario.lower()}_area",
+                            "method": "intersection_area",
+                            "label": f"Gevarenzone door {label} – {scenario}",
+                            "unit": "ha",
+                            "geometry_dimension": 2,
+                            "filter_property": "class",
+                            "filter_values": [scenario],
+                        }
+                        for scenario in ("T25", "T100", "T1000")
+                    ),
+                    coverage_zones=("brussels",),
+                    endpoint_kind="brussels_flood_wfs",
+                    response_crs="EPSG:31370",
+                    identity_field="gid",
+                    requires_coverage_area=True,
+                )
+                for origin, label in (("pluvial", "hevige neerslag"), ("fluvial", "waterlopen"))
+            ),
+            OfficialVectorProduct(
+                key="brussels_water_atlas_cross_sections",
+                display_name="Brusselse wateratlas – historische dwarsprofielen",
+                theme="bathymetry",
+                provider="Leefmilieu Brussel",
+                source_name="brussels_water_atlas_profiles",
+                reference_layer_name="bathymetry_profiles",
+                service_type="WFS 1.1.0",
+                collection="water_atlas_cross_section",
+                source_crs="EPSG:31370",
+                source_version="hydrographic_atlas_reference",
+                observation_label="Meetperiode per dwarsprofiel",
+                authority_level="authoritative",
+                catalog_url=(
+                    "https://geobru-geonetwork.irisnet.be/geonetwork/srv/dut/catalog.search"
+                    "#/metadata/6869eed9-6244-44b4-be98-c40080acd5d2"
+                ),
+                attribution="Bruxelles Environnement / Leefmilieu Brussel",
+                license_note="CC BY 4.0. Citeer Leefmilieu Brussel en vermeld de uitsnede.",
+                limitation_message=(
+                    "Historische profielindex van geklasseerde onbevaarbare waterlopen. "
+                    "De bronlijn is tweedimensionaal. De hoogte-extremen horen bij het afzonderlijke "
+                    "bronprofiel. Geen actuele waterdiepte, doorlopende waterbodem of watervolume."
+                ),
+                source="Leefmilieu Brussel Atlas van het hydrografisch netwerk WFS",
+                observed_at=None,
+                valid_from=None,
+                valid_to=None,
+                primary_metric={
+                    "metric_key": "brussels_historical_profile_count",
+                    "method": "feature_count",
+                    "label": "Historische dwarsprofielen",
+                    "unit": "profielen",
+                    "geometry_dimension": 1,
+                    "is_estimate": False,
+                },
+                selection_metrics=(),
+                geometry_types=("LineString", "MultiLineString"),
+                coverage_zones=("brussels",),
+                endpoint_kind="brussels_profiles_wfs",
+                response_crs="EPSG:31370",
+                identity_field="gid",
                 requires_coverage_area=True,
             ),
             OfficialVectorProduct(
@@ -840,6 +1280,7 @@ class OfficialVectorAcquisitionService:
                 coverage_zones=list(product.coverage_zones),
             ).model_dump()
             for product in OfficialVectorAcquisitionService._products().values()
+            if product.endpoint_kind != "ngi_topography" or ngi_topography_snapshot.configured(get_settings())
         ]
 
     @staticmethod
@@ -919,6 +1360,8 @@ class OfficialVectorAcquisitionService:
         payload: OfficialVectorAcquireRequest,
         settings: Settings,
         product: OfficialVectorProduct,
+        *,
+        aoi_scope_geometry: Any | None = None,
     ) -> tuple[Any, Any, list[float], list[float]]:
         if not settings.official_vector_enabled:
             raise AppError(
@@ -1006,30 +1449,19 @@ class OfficialVectorAcquisitionService:
                     message="The selection does not intersect the selected area",
                     status_code=400,
                 )
-        if product.requires_coverage_area:
-            coverage_area_names = {
-                "wallonia": "Wallonia",
-                "brussels": "Brussels-Capital Region",
-            }
-            required_names = [
-                coverage_area_names[zone]
-                for zone in product.coverage_zones
-                if zone in coverage_area_names
-            ]
-            coverage_rows = (
-                [area]
-                if area is not None and area.name in required_names
-                else db.query(Area)
-                .filter(
-                    Area.project_id == project_id,
-                    Area.name.in_(required_names),
+        if aoi_scope_geometry is not None:
+            scope_wgs84 = OfficialVectorAcquisitionService._polygonal(scope_wgs84.intersection(aoi_scope_geometry))
+            if scope_wgs84 is None:
+                raise AppError(
+                    code="OFFICIAL_VECTOR_OUTSIDE_COVERAGE",
+                    message="The planned request does not intersect the canonical Walloon scope.",
+                    status_code=422,
                 )
-                .all()
-            )
+        elif product.requires_coverage_area:
+            required_zones = [zone for zone in product.coverage_zones if zone in SCOPE_AREA_NAMES]
+            coverage_rows = CoverageBoundaryService.canonical_areas(db, required_zones)
             coverage_geometries = [
-                to_shape(item.geometry)
-                for item in coverage_rows
-                if item is not None and item.geometry is not None
+                CoverageBoundaryService.geometry(item) for item in coverage_rows.values()
             ]
             coverage_geometry = (
                 OfficialVectorAcquisitionService._polygonal(unary_union(coverage_geometries))
@@ -1039,8 +1471,8 @@ class OfficialVectorAcquisitionService:
             if coverage_geometry is None:
                 raise AppError(
                     code="OFFICIAL_VECTOR_COVERAGE_NOT_READY",
-                    message="The official regional coverage boundary is not persisted in this project",
-                    details={"required_areas": required_names},
+                    message="The official regional coverage boundary is not available in the national workbench",
+                    details={"required_areas": [SCOPE_AREA_NAMES[zone] for zone in required_zones]},
                     status_code=409,
                 )
             scope_wgs84 = OfficialVectorAcquisitionService._polygonal(
@@ -1071,11 +1503,14 @@ class OfficialVectorAcquisitionService:
         url: str,
         settings: Settings,
         opener: Callable[..., Any] | None,
+        *,
+        json_listing: bool = False,
+        hits_listing: bool = False,
     ) -> tuple[dict[str, Any], str, int]:
         request = Request(
             url,
             headers={
-                "Accept": "application/geo+json, application/json",
+                "Accept": "text/xml, application/xml" if hits_listing else "application/geo+json, application/vnd.geo+json, application/json",
                 "User-Agent": "GeoIntel/1.0 bounded-official-vector-acquisition",
             },
         )
@@ -1089,17 +1524,18 @@ class OfficialVectorAcquisitionService:
                     content_type = str(response.getheader("Content-Type") or "")
                 elif hasattr(response, "headers"):
                     content_type = str(response.headers.get("Content-Type") or "")
-                if content_type and not any(
-                    allowed in content_type.lower()
-                    for allowed in ("application/json", "application/geo+json")
-                ):
+                allowed_formats = (
+                    ("text/xml", "application/xml", "application/gml+xml") if hits_listing
+                    else ("application/json", "application/geo+json", "application/vnd.geo+json")
+                )
+                if content_type and not any(allowed in content_type.lower() for allowed in allowed_formats):
                     raise AppError(
                         code="OFFICIAL_VECTOR_PROVIDER_INVALID_CONTENT_TYPE",
                         message="The official vector provider returned an unsupported content type",
                         details={"content_type": content_type},
                         status_code=502,
                     )
-                limit = settings.official_vector_max_response_mb * 1024 * 1024
+                limit = 65536 if hits_listing else settings.official_vector_max_response_mb * 1024 * 1024
                 content = response.read(limit + 1)
         except HTTPError as exc:
             raise AppError(
@@ -1120,6 +1556,8 @@ class OfficialVectorAcquisitionService:
                 message="An official vector response page exceeded the configured limit",
                 status_code=502,
             )
+        if hits_listing:
+            return OfficialVectorAcquisitionService._read_wfs_hits(content), hashlib.sha256(content).hexdigest(), len(content)
         try:
             payload = json.loads(content.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -1128,13 +1566,57 @@ class OfficialVectorAcquisitionService:
                 message="The official vector provider returned invalid GeoJSON",
                 status_code=502,
             ) from exc
-        if not isinstance(payload, dict) or payload.get("type") != "FeatureCollection":
+        if (
+            not isinstance(payload, dict)
+            or "error" in payload
+            or (not json_listing and payload.get("type") != "FeatureCollection")
+        ):
             raise AppError(
                 code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
-                message="The official vector provider returned a non-FeatureCollection response",
+                message="The official vector provider returned an invalid response",
                 status_code=502,
             )
         return payload, hashlib.sha256(content).hexdigest(), len(content)
+
+    @staticmethod
+    def _read_wfs_hits(content: bytes) -> dict[str, int]:
+        try:
+            document = content.decode("utf-8")
+            if "<!DOCTYPE" in document.upper() or "<!ENTITY" in document.upper():
+                raise ValueError("WFS hits must not declare XML entities")
+            root = ElementTree.fromstring(document)
+            count_attributes = {
+                "{http://www.opengis.net/wfs}FeatureCollection": "numberOfFeatures",
+                "{http://www.opengis.net/wfs/2.0}FeatureCollection": "numberMatched",
+            }
+            count = int(root.attrib[count_attributes[root.tag]])
+            if count < 0:
+                raise ValueError("Invalid WFS FeatureCollection hits count")
+        except (ElementTree.ParseError, KeyError, ValueError) as exc:
+            raise AppError(
+                code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                message="The Brussels WFS did not return an exact feature count",
+                status_code=502,
+            ) from exc
+        return {"numberMatched": count}
+
+    @staticmethod
+    def _brussels_wfs_url(
+        product: OfficialVectorProduct, metric_bbox: tuple[float, ...], count: int | None = None,
+    ) -> str:
+        query = {
+            "service": "WFS",
+            "version": "1.1.0",
+            "request": "GetFeature",
+            "typeName": product.collection,
+            "srsName": "EPSG:31370",
+            "bbox": ",".join(f"{value:.3f}" for value in metric_bbox) + ",EPSG:31370",
+        }
+        if count is None:
+            query["resultType"] = "hits"
+        else:
+            query.update(maxFeatures=str(count), outputFormat="GeoJSON", sortBy=product.identity_field or "")
+        return f"{_BRUSSELS_ENVIRONMENT_ENDPOINTS[product.endpoint_kind]}?{urlencode(query)}"
 
     @staticmethod
     def _nature_url(
@@ -1177,36 +1659,161 @@ class OfficialVectorAcquisitionService:
         return f"{settings.dov_soil_wfs_url.rstrip('?')}?{query}"
 
     @staticmethod
+    def _arcgis_query_endpoint(product: OfficialVectorProduct, settings: Settings) -> str:
+        if product.endpoint_kind == "spw_flood_arcgis":
+            base = settings.spw_flood_hazard_mapserver_url
+        else:
+            base = _ARCGIS_THEMATIC_ENDPOINTS.get(product.endpoint_kind, settings.spw_picc_mapserver_url)
+        return f"{base.rstrip('/')}/{product.collection}/query"
+
+    @staticmethod
     def _spw_url(
         settings: Settings,
         product: OfficialVectorProduct,
         bbox_values: tuple[float, ...],
         start_index: int,
+        *,
+        count_only: bool = False,
     ) -> str:
+        habitat_inventory = product.endpoint_kind == "spw_natura_habitats"
+        if habitat_inventory:
+            bbox_values = _TO_LAMBERT2008.transform_bounds(*bbox_values)
         query = urlencode(
             {
                 "where": "1=1",
                 "geometry": ",".join(f"{value:.8f}" for value in bbox_values),
                 "geometryType": "esriGeometryEnvelope",
-                "inSR": "4326",
-                "outSR": "4326",
+                "inSR": "3812" if habitat_inventory else "4326",
                 "spatialRel": "esriSpatialRelIntersects",
+                **({"returnCountOnly": "true", "f": "json"} if count_only else {
+                    "outSR": "4326",
+                    "outFields": "*",
+                    "returnGeometry": "true",
+                    "returnZ": "false",
+                    "returnM": "false",
+                    "resultOffset": start_index,
+                    "resultRecordCount": min(settings.official_vector_page_size, 2000),
+                    "orderByFields": "ID_UNIQUE" if habitat_inventory else "OBJECTID",
+                    "f": "geojson",
+                }),
+            }
+        )
+        return f"{OfficialVectorAcquisitionService._arcgis_query_endpoint(product, settings)}?{query}"
+
+    @staticmethod
+    def _arcgis_exact_count(payload: dict[str, Any]) -> int:
+        count = payload.get("count")
+        if type(count) is not int or count < 0 or payload.get("exceededTransferLimit", False) is not False:
+            raise AppError(
+                code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                message="The official ArcGIS provider did not return an exact feature count",
+                status_code=502,
+            )
+        return count
+
+    @staticmethod
+    def _arcgis_ids_url(product: OfficialVectorProduct, bbox: tuple[float, ...], settings: Settings) -> str:
+        query = urlencode({
+            "where": "1=1",
+            "geometry": ",".join(f"{value:.8f}" for value in bbox),
+            "geometryType": "esriGeometryEnvelope",
+            "inSR": "4326",
+            "spatialRel": "esriSpatialRelIntersects",
+            "returnIdsOnly": "true",
+            "f": "json",
+        })
+        return f"{OfficialVectorAcquisitionService._arcgis_query_endpoint(product, settings)}?{query}"
+
+    @staticmethod
+    def _arcgis_id_pages(
+        product: OfficialVectorProduct, settings: Settings, payload: dict[str, Any],
+    ) -> Iterator[tuple[str, list[int]]]:
+        object_ids = payload.get("objectIds")
+        if "objectIds" in payload and object_ids is None:
+            object_ids = []
+        if (
+            payload.get("objectIdFieldName") != "OBJECTID"
+            or not isinstance(object_ids, list)
+            or any(type(object_id) is not int or object_id <= 0 for object_id in object_ids)
+            or len(object_ids) != len(set(object_ids))
+            or payload.get("exceededTransferLimit") is True
+        ):
+            raise AppError(
+                code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                message="The official ArcGIS provider did not return a complete, unique OBJECTID list",
+                status_code=502,
+            )
+        batch_size = min(settings.official_vector_page_size, 150)
+        if (
+            len(object_ids) > settings.official_vector_max_features
+            or math.ceil(len(object_ids) / batch_size) + 1 > settings.official_vector_max_pages
+        ):
+            raise AppError(
+                code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
+                message="The selection exceeds the configured feature or page limit; draw a smaller rectangle",
+                status_code=422,
+            )
+        object_ids = sorted(object_ids)
+        base = OfficialVectorAcquisitionService._arcgis_query_endpoint(product, settings)
+        for start_index in range(0, len(object_ids), batch_size):
+            batch = object_ids[start_index : start_index + batch_size]
+            query = urlencode({
+                "objectIds": ",".join(map(str, batch)),
+                "outSR": "4326",
                 "outFields": "*",
                 "returnGeometry": "true",
                 "returnZ": "false",
                 "returnM": "false",
-                "resultOffset": start_index,
-                "resultRecordCount": min(settings.official_vector_page_size, 2000),
                 "orderByFields": "OBJECTID",
                 "f": "geojson",
-            }
-        )
-        base = (
-            settings.spw_flood_hazard_mapserver_url
-            if product.endpoint_kind == "spw_flood_arcgis"
-            else settings.spw_picc_mapserver_url
-        ).rstrip("/")
-        return f"{base}/{product.collection}/query?{query}"
+            })
+            yield f"{base}?{query}", batch
+
+    @staticmethod
+    def _verified_arcgis_id_page(
+        product: OfficialVectorProduct,
+        source_features: list,
+        requested_ids: list[int],
+        seen_identities: set[str],
+    ) -> list[dict[str, Any]]:
+        actual_ids = []
+        for feature in source_features:
+            properties = feature.get("properties") if isinstance(feature, dict) else None
+            stable_identity = (
+                properties.get(product.identity_field or "OBJECTID") if isinstance(properties, dict) else None
+            )
+            if (
+                not isinstance(properties, dict)
+                or type(properties.get("OBJECTID")) is not int
+                or not isinstance(stable_identity, (str, int))
+                or isinstance(stable_identity, bool)
+                or not str(stable_identity).strip()
+                or (
+                    product.endpoint_kind == "spw_sigec"
+                    and str(properties.get("CAMPAGNE")) != product.source_version
+                )
+            ):
+                raise AppError(
+                    code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                    message="An ArcGIS feature is missing its expected source identity or edition",
+                    status_code=502,
+                )
+            identity = str(stable_identity).strip()
+            if identity in seen_identities:
+                raise AppError(
+                    code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                    message="The official ArcGIS provider returned a duplicate stable feature identity",
+                    status_code=502,
+                )
+            seen_identities.add(identity)
+            actual_ids.append(properties["OBJECTID"])
+        if sorted(actual_ids) != requested_ids:
+            raise AppError(
+                code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
+                message="The official ArcGIS provider did not return exactly the requested OBJECTIDs",
+                status_code=502,
+            )
+        return sorted(source_features, key=lambda feature: feature["properties"]["OBJECTID"])
 
     @staticmethod
     def _urbis_url(
@@ -1214,22 +1821,34 @@ class OfficialVectorAcquisitionService:
         product: OfficialVectorProduct,
         metric_bbox: tuple[float, ...],
         start_index: int,
+        *,
+        hits: bool = False,
     ) -> str:
-        query = urlencode(
-            {
-                "service": "WFS",
-                "version": "2.0.0",
-                "request": "GetFeature",
-                "typeNames": product.collection,
-                "srsName": "EPSG:31370",
-                "bbox": ",".join(f"{value:.3f}" for value in metric_bbox) + ",EPSG:31370",
-                "count": settings.official_vector_page_size,
-                "startIndex": start_index,
-                "sortBy": product.identity_field or "INSPIRE_ID",
-                "outputFormat": "application/json",
-            }
-        )
-        return f"{settings.urbis_wfs_url.rstrip('?')}?{query}"
+        bounds = ",".join(f"{value:.3f}" for value in metric_bbox)
+        query: dict[str, str | int] = {
+            "service": "WFS",
+            "version": "2.0.0",
+            "request": "GetFeature",
+            "typeNames": product.collection,
+            "srsName": "EPSG:31370",
+        }
+        if product.property_filter:
+            # Class names and values come from the fixed UrbIS product definitions.
+            clauses = [f"BBOX(geom,{bounds},'EPSG:31370')"]
+            for name, classes in product.property_filter.items():
+                values = ",".join(f"'{value}'" for value in classes)
+                clauses.append(f"{name} IN ({values})")
+            query["CQL_FILTER"] = " AND ".join(clauses)
+        else:
+            query["bbox"] = bounds + ",EPSG:31370"
+        if hits:
+            query["resultType"] = "hits"
+        else:
+            query.update(
+                count=settings.official_vector_page_size, startIndex=start_index,
+                sortBy=product.identity_field or "INSPIRE_ID", outputFormat="application/json",
+            )
+        return f"{settings.urbis_wfs_url.rstrip('?')}?{urlencode(query)}"
 
     @staticmethod
     def _page_url(
@@ -1251,7 +1870,7 @@ class OfficialVectorAcquisitionService:
                 tuple(scope_metric.bounds),
                 start_index,
             )
-        if product.endpoint_kind in {"spw_arcgis", "spw_flood_arcgis"}:
+        if product.endpoint_kind in _ARCGIS_ENDPOINT_KINDS:
             return OfficialVectorAcquisitionService._spw_url(
                 settings,
                 product,
@@ -1284,6 +1903,8 @@ class OfficialVectorAcquisitionService:
             "spw_arcgis": settings.spw_picc_mapserver_url,
             "spw_flood_arcgis": settings.spw_flood_hazard_mapserver_url,
             "urbis_wfs": settings.urbis_wfs_url,
+            **_ARCGIS_THEMATIC_ENDPOINTS,
+            **_BRUSSELS_ENVIRONMENT_ENDPOINTS,
         }.get(product.endpoint_kind)
         if configured_url is None:
             raise AppError(
@@ -1294,7 +1915,7 @@ class OfficialVectorAcquisitionService:
         base = urlparse(configured_url)
         expected_path = (
             f"{base.path.rstrip('/')}/{product.collection}/query"
-            if product.endpoint_kind in {"spw_arcgis", "spw_flood_arcgis"}
+            if product.endpoint_kind in _ARCGIS_ENDPOINT_KINDS
             else base.path
         )
         if (
@@ -1402,7 +2023,7 @@ class OfficialVectorAcquisitionService:
                 message=f"{product.display_name} returned a feature without an official identity",
                 status_code=502,
             )
-        feature_id = f"{product.collection}:{identity}"
+        feature_id = f"{product.collection}:{str(identity).strip() if product.identity_manifest else identity}"
         properties = {
             **raw,
             "source_name": product.source_name,
@@ -1421,6 +2042,42 @@ class OfficialVectorAcquisitionService:
             properties["clipped_area_ha"] = round(float(clipped_metric.area) / 10_000.0, 8)
         else:
             properties["clipped_length_km"] = round(float(clipped_metric.length) / 1_000.0, 8)
+        if product.endpoint_kind == "spw_sigec":
+            properties.update({
+                "crop_class": raw.get("CROP"),
+                "crop_class_id": raw.get("CROP_ID"),
+                "crop_code": raw.get("CULT_CODE"),
+                "crop_label": raw.get("CULT_NOM"),
+            })
+        elif product.endpoint_kind == "brussels_green_wfs":
+            evaluation = str(raw.get("eval_new") or "").strip().lower()
+            properties.update({
+                "bwk_evaluation_code": evaluation or None,
+                "bwk_evaluation_label": OfficialVectorAcquisitionService._BWK_EVALUATION_LABELS.get(evaluation),
+            })
+        elif product.endpoint_kind == "brussels_soil_wfs":
+            properties.update({
+                "soil_quality_index": raw.get("iqsb_ibkb"),
+                "soil_quality_class": raw.get("iqsb_ibkb_cat"),
+            })
+        elif product.endpoint_kind == "brussels_profiles_wfs":
+            fiche = properties.pop("fiche", None)
+            if isinstance(fiche, str):
+                document = re.search(
+                    r"""href=["'](https://app\.bruxellesenvironnement\.be/geodata/water/atlas/[A-Za-z0-9_-]+\.pdf)["']""",
+                    fiche,
+                    re.IGNORECASE,
+                )
+                if document:
+                    properties["profile_pdf_url"] = document.group(1)
+            z_min, z_max = raw.get("z_min"), raw.get("z_max")
+            valid_heights = all(
+                isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value)
+                for value in (z_min, z_max)
+            )
+            if not valid_heights or z_min > z_max:
+                properties.pop("z_min", None)
+                properties.pop("z_max", None)
         return {
             "type": "Feature",
             "id": feature_id,
@@ -1435,7 +2092,7 @@ class OfficialVectorAcquisitionService:
         scope_metric: Any,
         coverage_scope: str,
     ) -> dict[str, Any] | None:
-        if product.endpoint_kind in {"spw_arcgis", "spw_flood_arcgis", "urbis_wfs"}:
+        if product.endpoint_kind in _ARCGIS_ENDPOINT_KINDS or product.endpoint_kind in _BRUSSELS_ENVIRONMENT_ENDPOINTS or product.endpoint_kind == "urbis_wfs":
             return OfficialVectorAcquisitionService._normalize_regional_feature(
                 product,
                 feature,
@@ -1569,19 +2226,109 @@ class OfficialVectorAcquisitionService:
         settings: Settings,
         opener: Callable[..., Any] | None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        if product.endpoint_kind == "ngi_topography":
+            candidates = ngi_topography_snapshot.read_constructions(
+                settings, scope_wgs84, settings.official_vector_max_features,
+            )
+            retained = [
+                feature for candidate in candidates
+                if (feature := OfficialVectorAcquisitionService._normalize_regional_feature(
+                    product, candidate, scope_metric, coverage_scope,
+                )) is not None
+            ]
+            return retained, {
+                "request_urls": [ngi_topography_snapshot.DOWNLOAD_URL],
+                "response_sha256": [ngi_topography_snapshot.SOURCE_SHA256],
+                "response_size_bytes": 0,
+                "page_count": 1,
+                "candidate_feature_count": len(candidates),
+                "feature_count": len(retained),
+                "empty_evidence_kind": "gpkg_spatial_index" if not candidates else None,
+            }
         retained: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
+        seen_manifest_identities: set[str] = set()
         request_urls: list[str] = []
         response_hashes: list[str] = []
         total_bytes = candidate_count = 0
         expected_total: int | None = None
-        next_url = OfficialVectorAcquisitionService._page_url(
-            product,
-            settings,
-            scope_wgs84,
-            scope_metric,
-            0,
-        )
+        id_pages = None
+        requested_ids = None
+        brussels_count = None
+        empty_evidence_kind = None
+        brussels_wfs = product.endpoint_kind in _BRUSSELS_ENVIRONMENT_ENDPOINTS
+        filtered_urbis = product.property_filter if product.endpoint_kind == "urbis_wfs" else None
+        habitat_inventory = product.endpoint_kind == "spw_natura_habitats"
+        last_habitat_id = ""
+        if product.identity_manifest or brussels_wfs or filtered_urbis or habitat_inventory:
+            if habitat_inventory:
+                listing_url = OfficialVectorAcquisitionService._spw_url(
+                    settings, product, scope_wgs84.bounds, 0, count_only=True,
+                )
+            elif product.identity_manifest:
+                listing_url = OfficialVectorAcquisitionService._arcgis_ids_url(product, scope_wgs84.bounds, settings)
+            elif filtered_urbis:
+                listing_url = OfficialVectorAcquisitionService._urbis_url(settings, product, scope_metric.bounds, 0, hits=True)
+            else:
+                listing_url = OfficialVectorAcquisitionService._brussels_wfs_url(product, scope_metric.bounds)
+            OfficialVectorAcquisitionService._validate_page_url(listing_url, product, settings)
+            wfs_hits = brussels_wfs or bool(filtered_urbis)
+            listing, listing_hash, total_bytes = OfficialVectorAcquisitionService._read_page(
+                listing_url, settings, opener, json_listing=not wfs_hits, hits_listing=wfs_hits,
+            )
+            request_urls.append(listing_url)
+            response_hashes.append(listing_hash)
+            if total_bytes > settings.official_vector_max_total_response_mb * 1024 * 1024:
+                raise AppError(
+                    code="OFFICIAL_VECTOR_PROVIDER_RESPONSE_TOO_LARGE",
+                    message="The complete official vector response exceeded the configured transfer limit",
+                    status_code=502,
+                )
+            if habitat_inventory:
+                expected_total = OfficialVectorAcquisitionService._arcgis_exact_count(listing)
+                if expected_total > settings.official_vector_max_features:
+                    raise AppError(
+                        code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
+                        message="The habitat inventory exceeds the feature limit; draw a smaller rectangle",
+                        status_code=422,
+                    )
+                next_url = OfficialVectorAcquisitionService._spw_url(settings, product, scope_wgs84.bounds, 0)
+            elif product.identity_manifest:
+                id_pages = OfficialVectorAcquisitionService._arcgis_id_pages(product, settings, listing)
+                next_url, requested_ids = next(id_pages, (None, None))
+                # SPW flood counts can understate positive selections. For an empty
+                # ID manifest we still require independent agreement from the count.
+                if next_url is None and product.endpoint_kind != "spw_flood_arcgis":
+                    empty_evidence_kind = "arcgis_object_ids"
+            elif filtered_urbis:
+                expected_total = listing["numberMatched"]
+                if expected_total > settings.official_vector_max_features:
+                    raise AppError(
+                        code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
+                        message="The filtered UrbIS selection exceeds the feature limit",
+                        status_code=422,
+                    )
+                next_url = OfficialVectorAcquisitionService._urbis_url(settings, product, scope_metric.bounds, 0)
+                if expected_total == 0:
+                    empty_evidence_kind = "wfs_hits"
+            else:
+                brussels_count = listing["numberMatched"]
+                if brussels_count == 0:
+                    empty_evidence_kind = "wfs_hits"
+                if brussels_count > min(settings.official_vector_page_size, settings.official_vector_max_features, 1000):
+                    raise AppError(
+                        code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
+                        message="The Brussels selection exceeds the verified single-request feature limit",
+                        status_code=422,
+                    )
+                next_url = (
+                    OfficialVectorAcquisitionService._brussels_wfs_url(product, scope_metric.bounds, brussels_count)
+                    if brussels_count else None
+                )
+        else:
+            next_url = OfficialVectorAcquisitionService._page_url(
+                product, settings, scope_wgs84, scope_metric, 0,
+            )
         start_index = 0
         seen_pages: set[str] = set()
         while next_url:
@@ -1622,16 +2369,78 @@ class OfficialVectorAcquisitionService:
                     message="The official FeatureCollection has no feature list",
                     status_code=502,
                 )
+            if habitat_inventory:
+                for feature in source_features:
+                    properties = feature.get("properties") if isinstance(feature, dict) else None
+                    identity = properties.get("ID_UNIQUE") if isinstance(properties, dict) else None
+                    if not isinstance(identity, str) or not identity.strip() or identity <= last_habitat_id:
+                        raise AppError(
+                            code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                            message="The SPW habitat inventory returned a missing, duplicated or unordered ID_UNIQUE",
+                            status_code=502,
+                        )
+                    last_habitat_id = identity
+            if requested_ids is not None:
+                source_features = OfficialVectorAcquisitionService._verified_arcgis_id_page(
+                    product, source_features, requested_ids, seen_manifest_identities,
+                )
+                if payload.get("exceededTransferLimit") is True:
+                    raise AppError(
+                        code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
+                        message="The official ArcGIS provider reported a truncated OBJECTID response",
+                        status_code=502,
+                    )
+            if brussels_count is not None:
+                if len(source_features) != brussels_count or payload.get("exceededTransferLimit") is True:
+                    raise AppError(
+                        code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
+                        message="The Brussels WFS feature response did not match the verified feature count",
+                        status_code=502,
+                    )
+            if brussels_count is not None or (filtered_urbis and source_features):
+                crs = payload.get("crs")
+                crs_properties = crs.get("properties") if isinstance(crs, dict) else None
+                if not isinstance(crs_properties, dict) or crs_properties.get("name") not in {
+                    "EPSG:31370", "urn:ogc:def:crs:EPSG::31370",
+                }:
+                    raise AppError(
+                        code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                        message="The Brussels WFS did not return the expected EPSG:31370 geometry",
+                        status_code=502,
+                    )
+                for feature in source_features:
+                    properties = feature.get("properties") if isinstance(feature, dict) else None
+                    identity = properties.get(product.identity_field or "") if isinstance(properties, dict) else None
+                    if filtered_urbis and (not isinstance(properties, dict) or any(
+                        properties.get(name) not in values for name, values in filtered_urbis.items()
+                    )):
+                        raise AppError(
+                            code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                            message="The official UrbIS WFS returned an unexpected land-cover class",
+                            status_code=502,
+                        )
+                    if (
+                        not isinstance(identity, (str, int)) or isinstance(identity, bool)
+                        or not str(identity).strip() or str(identity).strip() in seen_manifest_identities
+                    ):
+                        raise AppError(
+                            code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                            message="The Brussels WFS returned a missing or duplicate feature identity",
+                            status_code=502,
+                        )
+                    seen_manifest_identities.add(str(identity).strip())
             raw_matched = payload.get("numberMatched", payload.get("totalFeatures"))
             if raw_matched not in (None, "unknown"):
-                try:
+                if type(raw_matched) is int and raw_matched >= 0:
+                    matched = raw_matched
+                elif isinstance(raw_matched, str) and re.fullmatch(r"[0-9]{1,20}", raw_matched):
                     matched = int(raw_matched)
-                except (TypeError, ValueError) as exc:
+                else:
                     raise AppError(
                         code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
                         message="The official WFS returned an invalid numberMatched value",
                         status_code=502,
-                    ) from exc
+                    )
                 if expected_total is None:
                     expected_total = matched
                 elif expected_total != matched:
@@ -1674,8 +2483,34 @@ class OfficialVectorAcquisitionService:
                     status_code=502,
                 )
             start_index += returned_count
+            if filtered_urbis and (type(expected_total) is not int or start_index > expected_total):
+                raise AppError(
+                    code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
+                    message="The filtered UrbIS features disagree with the official hits count",
+                    status_code=502,
+                )
             arcgis_has_more = payload.get("exceededTransferLimit") is True
-            if product.endpoint_kind in {"spw_arcgis", "spw_flood_arcgis"}:
+            if habitat_inventory:
+                if start_index > expected_total or (not returned_count and (start_index < expected_total or arcgis_has_more)):
+                    raise AppError(
+                        code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
+                        message="The SPW habitat features disagree with the count for the native selection",
+                        status_code=502,
+                    )
+                # ArcGIS may mark a full final page as truncated. Probe the next
+                # offset to distinguish an exact page boundary from an undercount.
+                full_page = returned_count >= min(settings.official_vector_page_size, 2000)
+                next_url = (
+                    OfficialVectorAcquisitionService._spw_url(settings, product, scope_wgs84.bounds, start_index)
+                    if start_index < expected_total or full_page or arcgis_has_more else None
+                )
+                if expected_total == 0:
+                    empty_evidence_kind = "arcgis_count"
+            elif brussels_count is not None:
+                next_url = None
+            elif id_pages is not None:
+                next_url, requested_ids = next(id_pages, (None, None))
+            elif product.endpoint_kind in _ARCGIS_ENDPOINT_KINDS:
                 if arcgis_has_more and returned_count == 0:
                     raise AppError(
                         code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
@@ -1712,7 +2547,43 @@ class OfficialVectorAcquisitionService:
                     scope_metric,
                     start_index,
                 )
+        if candidate_count == 0 and not empty_evidence_kind:
+            if product.endpoint_kind in _ARCGIS_ENDPOINT_KINDS:
+                if len(request_urls) >= settings.official_vector_max_pages:
+                    raise AppError(
+                        code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
+                        message="Official vector acquisition exceeded the configured page limit",
+                        status_code=422,
+                    )
+                count_url = OfficialVectorAcquisitionService._spw_url(
+                    settings, product, scope_wgs84.bounds, 0, count_only=True,
+                )
+                OfficialVectorAcquisitionService._validate_page_url(count_url, product, settings)
+                count_response, count_hash, count_size = OfficialVectorAcquisitionService._read_page(
+                    count_url, settings, opener, json_listing=True,
+                )
+                total_bytes += count_size
+                if total_bytes > settings.official_vector_max_total_response_mb * 1024 * 1024:
+                    raise AppError(
+                        code="OFFICIAL_VECTOR_PROVIDER_RESPONSE_TOO_LARGE",
+                        message="The complete official vector response exceeded the configured transfer limit",
+                        status_code=502,
+                    )
+                count = OfficialVectorAcquisitionService._arcgis_exact_count(count_response)
+                if count:
+                    raise AppError(
+                        code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
+                        message="The official ArcGIS feature page was empty but its bounded count was positive",
+                        details={"expected": count},
+                        status_code=502,
+                    )
+                request_urls.append(count_url)
+                response_hashes.append(count_hash)
+                empty_evidence_kind = "arcgis_count"
+            elif expected_total == 0 and payload.get("exceededTransferLimit", False) is False:
+                empty_evidence_kind = "wfs_matched_count"
         return retained, {
+            "empty_evidence_kind": empty_evidence_kind,
             "candidate_feature_count": candidate_count,
             "feature_count": len(retained),
             "page_count": len(request_urls),
@@ -1795,24 +2666,71 @@ class OfficialVectorAcquisitionService:
         *,
         settings: Settings | None = None,
         opener: Callable[..., Any] | None = None,
+        aoi_partition_identity: dict[str, str] | None = None,
+        aoi_scope_geometry: Any | None = None,
     ) -> dict[str, Any]:
         resolved_settings = settings or get_settings()
         product = OfficialVectorAcquisitionService._product(payload.product_key)
+        timing = {}
+        limitation = product.limitation_message
+        if aoi_scope_geometry is not None and product.source_name == "spw_picc":
+            timing = {
+                "source_version_basis": "configured_adapter_reference",
+                "observed_at_basis": "acquisition_timestamp",
+            }
+            limitation += (
+                " The source version is the configured adapter reference. "
+                "The provider edition and update time are unverified."
+            )
         scope_wgs84, scope_metric, bbox_values, metric_bounds = (
             OfficialVectorAcquisitionService._validate_scope(
-                db, project_id, payload, resolved_settings, product
+                db, project_id, payload, resolved_settings, product,
+                **({"aoi_scope_geometry": aoi_scope_geometry} if aoi_scope_geometry is not None else {}),
             )
         )
         request_identity = {
+            **(aoi_partition_identity or {}),
             "product_key": product.key,
             "bbox_epsg4326": [round(value, 8) for value in bbox_values],
             "area_id": str(payload.area_id) if payload.area_id else None,
             "source_version": product.source_version,
         }
+        geometry_hash = hashlib.sha256(scope_wgs84.normalize().wkb).hexdigest()
+        if payload.area_id and aoi_partition_identity is None:
+            request_identity["scope_sha256"] = geometry_hash
         request_hash = hashlib.sha256(
             json.dumps(request_identity, sort_keys=True).encode()
         ).hexdigest()
-        if not payload.force_refresh:
+        evidence_key = None
+        if aoi_partition_identity is None:
+            # A saved Area or regional boundary can change independently of its ID.
+            evidence_key = hashlib.sha256(
+                json.dumps([request_hash, bbox_values, geometry_hash]).encode()
+            ).hexdigest()
+            if not payload.force_refresh and resolved_settings.official_vector_cache_ttl_hours > 0:
+                cutoff = datetime.now(UTC) - timedelta(hours=resolved_settings.official_vector_cache_ttl_hours)
+                previous = db.query(Job).filter(
+                    Job.project_id == project_id, Job.job_type == "vector.official.acquire",
+                    Job.status == "success", Job.created_at >= cutoff,
+                    Job.result_json["selection_evidence_key"].as_string() == evidence_key,
+                    Job.result_json["reused"].as_boolean().is_(False),
+                ).order_by(Job.created_at.desc(), Job.id.desc()).limit(1).all()
+                if previous and (previous[0].result_json or {}).get("verified_empty") is True:
+                    return {**previous[0].result_json, "reused": True, "evidence_job_id": str(previous[0].id)}
+        if product.endpoint_kind == "spw_flood_arcgis":
+            # Reuse prior verified zero receipts, but revalidate positive materializations
+            # from before the bounded OBJECTID manifest was required.
+            request_hash = hashlib.sha256(f"{request_hash}:arcgis_object_ids_v1".encode()).hexdigest()
+        if aoi_partition_identity is not None:
+            cached = AoiOperationService.find_partition_output(
+                db, project_id,
+                source_name=product.source_name,
+                request_hash=request_hash,
+                partition_identity=aoi_partition_identity,
+            )
+            if cached is not None:
+                return OfficialVectorAcquisitionService._result(cached, product, reused=True, bbox_values=bbox_values)
+        elif not payload.force_refresh:
             cached = OfficialVectorAcquisitionService._cached_dataset(
                 db, project_id, product, request_hash, resolved_settings
             )
@@ -1838,13 +2756,94 @@ class OfficialVectorAcquisitionService:
             resolved_settings,
             opener,
         )
+        if aoi_scope_geometry is not None:
+            # The metric clipping above bounds provider data. Clip again in
+            # storage CRS because inverse projection can move a feature
+            # microscopically across the retained jurisdiction boundary.
+            dimension = product.primary_metric["geometry_dimension"]
+            clipped_features = []
+            for feature in features:
+                geometry = shape(feature["geometry"])
+                if not scope_wgs84.covers(geometry):
+                    geometry = OfficialVectorAcquisitionService._dimensional(
+                        geometry.intersection(scope_wgs84), dimension
+                    )
+                    if geometry is None:
+                        continue
+                    feature["geometry"] = mapping(geometry)
+                    feature["properties"]["geometry_clipped_to_selection"] = True
+                    metric_geometry = transform(_TO_LAMBERT72.transform, geometry)
+                    if dimension == 2:
+                        feature["properties"]["clipped_area_ha"] = round(metric_geometry.area / 10_000.0, 8)
+                    else:
+                        feature["properties"]["clipped_length_km"] = round(metric_geometry.length / 1000.0, 8)
+                clipped_features.append(feature)
+            features = clipped_features
+            transfer["feature_count"] = len(features)
         acquired_at = datetime.now(UTC)
+        source_version = product.source_version
+        observed_at = product.observed_at or acquired_at
+        if product.source_name == "brussels_flood_hazard":
+            observed_at = None
+            timing.update(source_version_basis="declared_model_vintage", observed_at_basis="unverified")
+        if product.endpoint_kind == "spw_natura_habitats":
+            observed_at = None
+            timing.update(source_version_basis="catalogue_edition", observed_at_basis="per_feature")
+        if product.endpoint_kind == "brussels_profiles_wfs":
+            observed_at = None
+            timing.update(source_version_basis="configured_adapter_reference", observed_at_basis="per_feature")
+        if product.endpoint_kind == "ngi_topography":
+            observed_at = None
+            timing.update(source_version_basis="validated_geopackage", observed_at_basis="unverified")
+        empty_evidence_kind = transfer.get("empty_evidence_kind")
+        proof_of_zero = bool(empty_evidence_kind) and transfer["candidate_feature_count"] == 0
+        if evidence_key and not features and proof_of_zero:
+            return {
+                "verified_empty": True, "reused": False, "selection_evidence_key": evidence_key,
+                "evidence_kind": empty_evidence_kind, "response_sha256": transfer["response_sha256"],
+                "request_urls": transfer["request_urls"], "request_hash": request_hash, "page_count": transfer["page_count"],
+                "bbox_epsg4326": bbox_values, "area_id": str(payload.area_id) if payload.area_id else None,
+                "product_key": product.key, "display_name": product.display_name, "theme": product.theme,
+                "source_name": product.source_name, "provider": product.provider, "source_version": source_version,
+                "catalog_url": product.catalog_url, "attribution": product.attribution,
+                "acquired_at": acquired_at.isoformat(), "feature_count": 0, "candidate_feature_count": 0,
+            }
+        if not features and not proof_of_zero and (
+            aoi_partition_identity is None or transfer["candidate_feature_count"] == 0
+        ):
+            raise AppError(
+                code="OFFICIAL_VECTOR_SELECTION_UNVERIFIED_EMPTY",
+                message="The official vector response yielded no usable features without proving zero matches",
+                status_code=502,
+            )
+        if product.key == "aapd_cadastral_parcels":
+            versions = {feature["properties"].get("id_versionId") for feature in features}
+            if len(versions) == 1 and all(isinstance(version, str) and version.strip() for version in versions):
+                source_version = next(iter(versions))
+            observed_at = None
+            timing.update(source_version_basis="id_versionId", observed_at_basis="per_feature")
+        if aoi_partition_identity is not None and not features:
+            return {
+                **aoi_partition_identity,
+                **timing,
+                "empty": True,
+                "candidate_feature_count": transfer["candidate_feature_count"],
+                "empty_evidence_kind": empty_evidence_kind,
+                "display_name": product.display_name,
+                "acquired_at": acquired_at.isoformat(),
+                "source_name": product.source_name,
+                "source_version": product.source_version,
+                "response_sha256": transfer["response_sha256"],
+                "bbox_epsg4326": bbox_values,
+                "request_hash": request_hash,
+            }
         artifact = json.dumps(
             {
                 "type": "FeatureCollection",
                 "name": product.display_name,
                 "crs": {"type": "name", "properties": {"name": "EPSG:4326"}},
                 "features": features,
+                **({"geointel_aoi_partition": aoi_partition_identity} if aoi_partition_identity is not None else {}),
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -1853,6 +2852,8 @@ class OfficialVectorAcquisitionService:
             f"{product.source_name}_{product.key}_{request_hash[:12]}.geojson"
         )
         source_metadata = {
+            **({"aoi_vector_partition": True, **aoi_partition_identity} if aoi_partition_identity is not None else {}),
+            **timing,
             "provider": product.provider,
             "service": product.service_type,
             "product_key": product.key,
@@ -1863,7 +2864,7 @@ class OfficialVectorAcquisitionService:
             "layer_type": product.reference_layer_name,
             "coverage_scope": coverage_scope,
             "coverage_zones": list(product.coverage_zones),
-            "geometry_clipped_to_area": payload.area_id is not None,
+            "geometry_clipped_to_area": payload.area_id is not None and aoi_scope_geometry is None,
             "geometry_clipped_to_selection": True,
             "bbox_epsg4326": bbox_values,
             "bbox_epsg31370": metric_bounds,
@@ -1876,17 +2877,25 @@ class OfficialVectorAcquisitionService:
             "attribution": product.attribution,
             "license_note": product.license_note,
             "catalog_url": product.catalog_url,
-            "limitation_message": product.limitation_message,
+            "limitation_message": limitation,
         }
-        if product.theme == "soil":
+        if product.endpoint_kind == "spw_natura_habitats":
+            source_metadata["temporal_unknown_reason"] = "Field surveys and updates have separate dates per mapped unit."
+            source_metadata["source_scale"] = "1:10,000"
+        if product.theme == "soil" and product.valid_from and product.valid_to:
             source_metadata.update(
                 {
-                    "survey_period": "1949-1971",
+                    "survey_period": f"{product.valid_from.year}-{product.valid_to.year}",
                     "source_scale": "1:20,000",
                     "semantic_metrics": False,
                 }
             )
+        if product.endpoint_kind == "ngi_topography":
+            source_metadata["temporal_unknown_reason"] = "Source modification dates do not establish acquisition dates"
+            source_metadata["clipped_to_coverage_zone"] = True
         provenance_metadata = {
+            **(aoi_partition_identity or {}),
+            **timing,
             "acquisition": f"explicit_bounded_{product.service_type.lower().replace(' ', '_')}",
             "acquired_at": acquired_at.isoformat(),
             "request_hash": request_hash,
@@ -1896,13 +2905,18 @@ class OfficialVectorAcquisitionService:
             "page_count": transfer["page_count"],
             "candidate_feature_count": transfer["candidate_feature_count"],
             "exact_feature_count": transfer["feature_count"],
+            **({"positive_evidence_kind": "arcgis_object_ids"} if product.endpoint_kind == "spw_flood_arcgis" else {}),
             "reference_truncated": False,
             "artifact_sha256": hashlib.sha256(artifact).hexdigest(),
             "clipped_to_area_id": str(payload.area_id) if payload.area_id else None,
             "scope_geometry_type": scope_wgs84.geom_type,
+            **({"coverage_geometry": scope_wgs84.__geo_interface__} if payload.area_id and aoi_scope_geometry is None else {}),
             "catalog_url": product.catalog_url,
-            "limitation_message": product.limitation_message,
+            "limitation_message": limitation,
         }
+        if product.endpoint_kind == "ngi_topography":
+            provenance_metadata["coverage_geometry"] = scope_wgs84.__geo_interface__
+            provenance_metadata["source_geopackage_sha256"] = ngi_topography_snapshot.SOURCE_SHA256
         try:
             dataset_response = DatasetService.import_vector_bytes(
                 db,
@@ -1914,12 +2928,12 @@ class OfficialVectorAcquisitionService:
                 source_name=product.source_name,
                 dataset_role="reference",
                 reference_layer_name=product.reference_layer_name,
-                temporal_series_key=f"{product.source_name}:{product.key}:{request_hash[:24]}",
-                observed_at=product.observed_at or acquired_at,
+                temporal_series_key=f"{product.source_name}:{product.key}:{request_hash[:24]}" if observed_at else None,
+                observed_at=observed_at,
                 valid_from=product.valid_from,
                 valid_to=product.valid_to,
                 temporal_granularity="period" if product.valid_from else "snapshot",
-                source_version=product.source_version,
+                source_version=source_version,
                 source_metadata=source_metadata,
                 provenance_metadata=provenance_metadata,
             )
@@ -1939,6 +2953,9 @@ class OfficialVectorAcquisitionService:
                 message="The persisted official vector dataset could not be reloaded",
                 status_code=500,
             )
-        return OfficialVectorAcquisitionService._result(
+        result = OfficialVectorAcquisitionService._result(
             persisted, product, reused=False, bbox_values=bbox_values
         )
+        if evidence_key:
+            result["selection_evidence_key"] = evidence_key
+        return result

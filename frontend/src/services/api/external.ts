@@ -2,6 +2,7 @@ import { apiGet, apiPost } from './client'
 import type {
   CoverageCatalogResponse,
   CoverageResolveResponse,
+  LandCoverHistoryResponse,
   ProviderCapability,
   ProviderCapabilitiesResponse,
   ProviderImportResponse,
@@ -19,13 +20,21 @@ export const externalApi = {
     apiGet<CoverageCatalogResponse>('/api/v1/external/coverage/catalog'),
   resolveCoverage: (payload: {
     projectId: string
+    areaId?: string
     bbox: { minx: number; miny: number; maxx: number; maxy: number }
     themes?: string[]
   }): Promise<CoverageResolveResponse> =>
     apiPost<CoverageResolveResponse>('/api/v1/external/coverage/resolve', {
       project_id: payload.projectId,
+      area_id: payload.areaId,
       bbox: payload.bbox,
       themes: payload.themes ?? [],
+    }),
+  compareLandCoverHistory: (projectId: string, bbox: CoverageResolveResponse['bbox'], areaId?: string): Promise<LandCoverHistoryResponse> =>
+    apiPost<LandCoverHistoryResponse>('/api/v1/external/coverage/land-cover-history', {
+      project_id: projectId,
+      area_id: areaId,
+      bbox,
     }),
   listProviders: (): Promise<ProviderCapabilitiesResponse> =>
     apiGet<ProviderCapabilitiesResponse>('/api/v1/external/providers'),

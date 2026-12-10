@@ -5,12 +5,28 @@ from pathlib import Path
 from typing import Any
 
 import json
+import logging
+
 from pyproj import Transformer, CRS
+from pyproj.exceptions import CRSError
 from shapely.geometry import shape
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 from shapely.ops import transform as _transform_geometry
 from shapely.validation import make_valid
+
+
+logger = logging.getLogger(__name__)
+
+# RFC 7946 section 4: a GeoJSON document without a CRS member uses WGS 84
+# longitude/latitude. The default is mandated, but it is still an assumption
+# about the producer, so it is recorded on the metadata rather than applied
+# silently.
+RFC7946_DEFAULT_CRS = "EPSG:4326"
+RFC7946_CRS_ASSUMPTION = (
+    "No CRS member was present; coordinates were interpreted as EPSG:4326 "
+    "(WGS 84 lon/lat) as mandated by RFC 7946 section 4."
+)
 
 
 def parse_geojson_payload(raw_text: str | dict[str, Any]) -> dict[str, Any]:
@@ -76,11 +92,16 @@ def parse_geojson_payload(raw_text: str | dict[str, Any]) -> dict[str, Any]:
             crs = raw_name
     elif isinstance(raw_crs, str):
         crs = raw_crs
+    crs_assumption: str | None = None
     if not crs:
-        crs = "EPSG:4326"
+        crs = RFC7946_DEFAULT_CRS
         crs_assumed = True
+        crs_assumption = RFC7946_CRS_ASSUMPTION
 
-    polygon_area_m2 = _approximate_polygon_area_m2(geometries, crs)
+    warnings: list[str] = []
+    polygon_area_m2, area_warning = _approximate_polygon_area_m2_with_reason(geometries, crs)
+    if area_warning:
+        warnings.append(area_warning)
 
     return {
         "feature_count": len(features),
@@ -92,6 +113,8 @@ def parse_geojson_payload(raw_text: str | dict[str, Any]) -> dict[str, Any]:
         "canonical_storage_dimension": "2D",
         "crs": crs,
         "crs_assumed": crs_assumed,
+        "crs_assumption": crs_assumption,
+        "warnings": warnings,
         "extracted_at": datetime.now(timezone.utc).isoformat(),
         "feature_geometry_count": len(geometries),
     }
@@ -102,33 +125,59 @@ def load_dataset_text(file_path: str) -> str:
 
 
 def _approximate_polygon_area_m2(geometries: list[BaseGeometry], crs: str | None) -> float | None:
+    return _approximate_polygon_area_m2_with_reason(geometries, crs)[0]
+
+
+def _approximate_polygon_area_m2_with_reason(
+    geometries: list[BaseGeometry],
+    crs: str | None,
+) -> tuple[float | None, str | None]:
+    """Return the Lambert 72 polygon area and, when it is unavailable, why."""
+
     if not geometries:
-        return 0.0
+        return 0.0, None
+    polygons = [geometry for geometry in geometries if geometry.geom_type.lower() in {"polygon", "multipolygon"}]
+    if not polygons:
+        return None, None
     try:
-        polygons = [geometry for geometry in geometries if geometry.geom_type.lower() in {"polygon", "multipolygon"}]
-        if not polygons:
-            return None
-        target_crs = CRS.from_epsg(31370)
         source_crs = _crs_to_epsg(crs)
-        transformer = Transformer.from_crs(source_crs, target_crs, always_xy=True)
+    except ValueError as exc:
+        logger.warning("GeoJSON area not computed: %s", exc)
+        return None, f"Approximate area not computed: {exc}"
+    try:
+        transformer = Transformer.from_crs(source_crs, CRS.from_epsg(31370), always_xy=True)
         projected = [_transform_polygon_for_area(geometry, transformer) for geometry in polygons]
         area = sum(item.area for item in projected)
-        if area < 0:
-            area = 0.0
-        return float(area)
-    except Exception:
-        return None
+    except Exception as exc:
+        logger.warning("GeoJSON area reprojection from %s to EPSG:31370 failed", source_crs, exc_info=True)
+        return None, (
+            f"Approximate area not computed: reprojection from {source_crs} to EPSG:31370 failed "
+            f"({type(exc).__name__})."
+        )
+    if area != area or area in (float("inf"), float("-inf")):
+        return None, f"Approximate area not computed: reprojection from {source_crs} produced non-finite coordinates."
+    return float(max(area, 0.0)), None
 
 
-def _crs_to_epsg(value: str | None) -> str:
+def _crs_to_epsg(value: str | None) -> str | CRS:
+    """Resolve a GeoJSON CRS member; raise ValueError instead of guessing.
+
+    Missing values follow the RFC 7946 default. Anything present but not
+    understood (for example an unknown URN) used to fall back to EPSG:4326,
+    silently treating projected coordinates as degrees.
+    """
+
     if not value:
-        return "EPSG:4326"
+        return RFC7946_DEFAULT_CRS
     normalized = value.upper().strip().replace(" ", "")
     if normalized.startswith("EPSG:"):
         return normalized
     if normalized.replace("-", "").isdigit():
         return f"EPSG:{normalized}"
-    return "EPSG:4326"
+    try:
+        return CRS.from_user_input(value)
+    except CRSError as exc:
+        raise ValueError(f"CRS {value!r} is not recognised") from exc
 
 
 def _transform_polygon_for_area(geometry: BaseGeometry, transformer: Transformer):

@@ -162,9 +162,11 @@ def test_soil_operator_contract_has_no_direct_persistence_and_is_packaged() -> N
     assert "does not write directly" in " ".join(operator.split())
     assert "SessionLocal" not in operator and "INSERT INTO" not in operator
     assert "COPY scripts/provision_mol_soil_map.py" in dockerfile
-    assert "py_compile scripts/provision_mol_soil_map.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "id: 'soil'" in map_workspace
-    assert "dataset.source_name === 'dov_soil_map'" in map_workspace
+    matcher = map_workspace.split("export function datasetMatchesTheme(", 1)[1].split("\n}", 1)[0]
+    soil_rule = next(rule for rule in matcher.split("  if (") if "'dov_soil_map'" in rule)
+    assert "dataset.source_name" in soil_rule and "return theme.id === 'soil'" in soil_rule
 
 
 def test_incomplete_wfs_pagination_fails_closed() -> None:

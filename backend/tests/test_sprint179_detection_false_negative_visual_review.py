@@ -164,7 +164,7 @@ def test_false_negative_visual_review_uses_persisted_manifest_and_requires_decis
         encoding="utf-8"
     )
     assert renderer.exists()
-    assert f"py_compile scripts/{renderer.name}" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert f"COPY scripts/{renderer.name}" in dockerfile
 
     portfolio_path, storage_root = _write_portfolio(tmp_path)

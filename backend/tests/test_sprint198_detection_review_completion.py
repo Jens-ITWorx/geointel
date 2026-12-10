@@ -115,7 +115,8 @@ def test_false_negative_validator_fails_closed_for_incomplete_or_invalid_reviews
 
 def test_readiness_compiles_false_negative_review_validator() -> None:
     readiness = (ROOT / "scripts" / "run_readiness_check.sh").read_text(encoding="utf-8")
-    assert "validate_detection_false_negative_review_decisions.py" in readiness
+    assert (ROOT / "scripts" / "validate_detection_false_negative_review_decisions.py").is_file()
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
 
 
 def test_map_explains_strict_and_diagnostic_detection_matching() -> None:

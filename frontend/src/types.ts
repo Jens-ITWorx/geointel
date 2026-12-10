@@ -365,6 +365,7 @@ export interface VectorSelectionBBox {
 export interface OrthophotoAcquireRequest {
   bbox: VectorSelectionBBox
   area_id?: string
+  clip_to_coverage_zone?: boolean
   product_key?: string
   force_refresh?: boolean
   resolution_m?: number
@@ -435,6 +436,10 @@ export interface SpwTerrainAcquireRequest {
   force_refresh?: boolean
 }
 
+export type BrusselsTerrainAcquireRequest = Omit<SpwTerrainAcquireRequest, 'product_key'> & {
+  product_key?: 'urbis_dtm_2021'
+}
+
 export interface SpwTerrainProductRead {
   key: 'spw_mnt_1m_2021_2022'
   display_name: string
@@ -452,6 +457,11 @@ export interface SpwTerrainProductRead {
   coverage_zones: string[]
   configured: boolean
   status: string
+}
+
+export type BrusselsTerrainProductRead = Omit<SpwTerrainProductRead, 'key' | 'source_crs'> & {
+  key: 'urbis_dtm_2021'
+  source_crs: 'EPSG:31370'
 }
 
 export interface GrbAcquireRequest {
@@ -485,7 +495,7 @@ export interface OfficialVectorAcquireRequest {
 export interface OfficialVectorProductRead {
   key: string
   display_name: string
-  theme: 'buildings' | 'roads' | 'water' | 'parcels' | 'nature_value' | 'soil'
+  theme: 'buildings' | 'roads' | 'water' | 'parcels' | 'nature_value' | 'soil' | 'agriculture'
   provider: string
   source_name: string
   reference_layer_name: string
@@ -644,7 +654,7 @@ export interface BathymetrySourceProbeRead {
 
 export interface BathymetryRasterSelectionResponse {
   dataset_id: string
-  product_key: 'spw_bathymetry_50cm_mdng'
+  product_key: 'spw_bathymetry_50cm_mdng' | 'emodnet_mean_lat_2024'
   selection_bbox: VectorSelectionBBox
   selection_area_id?: string | null
   selected_cell_count: number
@@ -1152,6 +1162,7 @@ export interface CoverageResolutionItem {
     dataset_id: string
     source_name: string
     authority_level: 'authoritative' | 'official_context' | 'contextual'
+    covers_selection?: boolean | null
     source_version?: string | null
     observed_at?: string | null
     published_at?: string | null
@@ -1163,6 +1174,20 @@ export interface CoverageResolutionItem {
     checksum_sha256?: string | null
   }>
   limitation_message: string
+}
+
+export interface LandCoverHistoryResponse {
+  selection_cells: number
+  comparable_cells: number
+  changed_cells: number
+  resolution_m: number
+  crs: string
+  selection_warning: string | null
+  sources: Array<{ year: number; urls: string[]; doi: string; window_sha256: string }>
+  classes: Array<{ code: number; label: string; area_2018_ha: number; area_2021_ha: number }>
+  catalog_url: string
+  attribution: string
+  limitation: string
 }
 
 export interface CoverageResolveResponse {

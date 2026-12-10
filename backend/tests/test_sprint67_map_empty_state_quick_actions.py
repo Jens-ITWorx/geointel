@@ -1,5 +1,5 @@
 from pathlib import Path
-from tests.frontend_contract import read_feature
+from tests.frontend_contract import read_feature, read_frontend_styles
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,7 +26,7 @@ def test_app_passes_available_vector_datasets_to_map_workspace() -> None:
 
 
 def test_map_empty_action_grid_has_responsive_styles() -> None:
-    css = (ROOT / "frontend" / "src" / "styles" / "app.css").read_text(encoding="utf-8")
+    css = read_frontend_styles()
 
     assert ".map-empty-action-grid" in css
     assert "repeat(auto-fit, minmax(11rem, 1fr))" in css

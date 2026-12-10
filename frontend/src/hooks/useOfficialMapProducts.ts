@@ -3,6 +3,7 @@ import { datasetsApi, externalApi } from '../services/api'
 import { formatError } from '../lib/formatError'
 import type {
   BathymetrySourceRead,
+  BrusselsTerrainProductRead,
   CoverageResolveResponse,
   DhmvProductRead,
   SpwTerrainProductRead,
@@ -18,6 +19,7 @@ export interface OfficialMapProducts {
   walous: ThematicRasterProductRead[]
   dhmv: DhmvProductRead[]
   spwTerrain: SpwTerrainProductRead[]
+  brusselsTerrain: BrusselsTerrainProductRead[]
   floodHazard: FloodHazardProductRead[]
   grb: GrbProductRead[]
   officialVector: OfficialVectorProductRead[]
@@ -29,6 +31,7 @@ const EMPTY_PRODUCTS: OfficialMapProducts = {
   walous: [],
   dhmv: [],
   spwTerrain: [],
+  brusselsTerrain: [],
   floodHazard: [],
   grb: [],
   officialVector: [],
@@ -58,18 +61,20 @@ export function useOfficialMapProducts(selectedProjectId: string | null) {
       datasetsApi.listWalousProducts(selectedProjectId),
       datasetsApi.listDhmvProducts(selectedProjectId),
       datasetsApi.listSpwTerrainProducts(selectedProjectId),
+      datasetsApi.listBrusselsTerrainProducts(selectedProjectId),
       datasetsApi.listFloodHazardProducts(selectedProjectId),
       datasetsApi.listGrbProducts(selectedProjectId),
       datasetsApi.listOfficialVectorProducts(selectedProjectId),
       datasetsApi.listBathymetrySources(selectedProjectId),
     ])
-      .then(([thematic, walous, dhmv, spwTerrain, floodHazard, grb, officialVector, bathymetry]) => {
+      .then(([thematic, walous, dhmv, spwTerrain, brusselsTerrain, floodHazard, grb, officialVector, bathymetry]) => {
         if (!cancelled) {
           setProducts({
             thematic: thematic.items,
             walous: walous.items,
             dhmv: dhmv.items,
             spwTerrain: spwTerrain.items,
+            brusselsTerrain: brusselsTerrain.items,
             floodHazard: floodHazard.items,
             grb: grb.items,
             officialVector: officialVector.items,
@@ -95,7 +100,7 @@ export function useOfficialMapProducts(selectedProjectId: string | null) {
   }, [selectedProjectId])
 
   const resolveCoverage = useCallback(
-    async (bbox: { minx: number; miny: number; maxx: number; maxy: number }) => {
+    async (bbox: { minx: number; miny: number; maxx: number; maxy: number }, areaId?: string) => {
       if (!selectedProjectId) {
         setError('Selecteer eerst een werkruimte.')
         return null
@@ -104,6 +109,7 @@ export function useOfficialMapProducts(selectedProjectId: string | null) {
         const coverage = await externalApi.resolveCoverage({
           projectId: selectedProjectId,
           bbox,
+          areaId,
         })
         setError(null)
         return coverage
@@ -116,7 +122,7 @@ export function useOfficialMapProducts(selectedProjectId: string | null) {
   )
 
   const resolveCoveragePartitions = useCallback(
-    async (bboxes: VectorSelectionBBox[]): Promise<Array<{
+    async (bboxes: VectorSelectionBBox[], areaId?: string): Promise<Array<{
       bbox: VectorSelectionBBox
       coverage: CoverageResolveResponse
     }> | null> => {
@@ -135,6 +141,7 @@ export function useOfficialMapProducts(selectedProjectId: string | null) {
             bbox,
             coverage: await externalApi.resolveCoverage({
               projectId: selectedProjectId,
+              areaId,
               bbox: {
                 minx: bbox.min_x,
                 miny: bbox.min_y,

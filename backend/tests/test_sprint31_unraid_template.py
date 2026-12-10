@@ -148,7 +148,8 @@ def test_tower_deploy_uses_single_container_unraid_compose() -> None:
     assert '--build-arg GEOINTEL_BUILD_TIME="$GEOINTEL_BUILD_TIME"' in release_script
     assert "-f deploy/unraid/Dockerfile.all-in-one" in release_script
     assert '-t "$GEOINTEL_RELEASE_IMAGE"' in release_script
-    assert '-t "${GEOINTEL_IMAGE_REPOSITORY}:latest"' in release_script
+    # :latest moves only after a successful deploy (test_deploy_docker_space_guard.py).
+    assert 'docker tag "$GEOINTEL_RELEASE_IMAGE" "${GEOINTEL_IMAGE_REPOSITORY}:latest"' in release_script
     assert 'GEOINTEL_IMAGE="$image" bash deploy/unraid/run-dockerman-container.sh' in release_script
     assert "LIVE_SMOKE_CONTAINER=geointel bash scripts/live_migration_smoke.sh" in release_script
 

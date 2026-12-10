@@ -5,7 +5,6 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
 
-
 CoverageStatus = Literal["operational", "partial", "not_configured", "unsupported"]
 CoverageAuthority = Literal["authoritative", "official_context", "contextual"]
 CoverageAcquisitionMode = Literal[
@@ -24,7 +23,7 @@ class CoverageBBox(BaseModel):
     maxy: float = Field(ge=-90, le=90)
 
     @model_validator(mode="after")
-    def validate_extent(self) -> "CoverageBBox":
+    def validate_extent(self) -> CoverageBBox:
         if self.maxx <= self.minx or self.maxy <= self.miny:
             raise ValueError("bbox max values must be greater than min values")
         return self
@@ -56,7 +55,44 @@ class CoverageCatalogResponse(BaseModel):
 class CoverageResolveRequest(BaseModel):
     project_id: UUID
     bbox: CoverageBBox
+    area_id: UUID | None = None
     themes: list[str] = Field(default_factory=list, max_length=32)
+
+
+class LandCoverHistoryRequest(BaseModel):
+    project_id: UUID
+    bbox: CoverageBBox
+    area_id: UUID | None = None
+
+
+class LandCoverHistorySource(BaseModel):
+    year: int
+    urls: list[str]
+    doi: str
+    window_sha256: str
+
+
+class LandCoverHistoryClass(BaseModel):
+    code: int
+    label: str
+    area_2018_ha: float
+    area_2021_ha: float
+
+
+class LandCoverHistoryResponse(BaseModel):
+    selection_cells: int
+    comparable_cells: int
+    changed_cells: int
+    resolution_m: int
+    crs: str
+    grid_transform: tuple[float, float, float, float, float, float]
+    window_shape: tuple[int, int]
+    selection_warning: str | None
+    sources: list[LandCoverHistorySource]
+    classes: list[LandCoverHistoryClass]
+    catalog_url: str
+    attribution: str
+    limitation: str
 
 
 class CoverageResolutionItem(BaseModel):
@@ -65,7 +101,7 @@ class CoverageResolutionItem(BaseModel):
     status: CoverageStatus
     source_names: list[str]
     materialized_dataset_ids: list[UUID]
-    evidence: list["CoverageEvidenceItem"] = Field(default_factory=list)
+    evidence: list[CoverageEvidenceItem] = Field(default_factory=list)
     limitation_message: str
 
 
@@ -79,6 +115,7 @@ class CoverageEvidenceItem(BaseModel):
     crs: str | None = None
     resolution: dict | None = None
     coverage_bbox_epsg4326: list[float] | None = None
+    covers_selection: bool | None = None
     attribution: str | None = None
     license_note: str | None = None
     checksum_sha256: str | None = None

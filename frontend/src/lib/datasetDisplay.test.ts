@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { DatasetCreateResponse } from '../types'
-import { getDatasetSelectionLabel } from './datasetDisplay'
+import { getDatasetSelectionLabel, getDatasetSourceDisplayName } from './datasetDisplay'
 
 function dataset(overrides: Partial<DatasetCreateResponse> = {}): DatasetCreateResponse {
   return {
@@ -17,6 +17,16 @@ function dataset(overrides: Partial<DatasetCreateResponse> = {}): DatasetCreateR
 }
 
 describe('dataset selection labels', () => {
+  it.each([
+    ['pluvial', 'Hevige neerslag'],
+    ['fluvial', 'Waterlopen'],
+  ])('labels the Brussels %s flood origin separately', (origin, label) => {
+    expect(getDatasetSourceDisplayName(dataset({
+      source_name: 'brussels_flood_hazard',
+      source_metadata: { product_key: `brussels_flood_hazard_${origin}_2025` },
+    }))).toBe(`Leefmilieu Brussel · ${label}`)
+  })
+
   it('disambiguates identical filenames with governed operational context', () => {
     const label = getDatasetSelectionLabel(dataset({
       observed_at: '2025-07-14T00:00:00Z',

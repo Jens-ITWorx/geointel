@@ -271,7 +271,7 @@ def test_regional_operator_is_packaged_release_checked_and_keeps_exact_intersect
     service = (ROOT / "backend/app/services/vector_feature_service.py").read_text(encoding="utf-8")
 
     assert "COPY scripts/provision_regional_soil_map.py" in dockerfile
-    assert "py_compile scripts/provision_regional_soil_map.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert '"provision_regional_soil_map.py"' not in service
 
     dataset = Dataset(

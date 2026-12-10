@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from tests.frontend_contract import read_feature
+from tests.frontend_contract import read_feature, read_frontend_styles
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -9,9 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_frontend_shell_has_atlas_workbench_contracts() -> None:
     app = read_feature("shell")
-    css = (ROOT / "frontend" / "src" / "styles" / "atlas-workbench.css").read_text(
-        encoding="utf-8"
-    )
+    css = read_frontend_styles()
     navigation = read_feature("shell")
 
     assert "workspace-command-bar" not in app
@@ -21,7 +19,9 @@ def test_frontend_shell_has_atlas_workbench_contracts() -> None:
     assert "--atlas-nav-width" in css
     assert ".workbench-stage" in css
     assert ".geo-explorer-layout" in css
-    assert "grid-template-columns: 15.75rem minmax(28rem, 1fr) 20rem;" in css
+    # The atlas three-column explorer grid was always overridden by the geointel-system
+    # explorer columns (removed in PR #19).
+    assert "grid-template-columns: clamp(18rem, 18vw, 22rem) minmax(0, 1fr);" in css
     assert ".workspace-panel" in css
     assert ".geo-assistant-panel" in css
 

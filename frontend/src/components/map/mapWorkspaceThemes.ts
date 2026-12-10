@@ -8,6 +8,7 @@
  */
 
 import type {
+  CoverageResolutionItem,
   CoverageStatus,
   DatasetCreateResponse,
   VectorSelectionBBox,
@@ -64,6 +65,7 @@ export interface TemporalSeriesGroup {
 }
 
 export interface OnDemandMapProduct extends MapThemeAcquisition {
+  sourceName: string
   theme: DataThemeId
   availabilityLabel: string
   attribution: string
@@ -76,6 +78,19 @@ export interface PlannedOnDemandMapProduct extends OnDemandMapProduct {
 }
 
 export function productSupportsSelection(product: OnDemandMapProduct, bbox: VectorSelectionBBox): boolean {
+  if (product.productKey === 'brussels_water_atlas_cross_sections') {
+    const dimensions = selectionDimensions(bbox)
+    return dimensions.widthMetres <= 20_000 && dimensions.heightMetres <= 20_000
+  }
+  if (product.kind === 'brussels_terrain') {
+    const dimensions = selectionDimensions(bbox)
+    return dimensions.widthMetres <= 1900 && dimensions.heightMetres <= 1900
+  }
+  if (product.kind === 'emodnet_bathymetry') {
+    const width = Math.ceil(bbox.max_x * 960) - Math.floor(bbox.min_x * 960)
+    const height = Math.ceil(bbox.max_y * 960) - Math.floor(bbox.min_y * 960)
+    return width <= 800 && height <= 800 && width * height <= 250_000
+  }
   const scale = selectionAnalysisScale(bbox)
   if (scale === 'overview') return true
   const dimensions = selectionDimensions(bbox)
@@ -172,7 +187,7 @@ export const DATA_THEMES: DataTheme[] = [
     id: 'bathymetry',
     label: 'Waterbodem',
     shortLabel: 'Dwarsprofielen',
-    description: 'Officiële historische VHA-dwarsprofielen met meetvelden en brondocumenten.',
+    description: 'Officiële regionale dwarsprofielen en waterbodemkaarten met hun bron- en meetgegevens.',
     tokens: ['bathymetry', 'bathymetry_profiles', 'dwarsprofielen', 'waterbodem'],
   },
   {
@@ -256,21 +271,24 @@ export const COVERAGE_THEME_BY_MAP_THEME: Record<DataThemeId, string> = {
   marine_environment: 'marine_environment',
 }
 
-export function coverageStatusLabel(status: CoverageStatus): string {
+export function coverageStatusLabel(item: Pick<CoverageResolutionItem, 'status' | 'materialized_dataset_ids'>): string {
+  if (item.status === 'partial' && item.materialized_dataset_ids.length === 0) {
+    return 'Bron bekend · geen dataset voor dit kader'
+  }
   const labels: Record<CoverageStatus, string> = {
     operational: 'Beschikbaar',
-    partial: 'Gedeeltelijk',
+    partial: 'Gedeeltelijk gedekt',
     not_configured: 'Niet gekoppeld',
     unsupported: 'Niet ondersteund',
   }
-  return labels[status]
+  return labels[item.status]
 }
 
 export function coverageZoneLabel(zone: string): string {
   const labels: Record<string, string> = {
     belgium: 'België',
     flanders: 'Vlaanderen',
-    wallonia: 'Wallonie',
+    wallonia: 'Wallonië',
     brussels: 'Brussel',
     belgian_north_sea: 'Belgische Noordzee',
     territorial_sea: 'Territoriale zee',
@@ -321,19 +339,19 @@ export function datasetSearchText(dataset: DatasetCreateResponse): string {
 }
 
 export function datasetMatchesTheme(dataset: DatasetCreateResponse, theme: DataTheme): boolean {
+  if (dataset.source_metadata?.['aoi_vector_layer_complete'] === true) {
+    return dataset.source_metadata['theme'] === theme.id
+  }
   // Governed raster products have one unambiguous semantic theme. Matching
   // them by generic substrings (for example "water" in "waterdiepte") would
   // make a flood scenario replace the permanent surface-water layer.
   if (dataset.source_name === 'vmm_flood_hazard') {
     return theme.id === 'flood_hazard'
   }
-  if (dataset.source_name === 'vmm_vha_bathymetry_profiles') {
+  if (['vmm_vha_bathymetry_profiles', 'spw_bathymetry', 'emodnet_bathymetry', 'brussels_water_atlas_profiles'].includes(dataset.source_name ?? '')) {
     return theme.id === 'bathymetry'
   }
-  if (dataset.source_name === 'spw_bathymetry') {
-    return theme.id === 'bathymetry'
-  }
-  if (['digitaal_vlaanderen_dhmv', 'spw_terrain'].includes(dataset.source_name ?? '')) {
+  if (['digitaal_vlaanderen_dhmv', 'spw_terrain', 'brussels_terrain'].includes(dataset.source_name ?? '')) {
     return theme.id === 'elevation'
   }
   if (dataset.source_name === 'department_omgeving_thematic_raster') {
@@ -342,8 +360,13 @@ export function datasetMatchesTheme(dataset: DatasetCreateResponse, theme: DataT
   if (dataset.source_name === 'spw_walous_land_cover') {
     return theme.id === 'land_cover'
   }
-  if (dataset.source_name === 'dov_soil_map') {
+  if (['dov_soil_map', 'spw_cnsw', 'brussels_soil_quality_index'].includes(dataset.source_name ?? '')) {
     return theme.id === 'soil'
+  }
+  if (['spw_natura2000', 'brussels_biological_value'].includes(dataset.source_name ?? '')) return theme.id === 'nature_value'
+  if (dataset.source_name === 'spw_sigec_agricultural_parcels'
+    || dataset.source_name === 'agentschap_landbouw_zeevisserij_agricultural_parcels') {
+    return theme.id === 'agriculture'
   }
   if (dataset.source_name === 'ngi_adminvector') {
     return theme.id === 'administrative'
@@ -358,10 +381,56 @@ export function datasetMatchesTheme(dataset: DatasetCreateResponse, theme: DataT
   return theme.tokens.some((token) => searchText.includes(token))
 }
 
+export const SCOPED_VECTOR_ZONES = ['flanders', 'wallonia'] as const
+export type ScopedVectorZone = typeof SCOPED_VECTOR_ZONES[number]
+const SCOPED_VECTOR_THEMES = ['roads', 'buildings'] as const
+
+export function scopedVectorZone(dataset: DatasetCreateResponse | null | undefined): ScopedVectorZone | null {
+  const metadata = dataset?.source_metadata
+  if (metadata?.['aoi_vector_layer_complete'] !== true) return null
+  const zone = metadata['aoi_vector_coverage_zone']
+  if (zone === 'flanders' && dataset?.source_name === 'grb') return zone
+  if (zone === 'wallonia' && dataset?.source_name === 'spw_picc') return zone
+  return null
+}
+
+export function scopedVectorLayersByTheme(
+  datasets: DatasetCreateResponse[],
+  areaId: string | null,
+  areaZones: readonly ScopedVectorZone[],
+  areaName: string | null | undefined,
+): Partial<Record<DataThemeId, DatasetCreateResponse[]>> {
+  if (!areaId) return {}
+  const candidates = datasets.filter((dataset) => {
+    const zone = scopedVectorZone(dataset)
+    const zones = dataset.source_metadata?.['coverage_zones']
+    return zone && Array.isArray(zones) && zones.length === 1 && zones[0] === zone
+      && dataset.area_id === areaId && dataset.provenance_status === 'complete' && dataset.status === 'ready'
+      && dataset.source_metadata?.['geometry_clipped_to_selection'] === true
+      && !isInternalOrStaleAoiVector(dataset)
+  }).sort((left, right) => (
+    new Date(right.observed_at ?? 0).getTime() - new Date(left.observed_at ?? 0).getTime()
+    || new Date(right.imported_at ?? 0).getTime() - new Date(left.imported_at ?? 0).getTime()
+    || right.id.localeCompare(left.id)
+  ))
+  const result: Partial<Record<DataThemeId, DatasetCreateResponse[]>> = {}
+  for (const theme of SCOPED_VECTOR_THEMES) {
+    const layers = SCOPED_VECTOR_ZONES.flatMap((zone) => {
+      const latest = candidates.find((item) => item.source_metadata?.['theme'] === theme && scopedVectorZone(item) === zone)
+      return latest ? [latest] : []
+    })
+    const expectsPublication = theme === 'roads'
+      ? areaZones.length > 1
+      : areaName === 'RC Golden - language boundary'
+    if (layers.length > 0 || expectsPublication) result[theme] = layers
+  }
+  return result
+}
+
 export function isPartitionedRaster(dataset: DatasetCreateResponse | null | undefined): boolean {
   return Boolean(
     dataset?.dataset_type === 'raster'
-      && ['digitaal_vlaanderen_dhmv', 'spw_terrain', 'vmm_flood_hazard'].includes(dataset.source_name ?? ''),
+      && ['digitaal_vlaanderen_dhmv', 'spw_terrain', 'brussels_terrain', 'vmm_flood_hazard'].includes(dataset.source_name ?? ''),
   )
 }
 
@@ -376,13 +445,60 @@ export function datasetProductKey(dataset: DatasetCreateResponse): string {
   return String(dataset.source_metadata?.['product_key'] ?? '')
 }
 
+/**
+ * A governed acquisition clipped to the work area also records
+ * `geometry_clipped_to_selection`. It still covers the whole area when it was
+ * clipped to the selected area and its extent spans that area's extent.
+ */
+export function governedDatasetCoversArea(
+  dataset: DatasetCreateResponse,
+  selectedAreaId: string | null,
+  selectedAreaBBox: VectorSelectionBBox | null | undefined,
+): boolean {
+  const metadata = dataset.source_metadata
+  const bounds = metadata?.['bbox_epsg4326']
+  if (
+    metadata?.['geometry_clipped_to_area'] !== true
+    || !selectedAreaId
+    || dataset.area_id !== selectedAreaId
+    || !selectedAreaBBox
+    || !Array.isArray(bounds)
+    || bounds.length !== 4
+  ) {
+    return false
+  }
+  const [minX, minY, maxX, maxY] = bounds.map(Number)
+  const tolerance = 1e-6
+  return minX <= selectedAreaBBox.min_x + tolerance
+    && minY <= selectedAreaBBox.min_y + tolerance
+    && maxX >= selectedAreaBBox.max_x - tolerance
+    && maxY >= selectedAreaBBox.max_y - tolerance
+}
+
+function isInternalOrStaleAoiVector(dataset: DatasetCreateResponse): boolean {
+  const metadata = dataset.source_metadata
+  return metadata?.['aoi_vector_partition'] === true || metadata?.['aoi_vector_area_changed'] === true
+}
+
 export function datasetCoversSelectedArea(
   dataset: DatasetCreateResponse,
   selectedAreaId: string | null,
   selectedAreaName: string | null | undefined,
   regionalScope = false,
+  selectedAreaBBox: VectorSelectionBBox | null = null,
 ): boolean {
-  if (isSelectionBoundedDataset(dataset.source_metadata)) {
+  const metadata = dataset.source_metadata
+  if (isInternalOrStaleAoiVector(dataset)) {
+    return false
+  }
+  const publishedAoiLayer = metadata?.['aoi_vector_layer_complete'] === true
+  if (publishedAoiLayer && dataset.provenance_status !== 'complete') {
+    return false
+  }
+  if (
+    (publishedAoiLayer || isSelectionBoundedDataset(metadata))
+    && !governedDatasetCoversArea(dataset, selectedAreaId, selectedAreaBBox)
+  ) {
     return false
   }
   const selectedZones = selectedAreaCoverageZones(selectedAreaName)
@@ -443,13 +559,20 @@ export function pickThemeDataset(
   selectedAreaId: string | null,
   selectedAreaName: string | null | undefined,
   regionalScope = false,
+  selectedAreaBBox: VectorSelectionBBox | null = null,
 ): DatasetCreateResponse | null {
   const candidates = datasets.filter(
     (dataset) =>
       datasetMatchesTheme(dataset, theme)
-      && datasetCoversSelectedArea(dataset, selectedAreaId, selectedAreaName, regionalScope),
+      && datasetCoversSelectedArea(dataset, selectedAreaId, selectedAreaName, regionalScope, selectedAreaBBox),
   )
   candidates.sort((left, right) => {
+    // The published full Area layer is the current result of an explicit AOI
+    // acquisition. It must win over similarly themed imported layers.
+    const publishedAoiDifference = Number(right.source_metadata?.['aoi_vector_layer_complete'] === true)
+      - Number(left.source_metadata?.['aoi_vector_layer_complete'] === true)
+    if (publishedAoiDifference !== 0) return publishedAoiDifference
+
     const priorityScore = (dataset: DatasetCreateResponse) =>
       (dataset.area_id && dataset.area_id === selectedAreaId ? 10_000_000 : 0) +
       (dataset.reference_layer_name && theme.tokens.includes(dataset.reference_layer_name.toLowerCase()) ? 1_000_000 : 0) +
@@ -461,12 +584,16 @@ export function pickThemeDataset(
       (dataset.source_name === 'spw_walous_land_cover' ? 5_000_000 : 0) +
       (dataset.source_name === 'digitaal_vlaanderen_buildings_addresses_register' ? 5_000_000 : 0) +
       (dataset.source_name === 'digitaal_vlaanderen_dhmv' ? 5_000_000 : 0) +
-      (dataset.source_name === 'spw_terrain' ? 5_000_000 : 0) +
+      (['spw_terrain', 'brussels_terrain'].includes(dataset.source_name ?? '') ? 5_000_000 : 0) +
       (dataset.source_name === 'vmm_flood_hazard' ? 5_000_000 : 0) +
       (dataset.source_name === 'vmm_vha_bathymetry_profiles' ? 5_000_000 : 0) +
       (dataset.source_name === 'spw_bathymetry' ? 5_100_000 : 0) +
       (dataset.source_metadata?.['product_key'] === 'dtm_1m' ? 1_000_000 : 0) +
       (dataset.source_metadata?.['product_key'] === 'pluviaal_current_t100' ? 1_000_000 : 0) +
+      // A governed re-acquisition (source snapshot, complete provenance) wins
+      // over a legacy copy of the same layer; it never outranks an area match
+      // or a better-matching source.
+      (dataset.provenance_status === 'complete' ? 50_000 : 0) +
       (dataset.dataset_role === 'reference' ? 10_000 : 0)
     const priorityDifference = priorityScore(right) - priorityScore(left)
     if (priorityDifference !== 0) return priorityDifference
@@ -508,7 +635,10 @@ export function listThemeTemporalSeries(
 ): TemporalSeriesGroup[] {
   const groups = new Map<string, DatasetCreateResponse[]>()
   for (const dataset of datasets) {
-    if (!datasetMatchesTheme(dataset, theme) || !dataset.temporal_series_key || !dataset.observed_at) {
+    if (
+      isInternalOrStaleAoiVector(dataset) || !datasetMatchesTheme(dataset, theme) || !dataset.temporal_series_key || !dataset.observed_at
+      || dataset.source_metadata?.['observed_at_basis'] === 'acquisition_timestamp'
+    ) {
       continue
     }
     if (temporalDatasetAreaMatch(dataset, selectedAreaId) === 'other') {
@@ -576,6 +706,9 @@ export function temporalRangeLabel(items: DatasetCreateResponse[]): string | nul
 }
 
 export function formatDatasetObservation(dataset: DatasetCreateResponse): string {
+  if (dataset.source_metadata?.['observed_at_basis'] === 'acquisition_timestamp') {
+    return dataset.observed_at ? 'Opgehaald ' + formatObservationDate(dataset.observed_at) : 'Geen acquisitiedatum'
+  }
   if (dataset.source_name === 'vmm_flood_hazard') {
     return `scenario ${String(dataset.source_metadata?.['climate_context'] ?? '')} · ${String(dataset.source_metadata?.['probability_class'] ?? '')}`
   }

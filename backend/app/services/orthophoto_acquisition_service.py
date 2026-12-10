@@ -14,17 +14,22 @@ from urllib.parse import urlencode
 from urllib.request import Request
 from uuid import UUID
 
-from geoalchemy2.shape import to_shape
 from pyproj import Transformer
 from shapely.geometry import box
+from shapely.geometry.base import BaseGeometry
 from shapely.ops import transform as shapely_transform
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
-from app.services.outbound_request_guard import guarded_opener
 from app.models import Area, Dataset, Project
-from app.schemas.orthophoto import OrthophotoAcquireRequest, OrthophotoAcquisitionResult, OrthophotoProductRead
+from app.schemas.orthophoto import (
+    OrthophotoAcquireRequest,
+    OrthophotoAcquisitionResult,
+    OrthophotoProductRead,
+)
+from app.services.coverage_boundary_service import CoverageBoundaryService
 from app.services.dataset_service import DatasetService
+from app.services.outbound_request_guard import guarded_opener
 
 
 @dataclass(frozen=True)
@@ -388,7 +393,8 @@ class OrthophotoAcquisitionService:
         area_id: UUID | None,
         bbox_epsg4326: list[float],
         product: OrthophotoProduct,
-    ) -> None:
+        clip_to_coverage_zone: bool = False,
+    ) -> BaseGeometry | None:
         if not db.get(Project, project_id):
             raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
         selection = box(*bbox_epsg4326)
@@ -396,7 +402,7 @@ class OrthophotoAcquisitionService:
         selection_metric = shapely_transform(transformer.transform, selection)
 
         def require_contains(candidate: Area, *, code: str, message: str) -> None:
-            candidate_metric = shapely_transform(transformer.transform, to_shape(candidate.geometry))
+            candidate_metric = shapely_transform(transformer.transform, CoverageBoundaryService.geometry(candidate))
             overlap_ratio = candidate_metric.intersection(selection_metric).area / selection_metric.area
             if overlap_ratio < 0.99:
                 raise AppError(
@@ -406,23 +412,32 @@ class OrthophotoAcquisitionService:
                     status_code=422,
                 )
 
-        if product.coverage_zone in {"wallonia", "brussels"}:
-            scope_name = "Wallonia" if product.coverage_zone == "wallonia" else "Brussels-Capital Region"
-            scope = db.query(Area).filter(Area.project_id == project_id, Area.name == scope_name).first()
+        footprint = None
+        if clip_to_coverage_zone or product.coverage_zone in {"wallonia", "brussels"}:
+            scope = CoverageBoundaryService.canonical_areas(db, (product.coverage_zone,)).get(product.coverage_zone)
             if scope is None:
                 raise AppError(
                     code="ORTHOPHOTO_COVERAGE_ZONE_NOT_MATERIALIZED",
-                    message="Persist the governed regional coverage geometry before acquiring this orthophoto product",
+                    message="The official regional boundary is not available in the national workbench",
                     details={"coverage_zone": product.coverage_zone},
                     status_code=409,
                 )
-            require_contains(
-                scope,
-                code="ORTHOPHOTO_SELECTION_OUTSIDE_COVERAGE_ZONE",
-                message="Keep the orthophoto rectangle inside the official provider coverage zone",
-            )
+            if clip_to_coverage_zone:
+                footprint = selection.intersection(CoverageBoundaryService.geometry(scope))
+                if footprint.is_empty or footprint.area <= 0:
+                    raise AppError(
+                        code="ORTHOPHOTO_SELECTION_OUTSIDE_COVERAGE_ZONE",
+                        message="This rectangle has no area inside the official provider coverage zone",
+                        status_code=422,
+                    )
+            else:
+                require_contains(
+                    scope,
+                    code="ORTHOPHOTO_SELECTION_OUTSIDE_COVERAGE_ZONE",
+                    message="Keep the orthophoto rectangle inside the official provider coverage zone",
+                )
         if area_id is None:
-            return
+            return footprint
         area = db.get(Area, area_id)
         if not area:
             raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
@@ -433,6 +448,7 @@ class OrthophotoAcquisitionService:
             code="ORTHOPHOTO_SELECTION_OUTSIDE_AREA",
             message="Keep the orthophoto rectangle inside the selected work area",
         )
+        return footprint
 
     @staticmethod
     def _cached_dataset(
@@ -503,8 +519,10 @@ class OrthophotoAcquisitionService:
     @staticmethod
     def _georeference_tiff(content: bytes, prepared: dict[str, Any]) -> bytes:
         try:
-            from rasterio.io import MemoryFile
             from rasterio.errors import NotGeoreferencedWarning
+            from rasterio import Env
+            from rasterio.features import geometry_mask
+            from rasterio.io import MemoryFile
             from rasterio.transform import from_bounds
         except ImportError as exc:
             raise AppError(code="RASTER_PROCESSING_UNAVAILABLE", message="Rasterio is required for orthophoto acquisition", status_code=503) from exc
@@ -532,9 +550,20 @@ class OrthophotoAcquisitionService:
                             compress="deflate",
                             tiled=False,
                         )
-                    with MemoryFile() as output_memory:
+                        valid = source.dataset_mask()
+                        if prepared.get("footprint_metric") is not None:
+                            inside = geometry_mask(
+                                [prepared["footprint_metric"]], (source.height, source.width),
+                                profile["transform"], invert=True,
+                            )
+                            valid[~inside] = 0
+                            if not valid.any():
+                                raise AppError(code="ORTHOPHOTO_NO_VALID_PIXELS", message="No source pixels in the selected region", status_code=422)
+                            image[:, valid == 0] = 0
+                    with Env(GDAL_TIFF_INTERNAL_MASK=True), MemoryFile() as output_memory:
                         with output_memory.open(**profile) as output:
                             output.write(image)
+                            output.write_mask(valid)
                             output.update_tags(
                                 source=f"{product.source_label} {product.layer}",
                                 source_url=prepared["request_url"],
@@ -566,13 +595,20 @@ class OrthophotoAcquisitionService:
             raise AppError(code="ORTHOPHOTO_NOT_CONFIGURED", message="Official orthophoto acquisition is disabled", status_code=503)
         prepared = OrthophotoAcquisitionService._prepared_request(payload, resolved_settings)
         product: OrthophotoProduct = prepared["product"]
-        OrthophotoAcquisitionService._validate_area_scope(
+        footprint = OrthophotoAcquisitionService._validate_area_scope(
             db,
             project_id,
             payload.area_id,
             prepared["bbox_epsg4326"],
             product,
+            payload.clip_to_coverage_zone,
         )
+        if footprint is not None:
+            transformer = Transformer.from_crs("EPSG:4326", "EPSG:31370", always_xy=True)
+            prepared["footprint_metric"] = shapely_transform(transformer.transform, footprint)
+            footprint_digest = hashlib.sha256(footprint.normalize().wkb).hexdigest()
+            for key in ("request_hash", "spatial_hash"):
+                prepared[key] = hashlib.sha256(f"{prepared[key]}:{footprint_digest}".encode()).hexdigest()
         filename = f"orthofoto_{product.key}_{prepared['request_hash'][:12]}.tif"
 
         cached = None if payload.force_refresh else OrthophotoAcquisitionService._cached_dataset(
@@ -645,6 +681,7 @@ class OrthophotoAcquisitionService:
                 "attribution": product.attribution,
                 "license_note": product.license_note,
                 "coverage_zone": product.coverage_zone,
+                "clipped_to_coverage_zone": footprint is not None,
             },
             provenance_metadata={
                 "acquisition": "explicit_bounded_map_selection",
@@ -654,6 +691,7 @@ class OrthophotoAcquisitionService:
                 "request_url": prepared["request_url"],
                 "response_content_type": response_content_type,
                 "bbox_epsg4326": prepared["bbox_epsg4326"],
+                **({"coverage_geometry": footprint.__geo_interface__} if footprint is not None else {}),
                 "bbox_epsg31370": prepared["bbox_epsg31370"],
                 "width": prepared["width"],
                 "height": prepared["height"],
@@ -713,6 +751,9 @@ class OrthophotoAcquisitionService:
                     image = Image.fromarray(pixels[0])
                 else:
                     image = Image.fromarray(np.moveaxis(pixels[:3], 0, 2))
+                valid = source.dataset_mask(out_shape=(height, width), resampling=Resampling.nearest)
+                if (valid < 255).any():
+                    image.putalpha(Image.fromarray(valid))
                 output = io.BytesIO()
                 image.save(output, format="PNG", optimize=True)
                 return output.getvalue()

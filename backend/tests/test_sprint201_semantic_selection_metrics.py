@@ -97,6 +97,22 @@ def test_water_selection_reports_surface_length_and_honest_volume_limitation() -
     assert "Watervolume is niet berekenbaar" in result["warning"]
 
 
+def test_official_waterway_products_only_report_their_declared_metrics() -> None:
+    dataset = themed_dataset("water")
+    dataset.source_metadata.update({
+        "service": "ArcGIS REST",
+        "selection_aggregation": {
+            "metric_key": "waterway_length", "method": "intersection_length",
+            "label": "Waterlooplengte", "unit": "km", "geometry_dimension": 1,
+        },
+        "selection_metrics": [],
+    })
+    result = VectorFeatureService.summarize_features_by_bbox(
+        SequenceScalarSession([0.19], covered_count=1), dataset=dataset, bbox=BBOX, total_feature_count=1,
+    )
+    assert [metric["metric_key"] for metric in result["metrics"]] == ["waterway_length", "feature_count"]
+
+
 def test_population_keeps_configured_metric_and_adds_sector_count() -> None:
     dataset = themed_dataset("population", method="sum")
     dataset.source_metadata["selection_aggregation"].update(

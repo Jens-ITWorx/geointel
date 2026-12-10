@@ -43,7 +43,7 @@ def test_release_creates_verified_backup_before_candidate_migrations() -> None:
     candidate_start_index = script.index('if ! start_image "$GEOINTEL_RELEASE_IMAGE_ID"')
     assert scan_index < backup_index
     assert backup_index < candidate_start_index
-    assert script.index("docker build") < backup_index
+    assert script.index("bash deploy/unraid/build-release-image.sh") < backup_index
     assert "/srv/appdata/geointel/backups" in script
     assert "--inventory-mode sha256" in script
     assert "scripts/verify_release_backup.sh" in script
@@ -60,13 +60,13 @@ def test_release_creates_verified_backup_before_candidate_migrations() -> None:
     assert "run_low_impact bash scripts/verify_release_backup.sh" in script
 
 
-def test_gitea_deploy_waits_for_the_mandatory_large_snapshot() -> None:
+def test_production_deploy_does_not_depend_on_ci_or_an_external_controller() -> None:
     workflow = (ROOT / ".gitea" / "workflows" / "release-gates.yml").read_text(encoding="utf-8")
 
     assert "cancel-in-progress: false" in workflow
-    deploy_job = workflow.split("\n  deploy:\n", maxsplit=1)[1]
-    assert "timeout-minutes: 720" in deploy_job
-    assert "docker exec gitea-deploy-control" in deploy_job
+    assert "\n  deploy:\n" not in workflow
+    assert "gitea-deploy-control" not in workflow
+    assert (ROOT / "deploy" / "unraid" / "geointel-autodeploy.sh").is_file()
 
 
 def test_release_starts_only_the_locally_attested_ai_image() -> None:

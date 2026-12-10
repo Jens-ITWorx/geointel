@@ -20,6 +20,7 @@ interface GeoMapProps {
   qaEvidenceData?: GeoJSON.FeatureCollection | null
   imageOverlays?: MapImageOverlay[]
   selectionBbox?: { min_x: number; min_y: number; max_x: number; max_y: number } | null
+  focusBbox?: VectorSelectionBBox | null
   bboxSelectionMode?: boolean
   visible?: boolean
   opacity?: number
@@ -169,6 +170,7 @@ function GeoMap({
   qaEvidenceData = null,
   imageOverlays = [],
   selectionBbox = null,
+  focusBbox = null,
   bboxSelectionMode = false,
   visible = true,
   opacity = 0.4,
@@ -192,6 +194,7 @@ function GeoMap({
   const areaDataRef = useRef<GeoJSON.FeatureCollection | null>(areaData)
   const dataRef = useRef<GeoJSON.FeatureCollection | null>(data)
   const fitDataOnChangeRef = useRef(fitDataOnChange)
+  const focusBboxRef = useRef(focusBbox)
   const imageOverlayIdsRef = useRef<string[]>([])
   // Onthoudt op welk kader al is ingezoomd. De fit-effecten draaien ook wanneer
   // alleen `data` verandert; zonder deze bewaking sprong de kaart na elke
@@ -213,6 +216,7 @@ function GeoMap({
       return
     }
     lastFittedBoundsRef.current = key
+    if (focusBboxRef.current) return
     map.fitBounds(bounds, { padding: 40, duration: 0 })
   }
   const [mapStyleReady, setMapStyleReady] = useState(false)
@@ -220,6 +224,7 @@ function GeoMap({
   areaDataRef.current = areaData
   dataRef.current = data
   fitDataOnChangeRef.current = fitDataOnChange
+  focusBboxRef.current = focusBbox
 
   useEffect(() => {
     onFeatureSelectRef.current = onFeatureSelect
@@ -559,6 +564,14 @@ function GeoMap({
       fitBoundsIfChanged(map, collectCoordinates(activeCollection))
     }
   }, [areaData, data, fitDataOnChange, mapStyleReady])
+
+  useEffect(() => {
+    if (!focusBbox || !mapStyleReady) return
+    mapRef.current?.fitBounds(
+      [[focusBbox.min_x, focusBbox.min_y], [focusBbox.max_x, focusBbox.max_y]],
+      { padding: 48, maxZoom: 18, duration: 0 },
+    )
+  }, [focusBbox, mapStyleReady])
 
   useEffect(() => {
     const map = mapRef.current

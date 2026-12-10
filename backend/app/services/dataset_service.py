@@ -13,6 +13,7 @@ from uuid import UUID
 import uuid
 
 from fastapi import UploadFile
+from starlette.concurrency import run_in_threadpool
 from shapely.geometry import MultiPoint, shape
 from sqlalchemy.orm import Session
 
@@ -1213,108 +1214,116 @@ class DatasetService:
             filename=filename,
             file=file,
         )
-        raw = DatasetService._read_staged_vector_bytes(storage_info) if canonical_type == "vector" else None
 
-        metadata: dict[str, Any] = {}
-        vector_payload: dict[str, Any] | None = None
-        status = "uploaded"
-        try:
-            status = "validating"
-            if canonical_type == "vector":
-                assert raw is not None
-                try:
-                    text = raw.decode("utf-8")
-                except UnicodeDecodeError as exc:
-                    raise AppError(code="INVALID_UPLOAD", message="Upload must be UTF-8 encoded", status_code=400) from exc
-                metadata = parse_geojson_payload(text)
-                vector_payload = json.loads(text)
-                status = "ready"
-            else:
-                metadata = extract_raster_metadata(storage_info["storage_path"])
-                status = "ready"
-        except ValueError as exc:
-            status = "failed"
-            StorageService.remove_dataset_file(storage_info["storage_path"])
-            raise AppError(code="INVALID_GEOJSON", message=str(exc), status_code=400) from exc
-        except AppError as exc:
-            if canonical_type == "raster" and exc.code == "RASTER_PROCESSING_UNAVAILABLE":
+        def _complete_upload() -> DatasetCreateResponse:
+            # Parsing, geometry validation and database writes are
+            # synchronous and can take seconds for a large upload. Run them
+            # in a worker thread so the event loop (shared with the
+            # in-process AOI/analysis workers) keeps serving requests.
+            raw = DatasetService._read_staged_vector_bytes(storage_info) if canonical_type == "vector" else None
+
+            metadata: dict[str, Any] = {}
+            vector_payload: dict[str, Any] | None = None
+            status = "uploaded"
+            try:
+                status = "validating"
+                if canonical_type == "vector":
+                    assert raw is not None
+                    try:
+                        text = raw.decode("utf-8")
+                    except UnicodeDecodeError as exc:
+                        raise AppError(code="INVALID_UPLOAD", message="Upload must be UTF-8 encoded", status_code=400) from exc
+                    metadata = parse_geojson_payload(text)
+                    vector_payload = json.loads(text)
+                    status = "ready"
+                else:
+                    metadata = extract_raster_metadata(storage_info["storage_path"])
+                    status = "ready"
+            except ValueError as exc:
                 status = "failed"
-                metadata = {
-                    "processing_error": exc.message,
-                    "processing_code": exc.code,
-                }
-            else:
+                StorageService.remove_dataset_file(storage_info["storage_path"])
+                raise AppError(code="INVALID_GEOJSON", message=str(exc), status_code=400) from exc
+            except AppError as exc:
+                if canonical_type == "raster" and exc.code == "RASTER_PROCESSING_UNAVAILABLE":
+                    status = "failed"
+                    metadata = {
+                        "processing_error": exc.message,
+                        "processing_code": exc.code,
+                    }
+                else:
+                    StorageService.remove_dataset_file(storage_info["storage_path"])
+                    raise
+
+            bounds_json = metadata.get("bounds_json") if isinstance(metadata, dict) else None
+            resolution_json = metadata.get("resolution_json") if isinstance(metadata, dict) else None
+            bands_json = metadata.get("bands_json") if isinstance(metadata, dict) else None
+            if canonical_type == "raster" and isinstance(metadata, dict):
+                bounds_json = DatasetService._extract_raster_bounds_json(metadata)
+                resolution_json = DatasetService._extract_raster_resolution_json(metadata)
+                bands_json = DatasetService._extract_raster_bands_json(metadata)
+
+            dataset = Dataset(
+                id=dataset_id,
+                project_id=project_id,
+                area_id=area_id,
+                name=filename,
+                dataset_type=canonical_type,
+                source=source,
+                dataset_role=normalized_role,
+                source_name=normalized_source_name,
+                reference_layer_name=reference_layer_name if normalized_role == "reference" else None,
+                source_metadata=source_metadata,
+                provenance_metadata=provenance_metadata,
+                imported_at=datetime.now(timezone.utc),
+                **temporal,
+                storage_path=storage_info["storage_path"],
+                original_filename=storage_info["original_filename"],
+                stored_filename=storage_info["stored_filename"],
+                content_type=storage_info["content_type"],
+                size_bytes=storage_info["size_bytes"],
+                checksum_sha256=storage_info["checksum_sha256"],
+                crs=metadata.get("crs") if isinstance(metadata, dict) else None,
+                bounds_json=bounds_json,
+                resolution_json=resolution_json,
+                bands_json=bands_json,
+                metadata_json=metadata,
+                status=status,
+            )
+            try:
+                db.add(dataset)
+                db.add(
+                    DatasetVersion(
+                        dataset_id=dataset.id,
+                        version=1,
+                        storage_path=dataset.storage_path,
+                        source_version=dataset.source_version,
+                        observed_at=dataset.observed_at,
+                        valid_from=dataset.valid_from,
+                        valid_to=dataset.valid_to,
+                        checksum_sha256=dataset.checksum_sha256,
+                        source_metadata=dataset.source_metadata,
+                        provenance_metadata=dataset.provenance_metadata,
+                    )
+                )
+                if canonical_type == "vector" and vector_payload is not None and status == "ready":
+                    feature_class = reference_layer_name if normalized_role == "reference" else None
+                    VectorFeatureService.persist_geojson_features(
+                        db=db,
+                        dataset_id=dataset.id,
+                        payload=vector_payload,
+                        feature_class=feature_class,
+                        commit=False,
+                    )
+                db.commit()
+                db.refresh(dataset)
+            except Exception:
+                db.rollback()
                 StorageService.remove_dataset_file(storage_info["storage_path"])
                 raise
 
-        bounds_json = metadata.get("bounds_json") if isinstance(metadata, dict) else None
-        resolution_json = metadata.get("resolution_json") if isinstance(metadata, dict) else None
-        bands_json = metadata.get("bands_json") if isinstance(metadata, dict) else None
-        if canonical_type == "raster" and isinstance(metadata, dict):
-            bounds_json = DatasetService._extract_raster_bounds_json(metadata)
-            resolution_json = DatasetService._extract_raster_resolution_json(metadata)
-            bands_json = DatasetService._extract_raster_bands_json(metadata)
+            return DatasetService._to_response(dataset)
 
-        dataset = Dataset(
-            id=dataset_id,
-            project_id=project_id,
-            area_id=area_id,
-            name=filename,
-            dataset_type=canonical_type,
-            source=source,
-            dataset_role=normalized_role,
-            source_name=normalized_source_name,
-            reference_layer_name=reference_layer_name if normalized_role == "reference" else None,
-            source_metadata=source_metadata,
-            provenance_metadata=provenance_metadata,
-            imported_at=datetime.now(timezone.utc),
-            **temporal,
-            storage_path=storage_info["storage_path"],
-            original_filename=storage_info["original_filename"],
-            stored_filename=storage_info["stored_filename"],
-            content_type=storage_info["content_type"],
-            size_bytes=storage_info["size_bytes"],
-            checksum_sha256=storage_info["checksum_sha256"],
-            crs=metadata.get("crs") if isinstance(metadata, dict) else None,
-            bounds_json=bounds_json,
-            resolution_json=resolution_json,
-            bands_json=bands_json,
-            metadata_json=metadata,
-            status=status,
-        )
-        try:
-            db.add(dataset)
-            db.add(
-                DatasetVersion(
-                    dataset_id=dataset.id,
-                    version=1,
-                    storage_path=dataset.storage_path,
-                    source_version=dataset.source_version,
-                    observed_at=dataset.observed_at,
-                    valid_from=dataset.valid_from,
-                    valid_to=dataset.valid_to,
-                    checksum_sha256=dataset.checksum_sha256,
-                    source_metadata=dataset.source_metadata,
-                    provenance_metadata=dataset.provenance_metadata,
-                )
-            )
-            if canonical_type == "vector" and vector_payload is not None and status == "ready":
-                feature_class = reference_layer_name if normalized_role == "reference" else None
-                VectorFeatureService.persist_geojson_features(
-                    db=db,
-                    dataset_id=dataset.id,
-                    payload=vector_payload,
-                    feature_class=feature_class,
-                    commit=False,
-                )
-            db.commit()
-            db.refresh(dataset)
-        except Exception:
-            db.rollback()
-            StorageService.remove_dataset_file(storage_info["storage_path"])
-            raise
-
-        return DatasetService._to_response(dataset)
+        return await run_in_threadpool(_complete_upload)
 
     @staticmethod
     async def upload_dataset(
@@ -1398,180 +1407,231 @@ class DatasetService:
             filename=filename,
             file=file,
         )
-        checksum_sha256 = storage_info["checksum_sha256"]
-        ingest_key = DatasetService._ingest_key(
-            project_id=project_id,
-            source_key="manual",
-            checksum_sha256=checksum_sha256,
-            dataset_type=canonical_type,
-            dataset_role=normalized_role,
-            area_id=area_id,
-            reference_layer_name=reference_layer_name if normalized_role == "reference" else None,
-            source_version=temporal["source_version"],
-        )
-        existing = DatasetService._find_existing_ingest(db, project_id, ingest_key)
-        if existing is not None:
-            StorageService.remove_dataset_file(storage_info["storage_path"])
-            return DatasetService._to_response(existing)
 
-        raw_source_metadata = dict(source_metadata or {})
-        raw_provenance_metadata = dict(provenance_metadata or {})
-        raw_source_metadata.update(
-            {
-                "ingest_origin": "manual_upload",
-                "claimed_source": source,
-                "claimed_source_name": source_name,
-                "authority_claim_accepted": False,
-            }
-        )
-        raw_source_metadata.setdefault(
-            "temporal_unknown_reason",
-            "The manual upload does not assert a precise source observation timestamp.",
-        )
-        raw_source_metadata.setdefault(
-            "source_version_unknown_reason",
-            "The manual upload has no server-attested source edition or snapshot version.",
-        )
-        raw_provenance_metadata.update(
-            {
-                "ingest_origin": "manual_upload",
-                "ingest_key": ingest_key,
-                "claimed_source": {"source": source, "source_name": source_name},
-            }
-        )
-
-        raw = DatasetService._read_staged_vector_bytes(storage_info) if canonical_type == "vector" else None
-        storage_content = raw
-        source_evidence: dict[str, Any] | None = None
-        imported_at = datetime.now(timezone.utc)
-        metadata: dict[str, Any] = {"dataset_type": canonical_type}
-        source_crs: str | None = None
-        canonical_vector_payload: dict[str, Any] | None = None
-        parser_error: tuple[str, str] | None = None
-        try:
-            if canonical_type == "vector":
-                assert raw is not None
-                try:
-                    payload = json.loads(raw.decode("utf-8"))
-                except UnicodeDecodeError as exc:
-                    raise AppError(code="INVALID_UPLOAD", message="Upload must be UTF-8 encoded", status_code=400) from exc
-                raw_metadata = parse_geojson_payload(payload)
-                source_crs = str(raw_metadata.get("crs") or "").strip() or None
-                canonical_vector_payload = VectorFeatureService.canonicalize_geojson_payload(
-                    payload,
-                    source_crs=source_crs or DatasetService.CANONICAL_VECTOR_CRS,
-                )
-                metadata = parse_geojson_payload(canonical_vector_payload)
-                metadata.update(
-                    {
-                        "dataset_type": "vector",
-                        "source_crs": source_crs,
-                        "source_bounds_json": raw_metadata.get("bounds_json"),
-                        "source_crs_assumed": raw_metadata.get("crs_assumed", False),
-                        "canonical_storage_crs": DatasetService.CANONICAL_VECTOR_CRS,
-                    }
-                )
-                if DatasetService._vector_storage_requires_canonicalization(source_crs):
-                    storage_content = DatasetService._canonical_vector_storage_bytes(canonical_vector_payload)
-                    source_evidence = DatasetService._persist_vector_source_evidence_from_path(
-                        project_id=project_id,
-                        dataset_id=dataset_id,
-                        original_filename=filename,
-                        source_path=storage_info["storage_path"],
-                        content_type=file.content_type,
-                    )
-                    storage_info = StorageService.persist_dataset_file(
-                        project_id=str(project_id),
-                        dataset_id=str(dataset_id),
-                        dataset_type=canonical_type,
-                        original_filename=filename,
-                        content=storage_content,
-                        content_type=file.content_type,
-                    )
-            else:
-                metadata = extract_raster_metadata(storage_info["storage_path"])
-                metadata["dataset_type"] = "raster"
-                source_crs = metadata.get("crs")
-        except (ValueError, json.JSONDecodeError, AppError) as exc:
-            code = exc.code if isinstance(exc, AppError) else "INVALID_GEOJSON"
-            parser_error = (code, str(exc))
-            metadata = {
-                "dataset_type": canonical_type,
-                "processing_error": str(exc),
-                "processing_code": code,
-            }
-
-        computed_storage_checksum_sha256 = storage_info["checksum_sha256"]
-        if source_evidence is not None:
-            resolved_source_crs = source_crs or DatasetService.CANONICAL_VECTOR_CRS
-            DatasetService._record_vector_source_evidence(
-                source_metadata=raw_source_metadata,
-                provenance_metadata=raw_provenance_metadata,
-                source_crs=resolved_source_crs,
-                evidence=source_evidence,
-                canonical_checksum_sha256=computed_storage_checksum_sha256,
+        def _complete_upload() -> DatasetCreateResponse:
+            # Parsing, geometry validation and database writes are
+            # synchronous and can take seconds for a large upload. Run them
+            # in a worker thread so the event loop (shared with the
+            # in-process AOI/analysis workers) keeps serving requests.
+            nonlocal storage_info
+            checksum_sha256 = storage_info["checksum_sha256"]
+            ingest_key = DatasetService._ingest_key(
+                project_id=project_id,
+                source_key="manual",
+                checksum_sha256=checksum_sha256,
+                dataset_type=canonical_type,
+                dataset_role=normalized_role,
+                area_id=area_id,
+                reference_layer_name=reference_layer_name if normalized_role == "reference" else None,
+                source_version=temporal["source_version"],
             )
-            metadata.update(
+            existing = DatasetService._find_existing_ingest(db, project_id, ingest_key)
+            if existing is not None:
+                StorageService.remove_dataset_file(storage_info["storage_path"])
+                return DatasetService._to_response(existing)
+
+            raw_source_metadata = dict(source_metadata or {})
+            raw_provenance_metadata = dict(provenance_metadata or {})
+            raw_source_metadata.update(
                 {
-                    "source_artifact_checksum_sha256": source_evidence["checksum_sha256"],
-                    "canonical_artifact_checksum_sha256": computed_storage_checksum_sha256,
+                    "ingest_origin": "manual_upload",
+                    "claimed_source": source,
+                    "claimed_source_name": source_name,
+                    "authority_claim_accepted": False,
+                }
+            )
+            raw_source_metadata.setdefault(
+                "temporal_unknown_reason",
+                "The manual upload does not assert a precise source observation timestamp.",
+            )
+            raw_source_metadata.setdefault(
+                "source_version_unknown_reason",
+                "The manual upload has no server-attested source edition or snapshot version.",
+            )
+            raw_provenance_metadata.update(
+                {
+                    "ingest_origin": "manual_upload",
+                    "ingest_key": ingest_key,
+                    "claimed_source": {"source": source, "source_name": source_name},
                 }
             )
 
-        source_registry, source_snapshot = DatasetService._record_snapshot(
-            db,
-            source_key="manual",
-            checksum_sha256=storage_info["checksum_sha256"],
-            source_version=temporal["source_version"],
-            observed_at=temporal["observed_at"],
-            valid_from=temporal["valid_from"],
-            valid_to=temporal["valid_to"],
-            source_crs=source_crs,
-            source_metadata=raw_source_metadata,
-            metadata=metadata,
-        )
-        contract_metadata = DatasetService._contract_metadata(
-            metadata=metadata,
-            source_metadata=raw_source_metadata,
-            provenance_metadata=raw_provenance_metadata,
-            source=source_registry,
-        )
-        if parser_error is not None:
-            report = DatasetService._failed_validation_report(
-                asset_id=ingest_key,
-                dataset_type=canonical_type,
-                code=parser_error[0],
-                message=parser_error[1],
-                now=imported_at,
-            )
-        elif canonical_type == "vector":
-            source_crs = source_crs or DatasetService.CANONICAL_VECTOR_CRS
-            lineage = LineageEvidence()
-            if source_crs.upper() != DatasetService.CANONICAL_VECTOR_CRS:
-                lineage = LineageEvidence(
-                    transformations=(
-                        TransformationEvidence(
-                            name="vector_crs_normalization",
-                            version="1.0.0",
-                            checksum_sha256=DatasetService._stable_hash(
-                                {"source_crs": source_crs, "storage_crs": DatasetService.CANONICAL_VECTOR_CRS}
-                            ),
-                        ),
-                    )
-                )
+            raw = DatasetService._read_staged_vector_bytes(storage_info) if canonical_type == "vector" else None
+            storage_content = raw
+            source_evidence: dict[str, Any] | None = None
+            imported_at = datetime.now(timezone.utc)
+            metadata: dict[str, Any] = {"dataset_type": canonical_type}
+            source_crs: str | None = None
+            canonical_vector_payload: dict[str, Any] | None = None
+            parser_error: tuple[str, str] | None = None
             try:
-                contract_metadata["source_schema_validation"] = DatasetService._validate_vector_source_schema(
-                    source_registry,
-                    canonical_vector_payload or {"type": "FeatureCollection", "features": []},
+                if canonical_type == "vector":
+                    assert raw is not None
+                    try:
+                        payload = json.loads(raw.decode("utf-8"))
+                    except UnicodeDecodeError as exc:
+                        raise AppError(code="INVALID_UPLOAD", message="Upload must be UTF-8 encoded", status_code=400) from exc
+                    raw_metadata = parse_geojson_payload(payload)
+                    source_crs = str(raw_metadata.get("crs") or "").strip() or None
+                    canonical_vector_payload = VectorFeatureService.canonicalize_geojson_payload(
+                        payload,
+                        source_crs=source_crs or DatasetService.CANONICAL_VECTOR_CRS,
+                    )
+                    metadata = parse_geojson_payload(canonical_vector_payload)
+                    metadata.update(
+                        {
+                            "dataset_type": "vector",
+                            "source_crs": source_crs,
+                            "source_bounds_json": raw_metadata.get("bounds_json"),
+                            "source_crs_assumed": raw_metadata.get("crs_assumed", False),
+                            # The canonical payload never carries a CRS member; the
+                            # assumption (if any) belongs to the uploaded source.
+                            "crs_assumption": raw_metadata.get("crs_assumption"),
+                            "warnings": list(dict.fromkeys([*(raw_metadata.get("warnings") or []), *(metadata.get("warnings") or [])])),
+                            "canonical_storage_crs": DatasetService.CANONICAL_VECTOR_CRS,
+                        }
+                    )
+                    if DatasetService._vector_storage_requires_canonicalization(source_crs):
+                        storage_content = DatasetService._canonical_vector_storage_bytes(canonical_vector_payload)
+                        source_evidence = DatasetService._persist_vector_source_evidence_from_path(
+                            project_id=project_id,
+                            dataset_id=dataset_id,
+                            original_filename=filename,
+                            source_path=storage_info["storage_path"],
+                            content_type=file.content_type,
+                        )
+                        storage_info = StorageService.persist_dataset_file(
+                            project_id=str(project_id),
+                            dataset_id=str(dataset_id),
+                            dataset_type=canonical_type,
+                            original_filename=filename,
+                            content=storage_content,
+                            content_type=file.content_type,
+                        )
+                else:
+                    metadata = extract_raster_metadata(storage_info["storage_path"])
+                    metadata["dataset_type"] = "raster"
+                    source_crs = metadata.get("crs")
+            except (ValueError, json.JSONDecodeError, AppError) as exc:
+                code = exc.code if isinstance(exc, AppError) else "INVALID_GEOJSON"
+                parser_error = (code, str(exc))
+                metadata = {
+                    "dataset_type": canonical_type,
+                    "processing_error": str(exc),
+                    "processing_code": code,
+                }
+
+            computed_storage_checksum_sha256 = storage_info["checksum_sha256"]
+            if source_evidence is not None:
+                resolved_source_crs = source_crs or DatasetService.CANONICAL_VECTOR_CRS
+                DatasetService._record_vector_source_evidence(
+                    source_metadata=raw_source_metadata,
+                    provenance_metadata=raw_provenance_metadata,
+                    source_crs=resolved_source_crs,
+                    evidence=source_evidence,
+                    canonical_checksum_sha256=computed_storage_checksum_sha256,
+                )
+                metadata.update(
+                    {
+                        "source_artifact_checksum_sha256": source_evidence["checksum_sha256"],
+                        "canonical_artifact_checksum_sha256": computed_storage_checksum_sha256,
+                    }
+                )
+
+            source_registry, source_snapshot = DatasetService._record_snapshot(
+                db,
+                source_key="manual",
+                checksum_sha256=storage_info["checksum_sha256"],
+                source_version=temporal["source_version"],
+                observed_at=temporal["observed_at"],
+                valid_from=temporal["valid_from"],
+                valid_to=temporal["valid_to"],
+                source_crs=source_crs,
+                source_metadata=raw_source_metadata,
+                metadata=metadata,
+            )
+            contract_metadata = DatasetService._contract_metadata(
+                metadata=metadata,
+                source_metadata=raw_source_metadata,
+                provenance_metadata=raw_provenance_metadata,
+                source=source_registry,
+            )
+            if parser_error is not None:
+                report = DatasetService._failed_validation_report(
+                    asset_id=ingest_key,
+                    dataset_type=canonical_type,
+                    code=parser_error[0],
+                    message=parser_error[1],
+                    now=imported_at,
+                )
+            elif canonical_type == "vector":
+                source_crs = source_crs or DatasetService.CANONICAL_VECTOR_CRS
+                lineage = LineageEvidence()
+                if source_crs.upper() != DatasetService.CANONICAL_VECTOR_CRS:
+                    lineage = LineageEvidence(
+                        transformations=(
+                            TransformationEvidence(
+                                name="vector_crs_normalization",
+                                version="1.0.0",
+                                checksum_sha256=DatasetService._stable_hash(
+                                    {"source_crs": source_crs, "storage_crs": DatasetService.CANONICAL_VECTOR_CRS}
+                                ),
+                            ),
+                        )
+                    )
+                try:
+                    contract_metadata["source_schema_validation"] = DatasetService._validate_vector_source_schema(
+                        source_registry,
+                        canonical_vector_payload or {"type": "FeatureCollection", "features": []},
+                    )
+                    report = validate_registered_asset(
+                        build_vector_ingest_input(
+                            asset_id=ingest_key,
+                            source_crs=source_crs,
+                            storage_crs=DatasetService.CANONICAL_VECTOR_CRS,
+                            feature_collection=canonical_vector_payload or {"type": "FeatureCollection", "features": []},
+                            checksum_sha256=storage_info["checksum_sha256"],
+                            computed_checksum_sha256=computed_storage_checksum_sha256,
+                            content=None,
+                            source_registry_id=str(source_registry.id),
+                            source_snapshot_id=str(source_snapshot.id),
+                            imported_at=imported_at,
+                            metadata=contract_metadata,
+                            observed_at=temporal["observed_at"],
+                            valid_from=temporal["valid_from"],
+                            valid_to=temporal["valid_to"],
+                            temporal_unknown_reason=raw_source_metadata["temporal_unknown_reason"],
+                            source_version=temporal["source_version"],
+                            source_version_unknown_reason=raw_source_metadata["source_version_unknown_reason"],
+                            lineage=lineage,
+                        )
+                    )
+                except AppError as exc:
+                    report = DatasetService._failed_validation_report(
+                        asset_id=ingest_key,
+                        dataset_type="vector",
+                        code=exc.code,
+                        message=exc.message,
+                        now=imported_at,
+                        category="source_schema",
+                    )
+            else:
+                resolution_json = DatasetService._extract_raster_resolution_json(metadata)
+                resolution = (
+                    {"x": resolution_json["x"], "y": resolution_json["y"], "unit": DatasetService._resolution_unit_for_crs(source_crs)}
+                    if resolution_json
+                    else None
                 )
                 report = validate_registered_asset(
-                    build_vector_ingest_input(
+                    build_raster_ingest_input(
                         asset_id=ingest_key,
                         source_crs=source_crs,
-                        storage_crs=DatasetService.CANONICAL_VECTOR_CRS,
-                        feature_collection=canonical_vector_payload or {"type": "FeatureCollection", "features": []},
+                        storage_crs=source_crs,
+                        raster_profile=metadata,
+                        bounds=DatasetService._extract_raster_bounds_json(metadata),
+                        resolution=resolution,
                         checksum_sha256=storage_info["checksum_sha256"],
-                        computed_checksum_sha256=computed_storage_checksum_sha256,
+                        computed_checksum_sha256=storage_info["checksum_sha256"],
                         content=None,
                         source_registry_id=str(source_registry.id),
                         source_snapshot_id=str(source_snapshot.id),
@@ -1583,115 +1643,77 @@ class DatasetService:
                         temporal_unknown_reason=raw_source_metadata["temporal_unknown_reason"],
                         source_version=temporal["source_version"],
                         source_version_unknown_reason=raw_source_metadata["source_version_unknown_reason"],
-                        lineage=lineage,
                     )
                 )
-            except AppError as exc:
-                report = DatasetService._failed_validation_report(
-                    asset_id=ingest_key,
-                    dataset_type="vector",
-                    code=exc.code,
-                    message=exc.message,
-                    now=imported_at,
-                    category="source_schema",
-                )
-        else:
-            resolution_json = DatasetService._extract_raster_resolution_json(metadata)
-            resolution = (
-                {"x": resolution_json["x"], "y": resolution_json["y"], "unit": DatasetService._resolution_unit_for_crs(source_crs)}
-                if resolution_json
-                else None
-            )
-            report = validate_registered_asset(
-                build_raster_ingest_input(
-                    asset_id=ingest_key,
-                    source_crs=source_crs,
-                    storage_crs=source_crs,
-                    raster_profile=metadata,
-                    bounds=DatasetService._extract_raster_bounds_json(metadata),
-                    resolution=resolution,
-                    checksum_sha256=storage_info["checksum_sha256"],
-                    computed_checksum_sha256=storage_info["checksum_sha256"],
-                    content=None,
-                    source_registry_id=str(source_registry.id),
-                    source_snapshot_id=str(source_snapshot.id),
-                    imported_at=imported_at,
-                    metadata=contract_metadata,
-                    observed_at=temporal["observed_at"],
-                    valid_from=temporal["valid_from"],
-                    valid_to=temporal["valid_to"],
-                    temporal_unknown_reason=raw_source_metadata["temporal_unknown_reason"],
-                    source_version=temporal["source_version"],
-                    source_version_unknown_reason=raw_source_metadata["source_version_unknown_reason"],
-                )
-            )
 
-        bounds_json = metadata.get("bounds_json")
-        resolution_json = metadata.get("resolution_json")
-        bands_json = metadata.get("bands_json")
-        if canonical_type == "raster":
-            bounds_json = DatasetService._extract_raster_bounds_json(metadata)
-            resolution_json = DatasetService._extract_raster_resolution_json(metadata)
-            bands_json = DatasetService._extract_raster_bands_json(metadata)
-        dataset = Dataset(
-            id=dataset_id,
-            project_id=project_id,
-            area_id=area_id,
-            name=filename,
-            dataset_type=canonical_type,
-            source="manual_upload",
-            dataset_role=normalized_role,
-            source_name="manual",
-            reference_layer_name=reference_layer_name if normalized_role == "reference" else None,
-            source_metadata=raw_source_metadata,
-            provenance_metadata=raw_provenance_metadata,
-            imported_at=imported_at,
-            ingest_key=ingest_key,
-            **temporal,
-            storage_path=storage_info["storage_path"],
-            original_filename=storage_info["original_filename"],
-            stored_filename=storage_info["stored_filename"],
-            content_type=storage_info["content_type"],
-            size_bytes=storage_info["size_bytes"],
-            checksum_sha256=storage_info["checksum_sha256"],
-            crs=(DatasetService.CANONICAL_VECTOR_CRS if canonical_type == "vector" else source_crs),
-            bounds_json=bounds_json,
-            resolution_json=resolution_json,
-            bands_json=bands_json,
-            metadata_json=contract_metadata,
-            status="validating",
-        )
-        dataset_version = DatasetService._new_dataset_version(dataset, ingest_key=ingest_key)
-        try:
-            db.add(dataset)
-            db.add(dataset_version)
-            db.flush()
-            DatasetService._apply_validation_report(
-                db,
-                dataset=dataset,
-                dataset_version=dataset_version,
-                report=report,
-                source=source_registry,
-                snapshot=source_snapshot,
-                artifact_path=storage_info["storage_path"],
+            bounds_json = metadata.get("bounds_json")
+            resolution_json = metadata.get("resolution_json")
+            bands_json = metadata.get("bands_json")
+            if canonical_type == "raster":
+                bounds_json = DatasetService._extract_raster_bounds_json(metadata)
+                resolution_json = DatasetService._extract_raster_resolution_json(metadata)
+                bands_json = DatasetService._extract_raster_bands_json(metadata)
+            dataset = Dataset(
+                id=dataset_id,
+                project_id=project_id,
+                area_id=area_id,
+                name=filename,
+                dataset_type=canonical_type,
+                source="manual_upload",
+                dataset_role=normalized_role,
+                source_name="manual",
+                reference_layer_name=reference_layer_name if normalized_role == "reference" else None,
+                source_metadata=raw_source_metadata,
+                provenance_metadata=raw_provenance_metadata,
+                imported_at=imported_at,
+                ingest_key=ingest_key,
+                **temporal,
+                storage_path=storage_info["storage_path"],
+                original_filename=storage_info["original_filename"],
+                stored_filename=storage_info["stored_filename"],
+                content_type=storage_info["content_type"],
+                size_bytes=storage_info["size_bytes"],
+                checksum_sha256=storage_info["checksum_sha256"],
+                crs=(DatasetService.CANONICAL_VECTOR_CRS if canonical_type == "vector" else source_crs),
+                bounds_json=bounds_json,
+                resolution_json=resolution_json,
+                bands_json=bands_json,
+                metadata_json=contract_metadata,
+                status="validating",
             )
-            if report.validation_status == ValidationStatus.PASSED and canonical_vector_payload is not None:
-                VectorFeatureService.persist_geojson_features(
-                    db=db,
-                    dataset_id=dataset.id,
-                    payload=canonical_vector_payload,
-                    feature_class=reference_layer_name if normalized_role == "reference" else None,
-                    source_crs=DatasetService.CANONICAL_VECTOR_CRS,
-                    commit=False,
+            dataset_version = DatasetService._new_dataset_version(dataset, ingest_key=ingest_key)
+            try:
+                db.add(dataset)
+                db.add(dataset_version)
+                db.flush()
+                DatasetService._apply_validation_report(
+                    db,
+                    dataset=dataset,
+                    dataset_version=dataset_version,
+                    report=report,
+                    source=source_registry,
+                    snapshot=source_snapshot,
+                    artifact_path=storage_info["storage_path"],
                 )
-            db.commit()
-            db.refresh(dataset)
-        except Exception:
-            db.rollback()
-            # Keep the staged bytes. A transport/database failure must remain
-            # inspectable instead of silently deleting the only evidence.
-            raise
-        return DatasetService._to_response(dataset)
+                if report.validation_status == ValidationStatus.PASSED and canonical_vector_payload is not None:
+                    VectorFeatureService.persist_geojson_features(
+                        db=db,
+                        dataset_id=dataset.id,
+                        payload=canonical_vector_payload,
+                        feature_class=reference_layer_name if normalized_role == "reference" else None,
+                        source_crs=DatasetService.CANONICAL_VECTOR_CRS,
+                        commit=False,
+                    )
+                db.commit()
+                db.refresh(dataset)
+            except Exception:
+                db.rollback()
+                # Keep the staged bytes. A transport/database failure must remain
+                # inspectable instead of silently deleting the only evidence.
+                raise
+            return DatasetService._to_response(dataset)
+
+        return await run_in_threadpool(_complete_upload)
 
     @staticmethod
     def _import_vector_bytes_legacy(
@@ -2049,6 +2071,10 @@ class DatasetService:
                         "source_crs": source_crs,
                         "source_bounds_json": raw_metadata.get("bounds_json"),
                         "source_crs_assumed": raw_metadata.get("crs_assumed", False),
+                        # The canonical payload never carries a CRS member; the
+                        # assumption (if any) belongs to the uploaded source.
+                        "crs_assumption": raw_metadata.get("crs_assumption"),
+                        "warnings": list(dict.fromkeys([*(raw_metadata.get("warnings") or []), *(metadata.get("warnings") or [])])),
                         "canonical_storage_crs": DatasetService.CANONICAL_VECTOR_CRS,
                     }
                 )
@@ -2075,18 +2101,25 @@ class DatasetService:
                 source_crs = str(metadata.get("crs") or "").strip() or None
         except (ValueError, json.JSONDecodeError, AppError) as exc:
             code = exc.code if isinstance(exc, AppError) else "INVALID_GEOJSON"
+            if code in {"GUEST_STORAGE_QUOTA_EXCEEDED", "GUEST_PROJECT_SCOPE_REQUIRED"}:
+                raise
             parser_error = (code, str(exc))
             metadata = {"dataset_type": canonical_type, "processing_error": str(exc), "processing_code": code}
 
         if storage_info is None:
-            storage_info = StorageService.persist_dataset_file(
-                project_id=str(project_id),
-                dataset_id=str(dataset_id),
-                dataset_type=canonical_type,
-                original_filename=safe_filename,
-                content=storage_content,
-                content_type=content_type,
-            )
+            try:
+                storage_info = StorageService.persist_dataset_file(
+                    project_id=str(project_id),
+                    dataset_id=str(dataset_id),
+                    dataset_type=canonical_type,
+                    original_filename=safe_filename,
+                    content=storage_content,
+                    content_type=content_type,
+                )
+            except AppError as exc:
+                if exc.code == "GUEST_STORAGE_QUOTA_EXCEEDED" and source_evidence is not None:
+                    StorageService.remove_dataset_file(source_evidence["storage_path"])
+                raise
         computed_storage_checksum_sha256 = StorageService.calculate_checksum_sha256(storage_content)
         if source_evidence is not None:
             resolved_source_crs = source_crs or DatasetService.CANONICAL_VECTOR_CRS
@@ -2431,6 +2464,9 @@ class DatasetService:
         temporal_granularity: str = "snapshot",
         source_version: str | None = None,
         batch_size: int = 1000,
+        valid_from: datetime | None = None,
+        valid_to: datetime | None = None,
+        lineage_inputs: tuple[tuple[UUID, str], ...] = (),
     ) -> DatasetCreateResponse:
         if not DatasetService._registry_persistence_available(db):
             raise AppError(
@@ -2463,8 +2499,8 @@ class DatasetService:
         temporal = DatasetService._validate_temporal_metadata(
             temporal_series_key=temporal_series_key,
             observed_at=observed_at,
-            valid_from=observed_at,
-            valid_to=None,
+            valid_from=valid_from if lineage_inputs else observed_at,
+            valid_to=valid_to,
             temporal_granularity=temporal_granularity,
             source_version=source_version,
         )
@@ -2600,23 +2636,41 @@ class DatasetService:
             declared_partition_checksums=governed_provenance_metadata.get("partition_checksums"),
             source_schema=_SourceVectorSchema.from_source(source_registry),
         )
-        lineage = LineageEvidence()
+        transformations = []
         if source_crs and storage_crs.upper() != source_crs.upper():
-            lineage = LineageEvidence(
-                transformations=(
-                    TransformationEvidence(
-                        name="partitioned_vector_crs_normalization",
-                        version="1.0.0",
-                        checksum_sha256=DatasetService._stable_hash(
-                            {
-                                "source_crs": source_crs,
-                                "storage_crs": storage_crs,
-                                "partition_count": len(partition_paths),
-                            }
-                        ),
+            transformations.append(
+                TransformationEvidence(
+                    name="partitioned_vector_crs_normalization",
+                    version="1.0.0",
+                    checksum_sha256=DatasetService._stable_hash(
+                        {
+                            "source_crs": source_crs,
+                            "storage_crs": storage_crs,
+                            "partition_count": len(partition_paths),
+                        }
                     ),
                 )
             )
+        manifest_checksum = governed_provenance_metadata.get("partition_manifest_sha256")
+        if lineage_inputs:
+            if not isinstance(manifest_checksum, str) or not _CHECKSUM_SHA256.fullmatch(manifest_checksum):
+                raise AppError(
+                    code="AOI_VECTOR_MANIFEST_REQUIRED",
+                    message="An AOI vector layer requires a checksummed input manifest.",
+                    status_code=400,
+                )
+            transformations.append(
+                TransformationEvidence(
+                    name="aoi_vector_partition_union",
+                    version="1.0.0",
+                    checksum_sha256=manifest_checksum,
+                )
+            )
+        lineage = LineageEvidence(
+            upstream_asset_ids=tuple(str(dataset_id) for dataset_id, _ in lineage_inputs),
+            upstream_checksums_sha256=tuple(checksum for _, checksum in lineage_inputs),
+            transformations=tuple(transformations),
+        )
         declared_artifact_checksum = str(governed_provenance_metadata.get("artifact_sha256") or "").strip().lower()
         artifact_binding_error: tuple[str, str] | None = None
         if not declared_artifact_checksum:
@@ -2789,6 +2843,20 @@ class DatasetService:
                 snapshot=source_snapshot,
                 artifact_path=str(storage_info["storage_path"]),
             )
+            if report.validation_status == ValidationStatus.PASSED:
+                for parent_id, checksum in lineage_inputs:
+                    SourceRegistryService.record_lineage_edge(
+                        db,
+                        parent_dataset_id=parent_id,
+                        child_dataset_id=dataset.id,
+                        child_dataset_version_id=dataset_version.id,
+                        relation_type="derived_from",
+                        transformation_name="aoi_vector_partition_union",
+                        transformation_version="1.0.0",
+                        parameters={"partition_manifest_sha256": manifest_checksum},
+                        input_checksum_sha256=checksum,
+                        output_checksum_sha256=persisted_checksum_sha256,
+                    )
             db.commit()
             db.refresh(dataset)
         except Exception:

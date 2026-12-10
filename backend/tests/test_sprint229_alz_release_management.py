@@ -416,4 +416,4 @@ def test_manager_is_packaged_and_never_writes_vector_features_directly() -> None
     assert "INSERT INTO vector_features" not in operator
     assert "/datasets/upload" in operator
     assert "COPY scripts/manage_alz_agriculture_release.py" in dockerfile
-    assert "py_compile scripts/manage_alz_agriculture_release.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness

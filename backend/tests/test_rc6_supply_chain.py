@@ -68,17 +68,29 @@ def test_ci_runs_complete_release_and_supply_chain_gates() -> None:
     )
 
 
-def test_gitea_production_deploy_depends_on_every_release_gate() -> None:
+def test_gitea_release_gates_never_deploy_production() -> None:
     release = read(".gitea/workflows/release-gates.yml")
     legacy_deploy = ROOT / ".gitea" / "workflows" / "unraid-deploy.yml"
 
     assert "pull_request:" in release
-    assert "needs: [quality, dependency-audit, container]" in release
-    assert "gitea.event_name == 'push'" in release
-    assert "gitea.ref == 'refs/heads/main'" in release
-    assert "/opt/gitea-deploy/deploy.py deploy" in release
-    assert not legacy_deploy.exists()
     assert "workflow_dispatch:" in release
+    # Tower deploys itself (deploy/unraid/geointel-autodeploy.sh); CI only gates.
+    assert "/opt/gitea-deploy/deploy.py" not in release
+    assert "runs-on: unraid-deploy" not in release
+    assert not legacy_deploy.exists()
+
+
+def test_runtime_refreshes_nginx_to_the_debian_security_floor() -> None:
+    dockerfile = read("deploy/unraid/Dockerfile.all-in-one")
+    refresh = dockerfile.split("# Debian DLA-4918-1.", 1)[1].split("ARG GEOINTEL_BUILD_SHA", 1)[0]
+
+    assert "apt-get update" in refresh
+    assert "--only-upgrade nginx nginx-common" in refresh
+    assert 'dpkg --compare-versions "$installed" ge 1.22.1-9+deb12u11' in refresh
+    assert "exit 1" in refresh
+    assert refresh.index("COPY --from=frontend-build") > refresh.index("--only-upgrade nginx nginx-common")
+    assert "libpam-modules libpam-modules-bin libpam-runtime libpam0g" in refresh
+    assert 'dpkg --compare-versions "$installed" ge 1.5.2-6+deb12u3' in refresh
 
 
 def test_release_workflows_pin_third_party_actions_to_reviewed_commits() -> None:
@@ -196,3 +208,36 @@ def test_gosu_compatibility_wrapper_uses_exec_and_setpriv() -> None:
     assert '--regid="$target_user"' in wrapper
     assert "--init-groups" in wrapper
     assert "bash -n deploy/unraid/gosu-setpriv" in readiness
+
+
+def test_rootfs_scan_mode_applies_the_same_release_policy_without_an_export() -> None:
+    """The production deploy scans the image filesystem in place (no `docker save`
+    staged in Docker's storage). It must enforce exactly the archive policy."""
+    scan = read("scripts/scan_container_image.sh")
+    sbom = read("scripts/generate_container_sbom.sh")
+    helper = read("scripts/container_scan_rootfs.sh")
+
+    rootfs_scan = scan.split('if [ "$SCAN_SOURCE" = rootfs ]; then', 1)[1].split("\nfi\n", 1)[0]
+    archive_policy = scan.split("# Release policy:", 1)[1]
+    for flag in (
+        "--ignore-unfixed",
+        "--skip-files /usr/local/bin/gosu",
+        "--severity HIGH,CRITICAL",
+        "--exit-code 1",
+        "--scanners vuln",
+    ):
+        assert flag in rootfs_scan
+        assert flag in archive_policy
+    assert "geointel-trivy-ignore.txt" in rootfs_scan
+    assert "docker save" not in rootfs_scan
+    assert 'extract_scanner_binary "$TRIVY_IMAGE"' in rootfs_scan
+
+    rootfs_sbom = sbom.split('if [ "$SCAN_SOURCE" = rootfs ]; then', 1)[1].split("\nfi\n", 1)[0]
+    assert "--override-default-catalogers image" in rootfs_sbom
+    assert "--select-catalogers=-binary" in rootfs_sbom
+    assert "docker save" not in rootfs_sbom
+
+    assert "--pull never" in helper
+    assert ":ro" in helper
+    for skipped in ("/proc", "/sys", "/dev", "/tmp"):
+        assert skipped in helper

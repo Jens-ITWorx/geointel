@@ -13,7 +13,7 @@ def test_prepare_operator_real_data_samples_fetches_documented_ortho_and_grb_pai
     assert script_path.exists()
     script = script_path.read_text(encoding="utf-8")
 
-    assert "py_compile scripts/prepare_operator_real_data_samples.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "SAMPLES" in script
     assert '"geel"' in script
     assert '"mol"' in script

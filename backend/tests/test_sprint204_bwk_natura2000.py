@@ -265,7 +265,7 @@ def test_operator_is_packaged_readiness_checked_and_wired_to_map() -> None:
     source_catalog = read_feature("datasets")
 
     assert "COPY scripts/provision_mol_bwk_natura2000.py" in dockerfile
-    assert "py_compile scripts/provision_mol_bwk_natura2000.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert '"provision_mol_bwk_natura2000.py"' in service
     assert "id: 'nature_value'" in map_workspace
     assert "Natuurwaarde" in map_workspace

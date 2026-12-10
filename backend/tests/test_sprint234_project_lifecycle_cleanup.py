@@ -15,7 +15,7 @@ from app.api.routes import projects as project_routes
 from app.main import app
 from app.schemas.project import ProjectRead, ProjectUpdate
 from app.services.project_service import ProjectService
-from tests.frontend_contract import read_feature
+from tests.frontend_contract import read_feature, read_frontend_styles
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -131,7 +131,7 @@ def test_cleanup_script_is_packaged_and_readiness_checked() -> None:
     readiness = (ROOT / "scripts/run_readiness_check.sh").read_text(encoding="utf-8")
 
     assert "COPY scripts/archive_technical_projects.py" in dockerfile
-    assert "py_compile scripts/archive_technical_projects.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
 
 
 def test_cleanup_script_can_start_as_a_direct_operator_command() -> None:
@@ -155,7 +155,7 @@ def test_frontend_lifecycle_and_component_boundaries_are_wired() -> None:
     detection_lab = read_feature("detection")
     segmentation_lab = read_feature("segmentation")
     map_workspace = read_feature("map_workspace")
-    premium_css = (ROOT / "frontend/src/styles/premium.css").read_text(encoding="utf-8")
+    premium_css = read_frontend_styles()
 
     assert "OverviewWorkspace" in app_source
     assert "onArchiveProject={archiveProject}" in app_source

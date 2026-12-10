@@ -39,12 +39,26 @@ def test_readiness_gate_runs_golden_qa_benchmark() -> None:
     assert "bash -n scripts/verify_golden_qa_benchmark.sh" in content
 
 
-def test_readiness_gate_compiles_demo_cleanup_script() -> None:
+def test_readiness_gate_compiles_all_python_scripts_in_one_pass() -> None:
+    """One compileall covers the backend package, backend/scripts and scripts/."""
     script = Path(__file__).resolve().parents[2] / "scripts" / "run_readiness_check.sh"
     content = script.read_text(encoding="utf-8")
 
-    assert "-m py_compile scripts/cleanup_demo_artifacts.py" in content
-    assert "-m py_compile backend/scripts/cleanup_demo_artifacts.py" in content
+    assert '-m compileall -q backend/app backend/scripts scripts' in content
+    assert "py_compile" not in content
+
+
+def test_readiness_gate_does_not_validate_archived_agent_scaffolding() -> None:
+    root = Path(__file__).resolve().parents[2]
+    content = (root / "scripts" / "run_readiness_check.sh").read_text(encoding="utf-8")
+
+    for retired in (
+        "smoke_docs.py",
+        "preimplementation_audit.py",
+        "validate_m13_codex_assets.py",
+        "validate_m14_launch_assets.py",
+    ):
+        assert retired not in content
 
 
 def test_readiness_gate_checks_demo_cleanup_dry_run_script_syntax() -> None:
@@ -89,14 +103,6 @@ def test_workbench_screenshot_capture_is_artifact_based_and_non_mutating() -> No
     assert "--apply" not in content
 
 
-def test_readiness_gate_compiles_yolo_preflight_script() -> None:
-    script = Path(__file__).resolve().parents[2] / "scripts" / "run_readiness_check.sh"
-    content = script.read_text(encoding="utf-8")
-
-    assert "-m py_compile scripts/yolo_preflight.py" in content
-    assert "-m py_compile backend/scripts/yolo_preflight.py" in content
-
-
 def test_demo_export_workflow_script_verifies_export_endpoints() -> None:
     script = Path(__file__).resolve().parents[2] / "scripts" / "verify_demo_export_workflow.sh"
     content = script.read_text(encoding="utf-8")
@@ -130,12 +136,3 @@ def test_workbench_default_state_script_verifies_populated_demo_start_state() ->
     assert "data.items" in content
     assert "Demo AOI - Geel buildings" in content
     assert "3/3 ready" in content
-
-
-def test_pass_end_check_excludes_vendor_and_build_outputs() -> None:
-    script = Path(__file__).resolve().parents[2] / "scripts" / "codex_pass_end_check.sh"
-    content = script.read_text(encoding="utf-8")
-
-    assert "--exclude-dir=node_modules" in content
-    assert "--exclude-dir=dist" in content
-    assert "--exclude-dir=__pycache__" in content

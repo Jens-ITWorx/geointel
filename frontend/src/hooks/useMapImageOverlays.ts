@@ -106,7 +106,7 @@ export function useMapImageOverlays({
     const candidates = [
       buildRasterOverlays({
         datasets: singleDataset,
-        sourceNames: ['spw_bathymetry'],
+        sourceNames: ['spw_bathymetry', 'emodnet_bathymetry'],
         opacity: 0.86,
         url: (id) => bathymetryRasterImageUrl(selectedProjectId, id),
         label: () => 'Waterbodemhoogte in mDNG',
@@ -137,7 +137,7 @@ export function useMapImageOverlays({
       activeThemeId === 'elevation'
         ? buildRasterOverlays({
             datasets: activeThemePartitions,
-            sourceNames: ['digitaal_vlaanderen_dhmv', 'spw_terrain'],
+            sourceNames: ['digitaal_vlaanderen_dhmv', 'spw_terrain', 'brussels_terrain'],
             opacity: 0.82,
             url: (id) => terrainImageUrl(selectedProjectId, id),
             label: getDatasetDisplayName,

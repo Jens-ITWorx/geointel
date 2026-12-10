@@ -17,7 +17,7 @@ export interface DetectionOperatorProfile {
   limitationMessage: string
 }
 
-// Every number below is a value recorded in docs/CODEX_EXECUTION_LOG.md for
+// Every number below is a value recorded in docs/EVIDENCE_LOG.md for
 // this exact model, tile size, overlap and threshold. Publishing a figure the
 // evidence record does not contain is the one thing an operator cannot check,
 // so tests/test_detection_profile_metrics_are_traceable.py refuses it.

@@ -253,7 +253,7 @@ def test_regional_operator_is_packaged_documented_and_uses_service_boundaries() 
     dataset_service = (ROOT / "backend/app/services/dataset_service.py").read_text(encoding="utf-8")
 
     assert "provision_regional_grb_buildings.py" in dockerfile
-    assert "py_compile scripts/provision_regional_grb_buildings.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "DatasetService.import_partitioned_vector_artifact" in operator
     assert '"identity_stable": True' in operator
     assert '"identity_scheme": "grb_ogc_feature_id"' in operator

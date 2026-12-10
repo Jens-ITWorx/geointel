@@ -132,7 +132,7 @@ def test_kempen_scope_operator_is_packaged_and_exposed_in_map_flow() -> None:
 
     assert "COPY scripts/geographic_scopes.py" in dockerfile
     assert "COPY scripts/provision_geographic_scope.py" in dockerfile
-    assert "py_compile scripts/provision_geographic_scope.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "Immutable scope dataset" in (ROOT / "scripts/provision_geographic_scope.py").read_text(encoding="utf-8")
     assert "Kempen (28 gemeenten)" in workspace
     assert 'aria-label="Regio"' not in workspace

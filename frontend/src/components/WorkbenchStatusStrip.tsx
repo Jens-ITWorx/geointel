@@ -46,6 +46,7 @@ const ANALYTICAL_SOURCE_NAMES = new Set([
   'dov_soil_map',
   'digitaal_vlaanderen_dhmv',
   'spw_terrain',
+  'brussels_terrain',
   'vmm_flood_hazard',
   'vmm_vha_bathymetry_profiles',
 ])

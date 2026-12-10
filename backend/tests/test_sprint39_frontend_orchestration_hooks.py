@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from tests.frontend_contract import read_feature
+from tests.frontend_contract import assert_calls, read_feature
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,7 +42,9 @@ def test_app_entrypoint_has_clean_encoding_and_react_imports() -> None:
     assert "from 'react'" in app
     assert "FormEvent" not in app
     assert "workbenchMainRef.current?.scrollTo({ top: 0, left: 0 })" in app
-    assert "const [activeWorkspace, setActiveWorkspace] = useState<WorkspaceKey>('map')" in app
+    # PR #19 moved the active workspace into the hash-synced hook; 'map' stays the default.
+    assert "const [activeWorkspace, setActiveWorkspace] = useHashWorkspace<WorkspaceKey>(" in app
+    assert_calls(app, "useHashWorkspace<WorkspaceKey>", first_argument="'map'")
 
 
 def test_demo_workflow_hook_owns_demo_api_and_cross_module_selection() -> None:

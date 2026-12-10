@@ -47,6 +47,7 @@ SOURCE_POLICIES: dict[str, SourcePolicy] = {
     "statbel": SourcePolicy("Statbel bevolking", "annual_release"),
     "waterinfo": SourcePolicy("Waterinfo meetreeksen", "annual_release"),
     "digitaal_vlaanderen_dhmv": SourcePolicy("Digitaal Hoogtemodel Vlaanderen", "edition"),
+    "brussels_terrain": SourcePolicy("UrbIS terreinmodel 2021", "edition"),
     "department_omgeving_thematic_raster": SourcePolicy("Omgeving thematische rasters", "edition"),
     "dov_soil_map": SourcePolicy("DOV bodemkaart", "edition"),
     "vmm_flood_hazard": SourcePolicy("VMM overstromingskaarten", "scenario"),

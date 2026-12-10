@@ -239,6 +239,6 @@ def test_source_freshness_operator_and_ui_contract_are_read_only() -> None:
     assert "method=\"POST\"" not in script
     assert "urlopen(request" in script
     assert "COPY scripts/audit_source_freshness.py" in dockerfile
-    assert "py_compile scripts/audit_source_freshness.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "<SourceFreshnessPanel" in app
     assert "/datasets/source-freshness" in api

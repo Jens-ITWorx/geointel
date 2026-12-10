@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -13,6 +14,10 @@ class SpwTerrainAcquireRequest(BaseModel):
     product_key: str = "spw_mnt_1m_2021_2022"
     resolution_m: float | None = Field(default=None, ge=1.0, le=10.0)
     force_refresh: bool = False
+
+
+class BrusselsTerrainAcquireRequest(SpwTerrainAcquireRequest):
+    product_key: Literal["urbis_dtm_2021"] = "urbis_dtm_2021"
 
 
 class SpwTerrainProductRead(BaseModel):

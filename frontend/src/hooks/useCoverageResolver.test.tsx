@@ -85,6 +85,20 @@ describe('useCoverageResolver', () => {
     expect(result.current.coverageDurationMs).toBeNull()
   })
 
+  it('resolves a saved polygon again when a free rectangle has the same extent', async () => {
+    const { result, rerender } = renderHook(
+      ({ areaId }) => useCoverageResolver({ projectId: 'project-1', bbox, areaId }),
+      { initialProps: { areaId: 'saved-area' as string | undefined } },
+    )
+    await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+    expect(mocks.resolveCoverage).toHaveBeenLastCalledWith(expect.objectContaining({ areaId: 'saved-area' }))
+
+    rerender({ areaId: undefined })
+    expect(result.current.coverage).toBeNull()
+    await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+    expect(mocks.resolveCoverage).toHaveBeenLastCalledWith(expect.objectContaining({ areaId: undefined }))
+  })
+
   it('clears stale coverage as soon as a different selection starts resolving', async () => {
     const nextBbox = { ...bbox, min_x: 5.1, max_x: 5.2 }
     const { result, rerender } = renderHook(

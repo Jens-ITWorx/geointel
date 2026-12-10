@@ -683,6 +683,7 @@ class DhmvAcquisitionService:
                 "license_note": DhmvAcquisitionService.LICENSE_NOTE,
                 "theme": "elevation",
                 "coverage_scope": "municipality" if payload.area_id else "bounded_selection",
+                "geometry_clipped_to_area": payload.area_id is not None,
             },
             provenance_metadata={
                 "acquisition": "explicit_bounded_tiled_wcs_coverage",
@@ -700,6 +701,7 @@ class DhmvAcquisitionService:
                 "bbox_epsg31370": prepared["bbox_epsg31370"],
                 "requested_resolution_m": prepared["resolution_m"],
                 "clipped_to_area_id": str(payload.area_id) if payload.area_id else None,
+                "coverage_geometry": mapping(scope_geometry),
                 "validation": validation,
                 "limitation_message": product.limitation_message,
                 "water_depth_available": False,

@@ -4,29 +4,33 @@ import hashlib
 import json
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.parser import BytesParser
 from email.policy import default
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request
 from uuid import UUID
 from xml.etree import ElementTree
 
+from app.core.config import Settings, get_settings
+from app.core.errors import AppError
+from app.models import Area, Dataset, Project
+from app.schemas.flood_hazard import (
+    FloodHazardAcquireRequest,
+    FloodHazardAcquisitionResult,
+    FloodHazardProductRead,
+)
+from app.services.dataset_service import DatasetService
+from app.services.outbound_request_guard import guarded_opener
 from geoalchemy2.shape import to_shape
 from pyproj import Transformer
 from shapely.geometry import box, mapping
 from shapely.ops import transform as shapely_transform
-
-from app.core.config import Settings, get_settings
-from app.core.errors import AppError
-from app.services.outbound_request_guard import guarded_opener
-from app.models import Area, Dataset, Project
-from app.schemas.flood_hazard import FloodHazardAcquireRequest, FloodHazardAcquisitionResult, FloodHazardProductRead
-from app.services.dataset_service import DatasetService
 
 
 @dataclass(frozen=True)
@@ -172,8 +176,14 @@ class FloodHazardAcquisitionService:
                 details={"width_m": width_m, "height_m": height_m},
                 status_code=422,
             )
-        width = max(1, math.ceil(width_m / resolution_m))
-        height = max(1, math.ceil(height_m / resolution_m))
+        grid_indices = (
+            math.floor(metric_bounds[0] / resolution_m),
+            math.floor(metric_bounds[1] / resolution_m),
+            math.ceil(metric_bounds[2] / resolution_m),
+            math.ceil(metric_bounds[3] / resolution_m),
+        )
+        width = grid_indices[2] - grid_indices[0]
+        height = grid_indices[3] - grid_indices[1]
         if width * height > settings.flood_hazard_max_pixels:
             raise AppError(
                 code="FLOOD_HAZARD_SELECTION_TOO_LARGE",
@@ -198,6 +208,7 @@ class FloodHazardAcquisitionService:
             "request_hash": request_hash,
             "bbox_epsg4326": bbox_4326,
             "bbox_epsg31370": bbox_31370,
+            "grid_indices": grid_indices,
             "width": width,
             "height": height,
         }
@@ -222,18 +233,16 @@ class FloodHazardAcquisitionService:
 
     @staticmethod
     def _tile_bounds(prepared: dict[str, Any]) -> list[tuple[float, float, float, float]]:
-        min_x, min_y, max_x, max_y = prepared["bbox_epsg31370"]
-        tiles: list[tuple[float, float, float, float]] = []
-        y = min_y
-        while y < max_y:
-            tile_max_y = min(y + FloodHazardAcquisitionService.WCS_TILE_SIDE_M, max_y)
-            x = min_x
-            while x < max_x:
-                tile_max_x = min(x + FloodHazardAcquisitionService.WCS_TILE_SIDE_M, max_x)
-                tiles.append((x, y, tile_max_x, tile_max_y))
-                x = tile_max_x
-            y = tile_max_y
-        return tiles
+        # VMM fits the BBOX onto a whole number of cells. Align its envelope
+        # before fetching to prevent fractional spacing on small rectangles.
+        min_x, min_y, max_x, max_y = prepared["grid_indices"]
+        resolution = prepared["resolution_m"]
+        tile_cells = math.floor(FloodHazardAcquisitionService.WCS_TILE_SIDE_M / resolution)
+        return [
+            (x * resolution, y * resolution, min(x + tile_cells, max_x) * resolution, min(y + tile_cells, max_y) * resolution)
+            for y in range(min_y, max_y, tile_cells)
+            for x in range(min_x, max_x, tile_cells)
+        ]
 
     @staticmethod
     def _scope_geometry(db, project_id: UUID, area_id: UUID | None, bbox_epsg4326: list[float]):

@@ -20,7 +20,7 @@ from app.services.storage_service import StorageService
 from app.services.source_registry_service import SourceRegistryService
 from app.services.temporal_analysis_service import TemporalAnalysisService
 from app.services.thematic_raster_analysis_service import ThematicRasterAnalysisService
-from tests.frontend_contract import assert_mentions, assert_wired, read_map_workspace, read_feature
+from tests.frontend_contract import assert_mentions, assert_wired, read_map_workspace, read_feature, read_frontend_styles
 
 
 class FakeSession:
@@ -449,11 +449,13 @@ def test_quality_scores_have_plain_language_interpretation() -> None:
 
 
 def test_map_and_detection_workspaces_avoid_page_length_driven_layouts() -> None:
-    root = Path(__file__).resolve().parents[2]
-    styles = (root / "frontend/src/styles/app.css").read_text(encoding="utf-8")
-    premium = (root / "frontend/src/styles/premium.css").read_text(encoding="utf-8")
+    styles = read_frontend_styles()
+    premium = read_frontend_styles()
 
-    assert "height: clamp(34rem, calc(100dvh - 10rem), 58rem);" in styles
+    # The clamp() explorer height was always overridden by the geointel-system explorer
+    # rule (removed in PR #19): the layout fills the viewport via flex and clips overflow.
+    assert "grid-template-rows: minmax(0, 1fr);\n  gap: 0;\n  flex: 1 1 auto;" in styles
+    assert "  height: auto;\n  overflow: hidden;\n  background: var(--gi-surface);" in styles
     assert ".geo-theme-list" in styles and "overflow-y: auto;" in styles
     assert "@media (max-width: 1500px)" in styles
     assert ".workspace-grid-ai {\n    grid-template-columns: minmax(0, 1fr);" in premium

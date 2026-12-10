@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,21 +21,33 @@ from app.schemas.segmentation import (
     SegmentationRunRead,
     SegmentationRunResponse,
 )
+from app.services.dataset_consumption_gate_service import DatasetConsumptionGate
+from app.services.demo_quota_service import DemoQuotaService
 from app.services.detection_georeferencing import pixel_points_to_epsg4326_polygon
 from app.services.detection_metrics_service import DetectionMetricsService
 from app.services.detection_qa_service import DetectionQaService
 from app.services.detection_service import DetectionService
-from app.services.dataset_consumption_gate_service import DatasetConsumptionGate
+from app.services.fixture_model_policy import (
+    FIXTURE_OUTPUT_WARNING,
+    assert_fixture_request_allowed,
+    is_fixture_run,
+)
 from app.services.model_registry_service import ModelRegistryService
 from app.services.qa_service import QaService
 from app.services.quality_service import QualityService
-from app.services.runtime_model_provenance_service import RuntimeModelProvenance, RuntimeModelProvenanceService
+from app.services.run_failure import fail_run_after_exception
+from app.services.runtime_model_provenance_service import (
+    RuntimeModelProvenance,
+    RuntimeModelProvenanceService,
+)
 from app.services.segmentation_adapter import (
     FixtureSegmentationAdapter,
     SamSegmentationAdapter,
     YoloSegmentationAdapter,
 )
 from app.services.tile_manifest_service import TileManifestService
+
+logger = logging.getLogger("geointel.segmentation")
 
 
 class SegmentationService:
@@ -59,6 +72,7 @@ class SegmentationService:
     ) -> SegmentationRunResponse:
         parameters = dict(parameters_json or {})
         resolved_settings = settings or get_settings()
+        assert_fixture_request_allowed(model_id, parameters, resolved_settings)
         dataset = SegmentationService._validate_run_request(db, project_id=project_id, dataset_id=dataset_id)
 
         model = ModelRegistryService.get_model_capability(
@@ -220,17 +234,17 @@ class SegmentationService:
         raise AppError(code="SEGMENTATION_MODEL_UNAVAILABLE", message="Segmentation model is unavailable", status_code=503)
 
     @staticmethod
-    def _fail_run_after_exception(db, analysis_run: AnalysisRun, job: Job, exc: Exception, fallback_code: str) -> None:
-        try:
-            db.rollback()
-        except Exception:
-            pass
-        code = getattr(exc, "code", None) or fallback_code
-        message = getattr(exc, "message", None) or "Unexpected internal error during analysis run"
-        try:
-            SegmentationService._mark_failed(db, analysis_run, job, code=str(code), message=str(message))
-        except Exception:
-            pass
+    def _fail_run_after_exception(db, analysis_run: AnalysisRun, job: Job, exc: Exception, fallback_code: str) -> bool:
+        return fail_run_after_exception(
+            db,
+            analysis_run,
+            job,
+            exc,
+            fallback_code=fallback_code,
+            mark_failed=SegmentationService._mark_failed,
+            logger=logger,
+            count_key="segmentation_count",
+        )
 
     @staticmethod
     def get_run(db, analysis_run_id: uuid.UUID) -> SegmentationRunRead:
@@ -519,6 +533,12 @@ class SegmentationService:
         f1_score = None
         if precision is not None and recall is not None:
             f1_score = (2 * precision * recall) / (precision + recall) if precision + recall > 0 else 0.0
+        # Fixture candidates come from the caller, not from a model. Keep the
+        # metrics (they are what the fixture tests assert) but label them so
+        # no reader mistakes them for inference quality.
+        fixture_output = is_fixture_run(run)
+        if fixture_output:
+            coverage_warnings.append(FIXTURE_OUTPUT_WARNING)
         status = "unsupported" if evidence.unsupported else "ok"
         quality_check = QualityService.persist_quality_check(
             db=db,
@@ -542,6 +562,7 @@ class SegmentationService:
                 "false_positives": evidence.false_positives,
                 "false_negatives": evidence.false_negatives,
                 "warnings": coverage_warnings + evidence.warnings,
+                "fixture_mode": fixture_output,
                 "unsupported_geometry": evidence.unsupported,
                 "coverage": coverage_summary,
                 "precision_recall_curve": precision_recall_curve,
@@ -580,6 +601,7 @@ class SegmentationService:
             "mean_iou": mean_iou,
             "iou_threshold": iou_threshold,
             "warnings": coverage_warnings + evidence.warnings,
+            "fixture_mode": fixture_output,
             "coverage": coverage_summary,
             "precision_recall_curve": precision_recall_curve,
             "calibration_sweep": calibration_sweep,
@@ -657,7 +679,9 @@ class SegmentationService:
     ) -> Job:
         """Accept a segmentation run for background execution."""
 
+        assert_fixture_request_allowed(model_id, parameters_json)
         SegmentationService._validate_run_request(db, project_id=project_id, dataset_id=dataset_id)
+        DemoQuotaService.admit_analysis_job(db, project_id)
         job = Job(
             id=uuid.uuid4(),
             job_type="segmentation.run",

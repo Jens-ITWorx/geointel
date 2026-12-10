@@ -4,8 +4,10 @@ const NON_IMAGERY_RASTER_SOURCES = new Set([
   'department_omgeving_thematic_raster',
   'digitaal_vlaanderen_dhmv',
   'spw_terrain',
+  'brussels_terrain',
   'vmm_flood_hazard',
   'spw_bathymetry',
+  'emodnet_bathymetry',
   'spw_walous_land_cover',
 ])
 
@@ -13,8 +15,10 @@ const MAP_RASTER_SOURCES = new Set([
   'department_omgeving_thematic_raster',
   'digitaal_vlaanderen_dhmv',
   'spw_terrain',
+  'brussels_terrain',
   'vmm_flood_hazard',
   'spw_bathymetry',
+  'emodnet_bathymetry',
   'spw_walous_land_cover',
 ])
 

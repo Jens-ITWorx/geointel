@@ -1,11 +1,16 @@
 import { chromium, request } from 'playwright'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+
+// GEOINTEL_BASE_URL is the canonical name (shared with uxAudit.mjs).
+// GE_INTEL_BASE_URL is the old, misspelled name and is still accepted.
+const DEFAULT_BASE_URL = 'http://127.0.0.1:1202'
+const DEFAULT_GOLDEN_MANIFEST = '../artifacts/rc8-golden-areas.json'
 
 function parseArguments(argv) {
   const parsed = {
-    baseUrl: process.env.GE_INTEL_BASE_URL || 'http://127.0.0.1:1202',
-    goldenManifest: process.env.GEOINTEL_GOLDEN_AREA_MANIFEST || '../artifacts/rc8-golden-areas.json',
+    baseUrl: process.env.GEOINTEL_BASE_URL || process.env.GE_INTEL_BASE_URL || DEFAULT_BASE_URL,
+    goldenManifest: process.env.GEOINTEL_GOLDEN_AREA_MANIFEST || DEFAULT_GOLDEN_MANIFEST,
     output: process.env.GEOINTEL_RELEASE_JOURNEY_OUTPUT || '../artifacts/rc8-release-journeys',
   }
   for (let index = 0; index < argv.length; index += 1) {
@@ -197,19 +202,49 @@ async function runApiJourneys(api, goldenManifest, evidence) {
     warning_count: temporal.warnings.length,
   }
 
+  // Datasets imported before phase-2 provenance (the Mol regression layers)
+  // stay viewable but must not leave GeoIntel: the export gate refuses them.
   const molDatasets = await apiCall(api, 'GET', `/api/v1/projects/${molProject.id}/datasets?limit=200`)
-  const exportDataset = molDatasets.items.find(
+  const legacyDataset = molDatasets.items.find(
     (dataset) => dataset.source_name === 'statbel' && dataset.dataset_type === 'vector',
   )
-  assert(exportDataset, 'No bounded Mol vector dataset is available for export')
+  assert(legacyDataset, 'No Mol Statbel vector dataset is available for the legacy export check')
+  const legacyExport = await api.fetch('/api/v1/exports/map-result', {
+    method: 'POST',
+    data: {
+      project_id: molProject.id,
+      mode: 'current',
+      bbox: bboxForArea(molArea),
+      dataset_id: legacyDataset.id,
+      area_id: molArea.source_area_id,
+      theme_id: 'population',
+      name: 'RC8 legacy provenance refusal',
+    },
+    timeout: 120_000,
+  })
+  const legacyPayload = await legacyExport.json().catch(() => ({}))
+  if (legacyDataset.provenance_status !== 'complete') {
+    assert(legacyExport.status() === 409, `Legacy dataset without provenance was not refused for export (HTTP ${legacyExport.status()})`)
+    assert(legacyPayload.error === 'DATASET_PROVENANCE_INCOMPLETE', `Legacy export refusal is ${legacyPayload.error}, not the provenance gate`)
+  }
+
+  // The bounded export itself runs on a governed national source snapshot.
+  const nationalDatasets = await apiCall(api, 'GET', `/api/v1/projects/${nationalProject.id}/datasets?limit=200`)
+  const exportDataset = nationalDatasets.items.find(
+    (dataset) => dataset.source_name === 'grb'
+      && dataset.dataset_type === 'vector'
+      && dataset.provenance_status === 'complete'
+      && dataset.bounds_json,
+  )
+  assert(exportDataset, 'No governed national GRB vector dataset is available for export')
   const exported = await apiCall(api, 'POST', '/api/v1/exports/map-result', {
-    project_id: molProject.id,
+    project_id: nationalProject.id,
     mode: 'current',
-    bbox: bboxForArea(molArea),
+    bbox: exportDataset.bounds_json,
     dataset_id: exportDataset.id,
-    area_id: molArea.source_area_id,
-    theme_id: 'population',
-    name: 'RC8 Mol population map result',
+    area_id: exportDataset.area_id,
+    theme_id: 'buildings',
+    name: 'RC8 governed GRB map result',
   }, { timeout: 120_000, label: 'bounded map export' })
   assert(exported.status === 'ready', `Map result export status is ${exported.status}`)
   const exportContent = await apiCall(api, 'GET', `/api/v1/exports/${exported.export_id}/content`)
@@ -217,7 +252,14 @@ async function runApiJourneys(api, goldenManifest, evidence) {
   evidence.export = {
     export_id: exported.export_id,
     export_type: exported.export_type,
+    dataset_id: exportDataset.id,
     feature_count: exportContent.content.features.length,
+    legacy_refusal: {
+      dataset_id: legacyDataset.id,
+      provenance_status: legacyDataset.provenance_status,
+      http_status: legacyExport.status(),
+      error: legacyPayload.error || null,
+    },
   }
 
   const assistantStatus = await apiCall(api, 'GET', '/api/v1/assistant/status')
@@ -228,15 +270,26 @@ async function runApiJourneys(api, goldenManifest, evidence) {
     api_context_verified: false,
   }
 
+  // The public demo fixture still seeds (guest login depends on it), but a
+  // fixture is never a production inference input. Configured YOLO runs on a
+  // bounded governed orthophoto inside the model's validated Kempen scope.
   const demo = await apiCall(api, 'POST', '/api/v1/demo/workflow', {})
   assert(demo.status === 'ready' && demo.raster_dataset_id, 'Demo PostGIS fixture is not ready')
   const modelAssets = await apiCall(api, 'GET', '/api/v1/detection/model-assets')
   const preferredAsset = modelAssets.items.find((asset) => asset.active)
     || modelAssets.items.find((asset) => asset.status === 'available')
   assert(preferredAsset, 'No local YOLO model asset is available')
+  const nationalMolArea = goldenManifest.areas.find((area) => area.key === 'mol_municipality')
+  const orthophotoJob = await apiCall(api, 'POST', `/api/v1/projects/${nationalProject.id}/datasets/orthophoto/acquire`, {
+    bbox: { min_x: 5.114, min_y: 51.19, max_x: 5.117, max_y: 51.192, crs: 'EPSG:4326' },
+    area_id: nationalMolArea.area_id,
+    product_key: 'most_recent',
+  }, { timeout: 180_000, label: 'governed orthophoto acquisition' })
+  assert(orthophotoJob.status === 'success' && orthophotoJob.output_dataset_id, 'Governed orthophoto acquisition failed')
   evidence.detection = {
-    project_id: demo.project_id,
-    raster_dataset_id: demo.raster_dataset_id,
+    project_id: nationalProject.id,
+    raster_dataset_id: orthophotoJob.output_dataset_id,
+    orthophoto_product: orthophotoJob.result_json?.product_key ?? null,
     model_asset_id: preferredAsset.model_asset_id,
     analysis_run_id: null,
     status: 'pending_browser_run',
@@ -248,6 +301,7 @@ async function runApiJourneys(api, goldenManifest, evidence) {
     molArea,
     demo,
     preferredAsset,
+    detectionRasterId: orthophotoJob.output_dataset_id,
   }
 }
 
@@ -258,6 +312,7 @@ async function runBrowserJourneys(baseUrl, browserData, goldenManifest, outputDi
   const failedRequests = []
   let expectedCoverageFailure = false
   let expectedCoverageConsoleErrors = 0
+  let expectedRefusalConsoleErrors = 0
 
   page.on('console', (message) => {
     if (message.type() !== 'error') return
@@ -266,6 +321,13 @@ async function runBrowserJourneys(baseUrl, browserData, goldenManifest, outputDi
       && /Failed to load resource: net::ERR_CONNECTION_FAILED/i.test(message.text())
     ) {
       expectedCoverageConsoleErrors -= 1
+      return
+    }
+    if (
+      expectedRefusalConsoleErrors > 0
+      && /status of 409/i.test(message.text())
+    ) {
+      expectedRefusalConsoleErrors -= 1
       return
     }
     consoleErrors.push(message.text())
@@ -278,7 +340,11 @@ async function runBrowserJourneys(baseUrl, browserData, goldenManifest, outputDi
       }
     }
   })
+  const clientErrorResponses = []
   page.on('response', (response) => {
+    if (response.url().startsWith(baseUrl) && response.status() >= 400 && response.status() < 500) {
+      clientErrorResponses.push(`${response.request().method()} ${response.url().replace(baseUrl, '')}: HTTP ${response.status()}`)
+    }
     if (response.url().startsWith(baseUrl) && response.url().includes('/api/') && response.status() >= 500) {
       failedRequests.push(`${response.request().method()} ${response.url()}: HTTP ${response.status()}`)
     }
@@ -330,13 +396,28 @@ async function runBrowserJourneys(baseUrl, browserData, goldenManifest, outputDi
     await page.getByTestId('workspace-nav-map').click()
     const backToExplorer = page.getByRole('button', { name: 'Terug naar gebiedsverkenner' })
     if (await backToExplorer.isVisible().catch(() => false)) await backToExplorer.click()
-    await page.getByLabel('Werkgebied').selectOption(browserData.molArea.source_area_id)
+    // The explorer replaced the work-area select with a municipality search and
+    // an active work-area status; the advanced workbench still has the select.
+    const areaSelect = page.getByLabel('Werkgebied')
+    if (await areaSelect.count()) {
+      await areaSelect.selectOption(browserData.molArea.source_area_id)
+    } else {
+      const activeArea = page.locator('.municipality-search-status strong')
+      await activeArea.waitFor({ state: 'visible', timeout: 15_000 })
+      assert(/Mol/.test(await activeArea.innerText()), 'Mol project does not activate the Mol work area')
+    }
     const forestTheme = page.getByRole('button', { name: /^Bos & groen/ })
     await waitUntilEnabled(forestTheme)
     await forestTheme.click()
     const fullArea = page.getByRole('button', { name: 'Volledig werkgebied' })
     await waitUntilEnabled(fullArea)
     await fullArea.click()
+    // The explorer runs only the chosen analyses, after an explicit start.
+    const analyzeSelection = page.getByRole('button', { name: 'Analyseer selectie' })
+    if (await analyzeSelection.count()) {
+      await waitUntilEnabled(analyzeSelection)
+      await analyzeSelection.click()
+    }
     await page.locator('.geo-primary-metrics').waitFor({ state: 'visible', timeout: 120_000 })
     const currentMetrics = await page.locator('.geo-primary-metrics').innerText()
     assert(/ha|km2|objecten|inwoners/i.test(currentMetrics), 'Mol map did not render a governed metric')
@@ -355,19 +436,36 @@ async function runBrowserJourneys(baseUrl, browserData, goldenManifest, outputDi
       { timeout: 120_000 },
     )
     await page.getByRole('button', { name: 'Volledig werkgebied' }).click()
+    const analyzeEvolution = page.getByRole('button', { name: 'Analyseer selectie' })
+    if (await analyzeEvolution.count()) {
+      await waitUntilEnabled(analyzeEvolution)
+      await analyzeEvolution.click()
+    }
     await compareResponse
     await page.locator('.geo-temporal-metrics').waitFor({ state: 'visible', timeout: 120_000 })
     evidence.browser.temporal_metric = await page.locator('.geo-temporal-metrics').innerText()
     await page.screenshot({ path: path.join(outputDir, '04-mol-evolution.png') })
 
+    // The Mol regression layers predate phase-2 provenance: the export gate
+    // must refuse them with an explicit reason instead of writing a file.
     const exportResponsePromise = page.waitForResponse(
-      (response) => response.url().includes('/api/v1/exports/map-result') && response.ok(),
+      (response) => response.url().includes('/api/v1/exports/map-result'),
       { timeout: 120_000 },
     )
+    expectedRefusalConsoleErrors = 1
     await page.getByRole('button', { name: 'Bewaar in downloads' }).click()
     const browserExportResponse = await exportResponsePromise
-    const browserExport = await responseJson(browserExportResponse, 'browser map export')
-    evidence.browser.export_id = browserExport.export_id
+    if (browserExportResponse.ok()) {
+      const browserExport = await responseJson(browserExportResponse, 'browser map export')
+      evidence.browser.export_id = browserExport.export_id
+    } else {
+      const refusal = await browserExportResponse.json().catch(() => ({}))
+      assert(
+        browserExportResponse.status() === 409 && refusal.error === 'DATASET_PROVENANCE_INCOMPLETE',
+        `Browser export failed for another reason: HTTP ${browserExportResponse.status()} ${refusal.error}`,
+      )
+      evidence.browser.export_refusal = { http_status: browserExportResponse.status(), error: refusal.error }
+    }
     await page.getByTestId('workspace-nav-exports').waitFor({ state: 'visible' })
     await page.screenshot({ path: path.join(outputDir, '05-export-center.png') })
 
@@ -391,34 +489,45 @@ async function runBrowserJourneys(baseUrl, browserData, goldenManifest, outputDi
     evidence.assistant.source_dataset_count = assistant.source_dataset_ids.length
     await page.screenshot({ path: path.join(outputDir, '06-ollama-context.png') })
 
-    await selectProject(page, browserData.demo.project_id)
+    await selectProject(page, browserData.nationalProject.id)
     await page.getByTestId('workspace-nav-ai').click()
     const detectionPanel = page.locator('.detection-lab-shell')
     await detectionPanel.waitFor({ state: 'visible', timeout: 30_000 })
-    const detectionRunSelects = detectionPanel.locator('.lab-form-grid select')
-    await detectionRunSelects.first().waitFor({ state: 'visible', timeout: 30_000 })
-    await detectionRunSelects.nth(0).selectOption(browserData.demo.raster_dataset_id)
-    await detectionRunSelects.nth(1).selectOption('yolo-configured')
-    const localModelDetails = detectionPanel.locator('details[aria-label="Lokale modelkeuze"]')
-    if (!await localModelDetails.getAttribute('open')) {
-      await localModelDetails.locator(':scope > summary').click()
+    const imagerySelect = detectionPanel.locator('.lab-form-grid label', { hasText: 'Luchtbeeld' }).locator('select').first()
+    await imagerySelect.waitFor({ state: 'visible', timeout: 30_000 })
+    await imagerySelect.selectOption(browserData.detectionRasterId)
+    const configuredGuidance = detectionPanel.getByText('Het actieve gevalideerde profiel')
+    if (!await configuredGuidance.isVisible().catch(() => false)) {
+      await detectionPanel.locator('.model-selector-trigger').first().click()
+      await page.locator('dialog.model-selector-dialog[open] [role="radio"]:not(:disabled)').first().click()
     }
-    await localModelDetails.locator('select').selectOption(browserData.preferredAsset.model_asset_id)
-    await detectionPanel.locator('.ai-lab-run-surface .lab-form-grid input[type="number"]').fill('0.50')
-    const detectionAction = detectionPanel.getByRole('button', { name: 'Gebouwen zoeken en op kaart tonen' })
+    await configuredGuidance.waitFor({ state: 'visible', timeout: 15_000 })
+    await detectionPanel.locator('.ai-lab-run-surface .lab-form-grid label', { hasText: 'Minimale zekerheid' }).locator('input').first().fill('0.50')
+    const detectionAction = detectionPanel.locator('.guided-detection-action')
     await waitUntilEnabled(detectionAction, 30_000)
     const detectionResponsePromise = page.waitForResponse(
       (response) => response.url().includes('/api/v1/detection/run') && response.ok(),
-      { timeout: 240_000 },
+      { timeout: 300_000 },
     )
     await detectionAction.click()
     const detectionResponse = await detectionResponsePromise
-    const detection = await responseJson(detectionResponse, 'browser configured YOLO run')
-    assert(detection.status === 'success', `Configured YOLO browser run status is ${detection.status}`)
-    evidence.detection.analysis_run_id = detection.analysis_run_id
-    evidence.detection.job_id = detection.job_id
-    evidence.detection.detection_count = detection.detection_count
-    evidence.detection.status = detection.status
+    const queued = await responseJson(detectionResponse, 'browser configured YOLO run')
+    // Detection Lab queues tiled GPU runs for the analysis worker; follow the
+    // job until the worker reports a terminal state.
+    const jobId = queued.job_id ?? queued.id
+    assert(jobId, 'Configured YOLO run returned no job identifier')
+    let detectionJob = queued
+    const detectionDeadline = Date.now() + 600_000
+    while (!['success', 'failed', 'error', 'cancelled'].includes(detectionJob.status)) {
+      assert(Date.now() < detectionDeadline, `Configured YOLO job ${jobId} is still ${detectionJob.status} after 10 minutes`)
+      await page.waitForTimeout(3_000)
+      detectionJob = await responseJson(await page.request.get(`${baseUrl}/api/v1/projects/${browserData.nationalProject.id}/jobs/${jobId}`), 'detection job status')
+    }
+    assert(detectionJob.status === 'success', `Configured YOLO job finished as ${detectionJob.status}: ${detectionJob.error_message || ''}`)
+    evidence.detection.job_id = jobId
+    evidence.detection.analysis_run_id = detectionJob.result_json?.analysis_run_id ?? detectionJob.analysis_run_id ?? null
+    evidence.detection.detection_count = detectionJob.result_json?.detection_count ?? null
+    evidence.detection.status = detectionJob.status
     await page.getByTestId('map-workspace').waitFor({ state: 'visible', timeout: 60_000 })
     const postDetectionMapText = await page.getByTestId('map-workspace').innerText()
     assert(
@@ -436,6 +545,7 @@ async function runBrowserJourneys(baseUrl, browserData, goldenManifest, outputDi
   } finally {
     evidence.browser.console_errors = consoleErrors
     evidence.browser.failed_requests = failedRequests
+    evidence.browser.client_error_responses = clientErrorResponses
     await browser.close()
   }
 
@@ -443,9 +553,32 @@ async function runBrowserJourneys(baseUrl, browserData, goldenManifest, outputDi
   assert(failedRequests.length === 0, `Unexpected API failures: ${failedRequests.join('\n')}`)
 }
 
+async function loadGoldenManifest(manifestPath) {
+  const resolved = path.resolve(manifestPath)
+  try {
+    await access(resolved)
+  } catch {
+    throw new Error(
+      [
+        `Golden-area manifest not found: ${resolved}`,
+        'The release journeys need the manifest written by scripts/provision_release_golden_areas.py.',
+        'Generate it (see e2e/README.md), then point to it with',
+        '  GEOINTEL_GOLDEN_AREA_MANIFEST=/path/to/rc8-golden-areas.json npm run test:e2e',
+        'or',
+        '  npm run test:e2e -- --golden-manifest /path/to/rc8-golden-areas.json',
+      ].join('\n'),
+    )
+  }
+  try {
+    return JSON.parse(await readFile(resolved, 'utf8'))
+  } catch (error) {
+    throw new Error(`Golden-area manifest is not valid JSON: ${resolved}: ${error.message}`)
+  }
+}
+
 async function main() {
   const args = parseArguments(process.argv.slice(2))
-  const goldenManifest = JSON.parse(await readFile(args.goldenManifest, 'utf8'))
+  const goldenManifest = await loadGoldenManifest(args.goldenManifest)
   assert(goldenManifest.area_count === 7, `Expected seven golden Areas, got ${goldenManifest.area_count}`)
   await mkdir(args.output, { recursive: true })
   const evidence = {

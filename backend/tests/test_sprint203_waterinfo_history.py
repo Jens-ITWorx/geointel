@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from shapely.geometry import box
-from tests.frontend_contract import read_feature
+from tests.frontend_contract import read_feature, read_frontend_styles
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -130,7 +130,7 @@ def test_waterinfo_operator_is_packaged_and_readiness_checked() -> None:
     dockerfile = (ROOT / "deploy" / "unraid" / "Dockerfile.all-in-one").read_text(encoding="utf-8")
     vector_service = (ROOT / "backend" / "app" / "services" / "vector_feature_service.py").read_text(encoding="utf-8")
 
-    assert "py_compile scripts/provision_waterinfo_station_history.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "COPY scripts/provision_waterinfo_station_history.py" in dockerfile
     assert '"provision_waterinfo_station_history.py"' in vector_service
     assert '"sum", "mean", "area_weighted_sum"' in vector_service
@@ -146,7 +146,7 @@ def test_frontend_loads_all_dataset_pages_after_temporal_import_expansion() -> N
 
 
 def test_source_inventory_remains_full_width_after_premium_desktop_rules() -> None:
-    styles = (ROOT / "frontend" / "src" / "styles" / "premium.css").read_text(encoding="utf-8")
+    styles = read_frontend_styles()
 
     final_rule = styles.rsplit(".workspace-grid-data > section.source-catalog-panel", maxsplit=1)[1]
     assert "grid-column: 1 / -1" in final_rule

@@ -126,7 +126,7 @@ export function useMapOrthophotoAnalysis({
     setLastQuality(null)
     setLastDetectionCount(null)
     setLastAnalysisRunId(null)
-  }, [selectionBbox?.min_x, selectionBbox?.min_y, selectionBbox?.max_x, selectionBbox?.max_y, selectedProductKey])
+  }, [selectedAreaId, selectionBbox?.min_x, selectionBbox?.min_y, selectionBbox?.max_x, selectionBbox?.max_y, selectedProductKey])
 
   const run = async (bbox: VectorSelectionBBox): Promise<boolean> => {
     if (!selectedProjectId) {

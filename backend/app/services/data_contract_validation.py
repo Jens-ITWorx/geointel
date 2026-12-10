@@ -814,12 +814,26 @@ class DataContractValidator:
         asset: DataAssetValidationInput,
         issues: list[ValidationIssue],
     ) -> None:
-        source_crs = _normalise_crs(asset.source_crs)
-        storage_crs = _normalise_crs(asset.storage_crs)
+        source_crs, source_crs_error = _parse_crs(asset.source_crs)
+        storage_crs, storage_crs_error = _parse_crs(asset.storage_crs)
         if asset.source_crs and source_crs is None:
-            _issue(issues, "SOURCE_CRS_INVALID", "crs", "source_crs", "Source CRS is not parseable.", observed=asset.source_crs)
+            _issue(
+                issues,
+                "SOURCE_CRS_INVALID",
+                "crs",
+                "source_crs",
+                _crs_issue_message("Source CRS is not parseable.", source_crs_error),
+                observed=asset.source_crs,
+            )
         if asset.storage_crs and storage_crs is None:
-            _issue(issues, "STORAGE_CRS_INVALID", "crs", "storage_crs", "Storage CRS is not parseable.", observed=asset.storage_crs)
+            _issue(
+                issues,
+                "STORAGE_CRS_INVALID",
+                "crs",
+                "storage_crs",
+                _crs_issue_message("Storage CRS is not parseable.", storage_crs_error),
+                observed=asset.storage_crs,
+            )
         if contract.require_storage_crs and storage_crs is None:
             _issue(
                 issues,
@@ -829,7 +843,21 @@ class DataContractValidator:
                 "An explicit storage CRS is required by this contract.",
             )
         if contract.accepted_source_crs:
-            expected = {_normalise_crs(value) for value in contract.accepted_source_crs}
+            expected = set()
+            for value in contract.accepted_source_crs:
+                normalised, error = _parse_crs(value)
+                if normalised is None:
+                    # A contract CRS that cannot be parsed would otherwise be
+                    # dropped and silently narrow the accepted set.
+                    _issue(
+                        issues,
+                        "CONTRACT_CRS_INVALID",
+                        "crs",
+                        "accepted_source_crs",
+                        _crs_issue_message("Contract accepted source CRS is not parseable.", error),
+                        observed=value,
+                    )
+                expected.add(normalised)
             if source_crs is None or source_crs not in expected:
                 _issue(
                     issues,
@@ -841,7 +869,16 @@ class DataContractValidator:
                     observed=source_crs or asset.source_crs,
                 )
         if contract.canonical_storage_crs:
-            expected_storage_crs = _normalise_crs(contract.canonical_storage_crs)
+            expected_storage_crs, expected_storage_error = _parse_crs(contract.canonical_storage_crs)
+            if expected_storage_crs is None:
+                _issue(
+                    issues,
+                    "CONTRACT_CRS_INVALID",
+                    "crs",
+                    "canonical_storage_crs",
+                    _crs_issue_message("Contract canonical storage CRS is not parseable.", expected_storage_error),
+                    observed=contract.canonical_storage_crs,
+                )
             if storage_crs != expected_storage_crs:
                 _issue(
                     issues,
@@ -864,7 +901,7 @@ class DataContractValidator:
                 )
 
         bounds = _coerce_bounds(asset.bounds, issues)
-        observed_bounds = _geometry_bounds(asset.geometry_records)
+        observed_bounds = _geometry_bounds(asset.geometry_records, issues)
         effective_bounds = observed_bounds or bounds
         if contract.require_bounds and effective_bounds is None:
             _issue(issues, "BOUNDS_REQUIRED", "bounds", "bounds", "Spatial bounds are required by this contract.")
@@ -1455,17 +1492,31 @@ def _issue(
     )
 
 
-def _normalise_crs(value: str | None) -> str | None:
+def _parse_crs(value: str | None) -> tuple[str | None, str | None]:
+    """Return ``(normalised_crs, parse_error)`` for a CRS value.
+
+    The parse error is kept so validation issues can say why a CRS was
+    rejected instead of reporting a bare "not parseable".
+    """
+
     if not _nonempty(value):
-        return None
+        return None, None
     try:
         crs = CRS.from_user_input(value)
-    except Exception:
-        return None
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
     authority = crs.to_authority()
     if authority:
-        return f"{authority[0].upper()}:{authority[1]}"
-    return crs.to_string()
+        return f"{authority[0].upper()}:{authority[1]}", None
+    return crs.to_string(), None
+
+
+def _normalise_crs(value: str | None) -> str | None:
+    return _parse_crs(value)[0]
+
+
+def _crs_issue_message(prefix: str, error: str | None) -> str:
+    return f"{prefix} ({error})" if error else prefix
 
 
 def _coerce_bounds(value: Any, issues: list[ValidationIssue]) -> BoundingBox | None:
@@ -1504,15 +1555,27 @@ def _coerce_geometry(value: BaseGeometry | Mapping[str, Any], index: int, issues
         return None
 
 
-def _geometry_bounds(records: Iterable[GeometryRecord]) -> BoundingBox | None:
+def _geometry_bounds(
+    records: Iterable[GeometryRecord],
+    issues: list[ValidationIssue] | None = None,
+) -> BoundingBox | None:
+    """Envelope of all parseable geometries.
+
+    Unparseable geometries cannot contribute to the envelope. They are
+    reported as one ``BOUNDS_GEOMETRY_INCOMPLETE`` issue so the bounds
+    checks are never silently based on a subset of the records.
+    """
+
     min_x = min_y = max_x = max_y = None
-    for record in records:
+    unparseable_indexes: list[int] = []
+    for index, record in enumerate(records):
         if isinstance(record.geometry, BaseGeometry):
             geometry = record.geometry
         else:
             try:
                 geometry = shape(record.geometry)
             except Exception:
+                unparseable_indexes.append(index)
                 continue
         if not geometry.is_empty:
             record_min_x, record_min_y, record_max_x, record_max_y = (
@@ -1522,6 +1585,18 @@ def _geometry_bounds(records: Iterable[GeometryRecord]) -> BoundingBox | None:
             min_y = record_min_y if min_y is None else min(min_y, record_min_y)
             max_x = record_max_x if max_x is None else max(max_x, record_max_x)
             max_y = record_max_y if max_y is None else max(max_y, record_max_y)
+    if unparseable_indexes and issues is not None:
+        _issue(
+            issues,
+            "BOUNDS_GEOMETRY_INCOMPLETE",
+            "bounds",
+            "geometry_records",
+            "Observed bounds exclude geometries that cannot be parsed; bounds checks are incomplete.",
+            observed={
+                "unparseable_geometry_count": len(unparseable_indexes),
+                "first_indexes": unparseable_indexes[:10],
+            },
+        )
     if min_x is None or min_y is None or max_x is None or max_y is None:
         return None
     return BoundingBox(min_x, min_y, max_x, max_y)

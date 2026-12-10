@@ -11,6 +11,7 @@ class OrthophotoAcquireRequest(BaseModel):
     bbox: VectorSelectionBBox
     area_id: UUID | None = None
     product_key: str = "most_recent"
+    clip_to_coverage_zone: bool = False
     force_refresh: bool = False
     resolution_m: float | None = Field(default=None, ge=0.1, le=2.0)
 

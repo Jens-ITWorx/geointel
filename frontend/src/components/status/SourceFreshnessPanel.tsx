@@ -10,6 +10,7 @@ import type {
   SourceFreshnessReport,
   SourceFreshnessStatus,
 } from '../../types'
+import { StatusNotice } from './StatusNotice'
 
 interface SourceFreshnessPanelProps {
   report: SourceFreshnessReport | null
@@ -171,8 +172,15 @@ export function SourceFreshnessPanel({
         </div>
       </div>
 
-      {error ? <p className="inline-error">{error}</p> : null}
-      {!report && !error ? <p className="empty-state">{loading ? 'Bronstatus wordt gecontroleerd...' : 'Geen projectbronstatus beschikbaar.'}</p> : null}
+      {error ? <StatusNotice kind="error" variant="inline" className="inline-error" message={error} /> : null}
+      {!report && !error ? (
+        <StatusNotice
+          kind={loading ? 'loading' : 'empty'}
+          variant="inline"
+          className="empty-state"
+          message={loading ? 'Bronstatus wordt gecontroleerd...' : 'Geen projectbronstatus beschikbaar.'}
+        />
+      ) : null}
       {report && summary ? (
         <>
           <div className="source-freshness-summary" aria-label="Samenvatting broncontrole">
@@ -208,7 +216,7 @@ export function SourceFreshnessPanel({
                 <span>{catalogReport.summary.available_count}/{catalogReport.summary.provider_count} bereikbaar</span>
               ) : null}
             </div>
-            {catalogError ? <p className="inline-error">{catalogError}</p> : null}
+            {catalogError ? <StatusNotice kind="error" variant="inline" className="inline-error" message={catalogError} /> : null}
             {!catalogReport && !catalogError ? (
               <p className="source-catalog-empty">Vergelijk lokale GRB-, orthofoto-, Statbel- en landbouwversies met hun officiële publicatie-evidentie.</p>
             ) : null}
@@ -222,8 +230,8 @@ export function SourceFreshnessPanel({
                 </p>
               </>
             ) : null}
-            {grbRefreshPlanLoading ? <p className="source-catalog-empty">Veilig vernieuwingsplan wordt opgebouwd...</p> : null}
-            {grbRefreshPlanError ? <p className="inline-error">{grbRefreshPlanError}</p> : null}
+            {grbRefreshPlanLoading ? <StatusNotice kind="loading" variant="inline" className="source-catalog-empty" message="Veilig vernieuwingsplan wordt opgebouwd..." /> : null}
+            {grbRefreshPlanError ? <StatusNotice kind="error" variant="inline" className="inline-error" message={grbRefreshPlanError} /> : null}
             {grbRefreshPlan ? (
               <div className="grb-refresh-plan">
                 <div className="grb-refresh-plan-heading">

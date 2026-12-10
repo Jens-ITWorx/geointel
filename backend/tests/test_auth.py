@@ -10,9 +10,11 @@ from app.core.config import get_settings
 from app.core.public_demo import PUBLIC_DEMO_PROJECT_ID
 from app.db.session import get_db
 from app.main import create_app
+from app.schemas.coverage import CoverageResolveResponse
 from app.schemas.demo import DemoWorkflowResponse
 from app.services.auth_service import AuthService
 from app.services.change_detection_service import ChangeDetectionService
+from app.services.coverage_registry_service import CoverageRegistryService
 from app.services.dataset_service import DatasetService
 from app.services.detection_service import DetectionService
 from app.services.demo_workflow_service import DemoWorkflowService
@@ -212,6 +214,13 @@ def test_guest_login_exposes_models_but_rejects_management_and_cross_project_req
             "themes": [],
         },
     )
+    cross_project_history = client.post(
+        "/api/v1/external/coverage/land-cover-history",
+        json={
+            "project_id": "00000000-0000-0000-0000-000000000999",
+            "bbox": {"minx": 4.9, "miny": 51.0, "maxx": 5.0, "maxy": 51.1},
+        },
+    )
     bounded_acquisition = client.post(
         f"/api/v1/projects/{project_id}/datasets/orthophoto/acquire",
         json={},
@@ -244,12 +253,69 @@ def test_guest_login_exposes_models_but_rejects_management_and_cross_project_req
     assert cross_project_runs.json()["error"] == "GUEST_PROJECT_SCOPE_REQUIRED"
     assert cross_project_coverage.status_code == 403
     assert cross_project_coverage.json()["error"] == "GUEST_PROJECT_SCOPE_REQUIRED"
+    assert cross_project_history.status_code == 403
+    assert cross_project_history.json()["error"] == "GUEST_PROJECT_SCOPE_REQUIRED"
     assert bounded_acquisition.status_code == 422
     assert bounded_acquisition.json()["error"] != "GUEST_READ_ONLY"
     assert cross_project_acquisition.status_code == 403
     assert cross_project_acquisition.json()["error"] == "GUEST_PROJECT_SCOPE_REQUIRED"
     assert bounded_derived_selection.status_code == 422
     assert bounded_derived_selection.json()["error"] != "GUEST_READ_ONLY"
+
+
+def test_guest_coverage_previews_keep_the_analysis_budget_available(monkeypatch) -> None:
+    project_id = PUBLIC_DEMO_PROJECT_ID
+    monkeypatch.setattr(AuthService, "_guest_requests", {})
+    demo = DemoWorkflowResponse(
+        project_id=project_id,
+        area_id=uuid4(),
+        reference_dataset_id=uuid4(),
+        candidate_dataset_id=uuid4(),
+        raster_dataset_id=uuid4(),
+        quality_check_id=uuid4(),
+        metric_count=6,
+        status="ok",
+        message="Demo ready",
+        created=False,
+    )
+    monkeypatch.setattr(DemoWorkflowService, "seed", staticmethod(lambda _db: demo))
+    monkeypatch.setenv("GEOINTEL_GUEST_COMPUTE_REQUESTS_PER_MINUTE", "1")
+    monkeypatch.setenv("GEOINTEL_GUEST_COVERAGE_REQUESTS_PER_MINUTE", "6")
+    client = auth_client(monkeypatch, guest_access=True)
+    client.app.dependency_overrides[get_db] = lambda: object()
+
+    def resolve(_db, project_id, bbox, themes, area_id=None):
+        return CoverageResolveResponse(
+            project_id=project_id,
+            bbox=bbox,
+            requested_themes=themes,
+            intersected_zones=["flanders"],
+            outside_supported_scope=False,
+            items=[],
+            warnings=[],
+        )
+
+    monkeypatch.setattr(CoverageRegistryService, "resolve", staticmethod(resolve))
+    assert client.post("/api/v1/auth/guest").status_code == 200
+    coverage_path = "/api/v1/external/coverage/resolve"
+    payload = {
+        "project_id": str(project_id),
+        "bbox": {"minx": 4.9, "miny": 51.0, "maxx": 5.0, "maxy": 51.1},
+        "themes": ["buildings"],
+    }
+
+    for _ in range(6):
+        assert client.post(coverage_path, json=payload).status_code == 200
+    limited_coverage = client.post(coverage_path, json=payload)
+    assert limited_coverage.status_code == 429
+    assert limited_coverage.json()["error"] == "GUEST_COVERAGE_RATE_LIMITED"
+    assert int(limited_coverage.headers["retry-after"]) > 0
+
+    analysis_path = f"/api/v1/projects/{project_id}/datasets/{demo.candidate_dataset_id}/vector/select"
+    assert client.post(analysis_path, json={}).status_code == 422
+    limited_analysis = client.post(analysis_path, json={})
+    assert limited_analysis.status_code == 429
+    assert limited_analysis.json()["error"] == "GUEST_COMPUTE_RATE_LIMITED"
 
 
 def test_guest_change_detection_binds_both_datasets_to_signed_demo_project(monkeypatch) -> None:

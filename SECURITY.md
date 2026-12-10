@@ -27,7 +27,7 @@ locations. Treat screenshots, contact sheets, coordinates, source archives,
 SQLite/WAL state, model output and exports as potentially sensitive. These
 belong in controlled external storage, not the source repository.
 
-Local Codex inputs, calibration databases, runtime data, generated reports and
+Local scratch inputs, calibration databases, runtime data, generated reports and
 cross-project scratch are not release source. Never commit live `.env` files,
 private keys, production backups or databases, customer or operator data,
 unpublished imagery, credentials or private datasets. Public examples and tests

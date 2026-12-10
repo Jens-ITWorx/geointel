@@ -430,7 +430,7 @@ def test_expansion_scripts_are_packaged_and_readiness_checked() -> None:
         "probe_mdk_bathymetry.py",
     ):
         assert f"COPY scripts/{script}" in dockerfile
-        assert f"py_compile scripts/{script}" in readiness
+        assert "-m compileall -q backend/app backend/scripts scripts" in readiness
 
     sources = {
         item["key"]: item

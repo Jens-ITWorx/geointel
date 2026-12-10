@@ -17,10 +17,16 @@ import {
   selectionFeatureLimit,
   splitSelectionBbox,
   temporalDatasetAreaMatch,
+  vectorSelectionDownloadPayload,
 } from './mapWorkspaceUtils'
-import type { VectorSelectionBBox, VectorSelectionResponse } from '../../types'
+import type { DatasetCreateResponse, VectorSelectionBBox, VectorSelectionResponse } from '../../types'
 
 describe('map workspace selection guards', () => {
+  it('reports the WGS84 surface area of the Walloon reference rectangle', () => {
+    // Independent WGS84 Geod polygon area, within one square metre at this extent.
+    const area = selectionAreaSquareMetres({ min_x: 4.886, min_y: 50.397, max_x: 4.895, max_y: 50.405 })
+    expect(Math.abs(area! - 569_424.49)).toBeLessThan(1)
+  })
   it('normalizes drag corners into an EPSG:4326 bbox', () => {
     expect(normalizeBboxFromCorners([5.2, 51.3], [4.8, 50.9])).toEqual({
       min_x: 4.8,
@@ -195,5 +201,57 @@ describe('map workspace selection guards', () => {
       { id: 'year-2022', observed_at: '2022-12-31T23:59:59Z', imported_at: '2026-07-21T00:00:00Z' },
     ])
     expect(snapshots.map((dataset) => dataset.id)).toEqual(['year-2022', 'new-2025'])
+  })
+})
+
+
+describe('vector selection downloads', () => {
+  it('records the published manifest and reports capped downloads as incomplete', () => {
+    const manifest = 'a'.repeat(64)
+    const result: VectorSelectionResponse = {
+      selection_bbox: normalizeBboxFromCorners([4.8, 51.0], [5.2, 51.2]),
+      selection_area_id: 'area',
+      feature_count: 1,
+      total_feature_count: 2,
+      truncated: true,
+      limit: 1,
+      geojson: { type: 'FeatureCollection', features: [] },
+    }
+    const published: DatasetCreateResponse = {
+      id: 'published',
+      project_id: 'project',
+      name: 'Regional buildings',
+      dataset_type: 'vector',
+      source: 'grb',
+      source_name: 'grb',
+      status: 'ready',
+      provenance_status: 'complete',
+      source_metadata: {
+        aoi_vector_layer_complete: true,
+        partition_manifest_sha256: manifest,
+        aoi_vector_coverage_zone: 'flanders',
+        attribution: 'Digitaal Vlaanderen',
+        license_note: 'Hergebruik met bronvermelding.',
+      },
+    }
+
+    expect(vectorSelectionDownloadPayload(result, published)).toMatchObject({
+      ...result.geojson,
+      geointel_provenance: {
+        dataset_id: 'published',
+        project_id: 'project',
+        source_name: 'grb',
+        selection_area_id: 'area',
+        selection_bbox: result.selection_bbox,
+        partition_manifest_sha256: manifest,
+        coverage_zone: 'flanders',
+        attribution: 'Digitaal Vlaanderen',
+        license_note: 'Hergebruik met bronvermelding.',
+        complete: false,
+        feature_count: 1,
+        total_feature_count: 2,
+      },
+    })
+    expect(vectorSelectionDownloadPayload(result, { ...published, source_metadata: {} })).toBe(result.geojson)
   })
 })

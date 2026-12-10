@@ -61,8 +61,21 @@ build/
 .idea/
 
 # Local investigation scratch is never repository input.
+# Coding-assistant instructions and state stay on the developer's machine.
+/AGENTS.md
+**/AGENTS.md
+CLAUDE.md
+CODEX_START.md
+GEMINI.md
+.cursorrules
+/.claude/
+/.codex/
+/.cursor/
 /.codex-input/
 /.codex-artifacts/
 /.playwright-mcp/
 /.mcp.json
 /data/
+
+# Playwright/test-runner output and ad-hoc local logs.
+test-results/

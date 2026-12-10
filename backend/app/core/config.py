@@ -1,3 +1,4 @@
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
@@ -67,6 +68,14 @@ class Settings(BaseSettings):
         le=120,
         validation_alias="GEOINTEL_GUEST_COMPUTE_REQUESTS_PER_MINUTE",
     )
+    guest_coverage_requests_per_minute: int = Field(
+        default=24,
+        ge=1,
+        le=120,
+        validation_alias="GEOINTEL_GUEST_COVERAGE_REQUESTS_PER_MINUTE",
+    )
+    guest_queue_max_jobs: int = Field(default=4, ge=1, le=100, validation_alias="GEOINTEL_GUEST_QUEUE_MAX_JOBS")
+    guest_storage_max_mb: int = Field(default=1024, ge=1, validation_alias="GEOINTEL_GUEST_STORAGE_MAX_MB")
     guest_compute_max_concurrency: int = Field(
         default=2,
         ge=1,
@@ -426,6 +435,18 @@ class Settings(BaseSettings):
         default=2.0, ge=0.5, le=60.0, validation_alias="GEOINTEL_ANALYSIS_WORKER_POLL_SECONDS"
     )
     database_statement_timeout_ms: int = Field(default=5_000, validation_alias="DATABASE_STATEMENT_TIMEOUT_MS")
+    # Fixture models (``manual-fixture-detector`` / ``fixture-segmenter``)
+    # persist caller-supplied geometries as if they were model output. They
+    # exist for tests and explicit demo fixtures only and stay disabled unless
+    # an operator opts in.
+    fixture_models_enabled: bool = Field(default=False, validation_alias="GEOINTEL_FIXTURE_MODELS_ENABLED")
+    # Direct loopback callers (operator scripts run inside the container
+    # against 127.0.0.1:8000) may skip the session check only when an operator
+    # opts in explicitly. Requests forwarded by nginx never qualify.
+    loopback_auth_bypass_enabled: bool = Field(
+        default=False,
+        validation_alias="GEOINTEL_LOOPBACK_AUTH_BYPASS_ENABLED",
+    )
     yolo_enabled: bool = Field(default=False, validation_alias="YOLO_ENABLED")
     yolo_models_dir: str = Field(default="/app/models", validation_alias="YOLO_MODELS_DIR")
     yolo_model_path: str | None = Field(default=None, validation_alias="YOLO_MODEL_PATH")
@@ -580,5 +601,12 @@ class Settings(BaseSettings):
         return self
 
 
+@lru_cache(maxsize=1)
 def get_settings() -> Settings:
+    """Return the process-wide settings instance.
+
+    Settings are parsed once per process. Code that changes the environment at
+    runtime (tests) must call ``get_settings.cache_clear()`` afterwards.
+    """
+
     return Settings()

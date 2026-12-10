@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
+from hashlib import sha256
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -25,6 +26,7 @@ from app.schemas.assistant import (
 )
 from app.schemas.flood_hazard import FloodHazardSelectionRequest
 from app.schemas.thematic_raster import ThematicRasterSelectionRequest
+from app.services.aoi_operation_service import AoiOperationService
 from app.services.flood_hazard_acquisition_service import FloodHazardAcquisitionService
 from app.services.flood_hazard_analysis_service import FloodHazardAnalysisService
 from app.services.thematic_raster_acquisition_service import ThematicRasterAcquisitionService
@@ -33,6 +35,12 @@ from app.services.vector_feature_service import VectorFeatureService
 
 
 class GeoAssistantService:
+    SCOPED_VECTOR_SOURCES = {"flanders": "grb", "wallonia": "spw_picc"}
+    SCOPED_VECTOR_ZONE_LABELS = {"flanders": "Vlaanderen", "wallonia": "Wallonië"}
+    SCOPED_VECTOR_COVERAGE = {
+        "roads": ("road_coverage", "wegendekking", "Wegenmetingen", "lengtes"),
+        "buildings": ("building_coverage", "gebouwendekking", "Gebouwenmetingen", "oppervlaktes"),
+    }
     HISTORY_KEYWORDS = (
         "histor",
         "evolu",
@@ -83,7 +91,7 @@ class GeoAssistantService:
         "terrain": ("hoogte", "reliëf", "terrein", "dhmv"),
         "accessibility": ("bereikbaarheid", "bereikbaar", "knooppuntwaarde", "collectief vervoer"),
         "services": ("voorziening", "voorzieningen", "voorzieningenniveau"),
-        "roads": ("weg", "wegen", "wegennet", "rijbaan", "rijbanen", "straat", "straten"),
+        "roads": ("weg", "wegen", "wegennet", "weglengte", "wegsegment", "rijbaan", "rijbanen", "straat", "straten"),
         "parcels": ("perceel", "percelen", "kadastraal", "kadaster"),
     }
 
@@ -340,7 +348,100 @@ class GeoAssistantService:
         return str(metadata.get("provider") or dataset.source_name or dataset.source)
 
     @staticmethod
-    def _current_dataset_score(dataset: Dataset) -> tuple[int, float, int]:
+    def _covers_whole_area(dataset: Dataset, area: Area | None) -> bool:
+        """True unless the dataset only covers a drawn selection or a partition.
+
+        A governed acquisition clipped to the work area records
+        ``geometry_clipped_to_selection`` as well; it covers the whole area only
+        when it was clipped to that area and its extent spans the area's extent
+        (one tile of a partitioned regional acquisition does not).
+        """
+
+        metadata = dataset.source_metadata if isinstance(dataset.source_metadata, dict) else {}
+        selection_bounded = (
+            metadata.get("geometry_clipped_to_selection") is True
+            or metadata.get("coverage_scope") == "bounded_selection"
+        )
+        if not selection_bounded:
+            return True
+        bounds = metadata.get("bbox_epsg4326")
+        if (
+            metadata.get("geometry_clipped_to_area") is not True
+            or area is None
+            or dataset.area_id != area.id
+            or not isinstance(bounds, list)
+            or len(bounds) != 4
+        ):
+            return False
+        try:
+            min_x, min_y, max_x, max_y = (float(value) for value in bounds)
+            area_min_x, area_min_y, area_max_x, area_max_y = to_shape(area.geometry).bounds
+        except (TypeError, ValueError):
+            return False
+        tolerance = 1e-6
+        return (
+            min_x <= area_min_x + tolerance
+            and min_y <= area_min_y + tolerance
+            and max_x >= area_max_x - tolerance
+            and max_y >= area_max_y - tolerance
+        )
+
+    @classmethod
+    def _managed_vector_zone(cls, dataset: Dataset) -> str | None:
+        metadata = dataset.source_metadata if isinstance(dataset.source_metadata, dict) else {}
+        zone = metadata.get("aoi_vector_coverage_zone")
+        if (
+            isinstance(zone, str)
+            and cls.SCOPED_VECTOR_SOURCES.get(zone) == dataset.source_name
+            and VectorFeatureService._dataset_theme(dataset) in cls.SCOPED_VECTOR_COVERAGE
+            and metadata.get("coverage_zones") == [zone]
+            and metadata.get("aoi_vector_layer_complete") is True
+        ):
+            return zone
+        return None
+
+    @classmethod
+    def _vector_scopes_for_selection(cls, db: Session, area: Area, selection_geometry: Any) -> tuple[dict[str, str], set[str]]:
+        selected_geometry = to_shape(selection_geometry)
+        scope_digests: dict[str, str] = {}
+        unavailable: set[str] = set()
+        for zone in cls.SCOPED_VECTOR_SOURCES:
+            try:
+                geometry, evidence = AoiOperationService.scoped_vector_geometry(db, area.project_id, area.id, zone)
+            except AppError as exc:
+                if exc.code != "AOI_OUTSIDE_PROVIDER_ZONE":
+                    unavailable.add(zone)
+                continue
+            if geometry.intersection(selected_geometry).area > 0:
+                scope_digests[zone] = sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return scope_digests, unavailable
+
+    @staticmethod
+    def _vector_dataset_in_scope(dataset: Dataset, area: Area | None) -> bool:
+        metadata = dataset.source_metadata if isinstance(dataset.source_metadata, dict) else {}
+        if metadata.get("aoi_vector_partition") is True or metadata.get("aoi_vector_area_changed") is True:
+            return False
+        if metadata.get("aoi_vector_layer_complete") is True:
+            if metadata.get("aoi_vector_coverage_zone") is not None:
+                return (
+                    GeoAssistantService._managed_vector_zone(dataset) is not None
+                    and dataset.provenance_status == "complete"
+                    and metadata.get("geometry_clipped_to_selection") is True
+                    and area is not None
+                    and dataset.area_id == area.id
+                )
+            return (
+                dataset.provenance_status == "complete"
+                and metadata.get("geometry_clipped_to_area") is True
+                and metadata.get("geometry_clipped_to_selection") is True
+                and area is not None
+                and dataset.area_id == area.id
+                and GeoAssistantService._covers_whole_area(dataset, area)
+            )
+        return True
+
+    @staticmethod
+    def _current_dataset_score(dataset: Dataset, area: Area | None = None) -> tuple[int, float, int]:
         source = (dataset.source_name or dataset.source or "").lower()
         priority = 0
         if source == "grb":
@@ -349,19 +450,30 @@ class GeoAssistantService:
             priority = 450
         elif source == "department_omgeving_land_use":
             priority = 400
+        # A governed re-acquisition that covers the work area wins over a
+        # legacy copy of the same source; it never outranks another source.
+        if dataset.provenance_status == "complete" and GeoAssistantService._covers_whole_area(dataset, area):
+            priority += 25
         observed = dataset.observed_at.timestamp() if dataset.observed_at else 0.0
         feature_count = int((dataset.metadata_json or {}).get("feature_count") or 0)
         return priority, observed, feature_count
 
     @staticmethod
-    def _current_datasets(datasets: list[Dataset]) -> list[Dataset]:
+    def _current_datasets(datasets: list[Dataset], area: Area | None = None) -> list[Dataset]:
         grouped: dict[str, list[Dataset]] = {}
         for dataset in datasets:
             theme = VectorFeatureService._dataset_theme(dataset)
             if theme:
                 grouped.setdefault(theme, []).append(dataset)
         return [
-            max(items, key=GeoAssistantService._current_dataset_score)
+            max(
+                items,
+                key=lambda item: (
+                    isinstance(item.source_metadata, dict)
+                    and item.source_metadata.get("aoi_vector_layer_complete") is True,
+                    *GeoAssistantService._current_dataset_score(item, area),
+                ),
+            )
             for _, items in sorted(grouped.items())
         ]
 
@@ -369,7 +481,8 @@ class GeoAssistantService:
     def _series(datasets: list[Dataset]) -> list[tuple[str, list[Dataset]]]:
         grouped: dict[str, list[Dataset]] = {}
         for dataset in datasets:
-            if dataset.temporal_series_key and dataset.observed_at:
+            metadata = dataset.source_metadata if isinstance(dataset.source_metadata, dict) else {}
+            if dataset.temporal_series_key and dataset.observed_at and metadata.get("observed_at_basis") != "acquisition_timestamp":
                 grouped.setdefault(dataset.temporal_series_key, []).append(dataset)
         return [
             (key, sorted(items, key=lambda item: item.observed_at or datetime.min.replace(tzinfo=timezone.utc)))
@@ -394,8 +507,15 @@ class GeoAssistantService:
                 raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
 
         bbox = payload.bbox.model_dump() if payload.bbox is not None else None
-        if bbox is None and area is not None:
-            bbox = self._bbox_for_area(area)
+        selection_geometry = None
+        covers_full_area = False
+        if area is not None:
+            if bbox is None:
+                bbox = self._bbox_for_area(area)
+                selection_geometry = area.geometry
+                covers_full_area = True
+            else:
+                selection_geometry, covers_full_area = VectorFeatureService.constrain_bbox_to_area(bbox, area.geometry)
         scope_label = area.name if area is not None else ("Getekende kaartselectie" if bbox else project.name)
         datasets = (
             db.query(Dataset)
@@ -403,7 +523,11 @@ class GeoAssistantService:
             .filter(Dataset.status == "ready")
             .all()
         )
-        vector_datasets = [dataset for dataset in datasets if dataset.dataset_type in {"vector", "geojson"}]
+        vector_datasets = [
+            dataset
+            for dataset in datasets
+            if dataset.dataset_type in {"vector", "geojson"} and self._vector_dataset_in_scope(dataset, area)
+        ]
         requested_themes = self.requested_themes(payload.question)
         relevant_vector_datasets = [
             dataset
@@ -443,19 +567,69 @@ class GeoAssistantService:
         context_metrics: list[AssistantContextMetric] = []
         source_dataset_ids: list[UUID] = []
         current_context: list[dict[str, Any]] = []
+        scope_digests: dict[str, str] = {}
+        unknown_zones: set[str] = set()
+        separate_themes: set[str] = set()
+        measured_zones: dict[str, set[str]] = {}
+        current_datasets = self._current_datasets(relevant_vector_datasets, area)
+        if area is not None:
+            managed_themes = {
+                VectorFeatureService._dataset_theme(item)
+                for item in relevant_vector_datasets if self._managed_vector_zone(item)
+            }
+            candidates = managed_themes | {"roads"}
+            if project.name == AoiOperationService.NATIONAL_COVERAGE_PROJECT and area.name == "RC Golden - language boundary":
+                candidates.add("buildings")
+            if requested_themes is not None:
+                candidates &= requested_themes
+            if candidates:
+                scope_digests, unknown_zones = self._vector_scopes_for_selection(db, area, selection_geometry)
+                separate_themes = candidates if len(scope_digests) > 1 else candidates & managed_themes
+            if separate_themes:
+                published: dict[tuple[str, str], list[Dataset]] = {}
+                history_datasets = []
+                for item in relevant_vector_datasets:
+                    theme = VectorFeatureService._dataset_theme(item)
+                    zone = self._managed_vector_zone(item)
+                    if theme not in separate_themes:
+                        history_datasets.append(item)
+                    elif zone in scope_digests and item.source_metadata.get("aoi_vector_scope_sha256") == scope_digests[zone]:
+                        published.setdefault((theme, zone), []).append(item)
+                        history_datasets.append(item)
+                relevant_vector_datasets = history_datasets
+                current_datasets = [
+                    item for item in current_datasets if VectorFeatureService._dataset_theme(item) not in separate_themes
+                ] + [
+                    max(
+                        datasets_for_zone,
+                        key=lambda item: (
+                            item.observed_at.timestamp() if item.observed_at else 0,
+                            item.imported_at.timestamp() if item.imported_at else 0,
+                            str(item.id),
+                        ),
+                    )
+                    for _, datasets_for_zone in sorted(published.items())
+                ]
 
         if bbox is not None:
-            for dataset in self._current_datasets(relevant_vector_datasets):
+            for dataset in current_datasets:
                 kwargs: dict[str, Any] = {"dataset": dataset, "bbox": bbox}
                 if area is not None:
-                    kwargs["selection_geometry"] = area.geometry
-                    kwargs["full_dataset_area"] = VectorFeatureService.can_use_full_area_fast_path(dataset, area.id)
+                    kwargs["selection_geometry"] = selection_geometry
+                    kwargs["full_dataset_area"] = covers_full_area and VectorFeatureService.can_use_full_area_fast_path(dataset, area.id)
                 try:
                     summary = VectorFeatureService.summarize_features_by_bbox(db, **kwargs)
                 except AppError as exc:
                     warnings.append(f"{dataset.name}: {exc.message}")
                     continue
                 theme = VectorFeatureService._dataset_theme(dataset) or "onbekend"
+                coverage_zone = self._managed_vector_zone(dataset)
+                if coverage_zone is not None:
+                    measured_zones.setdefault(theme, set()).add(coverage_zone)
+                observed_at = dataset.observed_at
+                acquired_at = None
+                if coverage_zone and dataset.source_metadata.get("observed_at_basis") == "acquisition_timestamp":
+                    acquired_at, observed_at = observed_at, None
                 metrics = summary.get("metrics") if isinstance(summary.get("metrics"), list) else []
                 if not metrics:
                     metrics = [
@@ -478,7 +652,7 @@ class GeoAssistantService:
                         unit=str(metric.get("metric_unit") or ""),
                         source=self._source_label(dataset),
                         dataset_id=dataset.id,
-                        observed_at=dataset.observed_at,
+                        observed_at=observed_at,
                         is_estimate=bool(metric.get("is_estimate")),
                     )
                     context_metrics.append(item)
@@ -496,9 +670,11 @@ class GeoAssistantService:
                         "dataset_id": str(dataset.id),
                         "theme": theme,
                         "source": self._source_label(dataset),
-                        "observed_at": dataset.observed_at.isoformat() if dataset.observed_at else None,
+                        "observed_at": observed_at.isoformat() if observed_at else None,
+                        **({"acquired_at": acquired_at.isoformat()} if acquired_at else {}),
                         "metrics": serialized_metrics,
                         "warning": summary.get("warning"),
+                        **({"coverage_zone": coverage_zone} if coverage_zone is not None else {}),
                     }
                 )
 
@@ -617,8 +793,8 @@ class GeoAssistantService:
                 for dataset in observations:
                     kwargs = {"dataset": dataset, "bbox": bbox}
                     if area is not None:
-                        kwargs["selection_geometry"] = area.geometry
-                        kwargs["full_dataset_area"] = VectorFeatureService.can_use_full_area_fast_path(dataset, area.id)
+                        kwargs["selection_geometry"] = selection_geometry
+                        kwargs["full_dataset_area"] = covers_full_area and VectorFeatureService.can_use_full_area_fast_path(dataset, area.id)
                     summary = VectorFeatureService.summarize_features_by_bbox(db, **kwargs)
                     values.append(
                         {
@@ -638,6 +814,25 @@ class GeoAssistantService:
                 context_item["observations"] = values
             temporal_context.append(context_item)
 
+        scoped_coverage = {}
+        for theme in sorted(separate_themes):
+            coverage_key, coverage_label, measurement_label, metric_label = self.SCOPED_VECTOR_COVERAGE[theme]
+            measured = measured_zones.get(theme, set())
+            missing_zones = scope_digests.keys() - measured
+            scoped_coverage[coverage_key] = {
+                "expected_zones": sorted(scope_digests),
+                "measured_zones": sorted(measured),
+                "missing_zones": sorted(missing_zones),
+                "unverified_zones": sorted(unknown_zones),
+                "combined_metrics_available": False,
+            }
+            if missing_zones:
+                missing = ", ".join(self.SCOPED_VECTOR_ZONE_LABELS[zone] for zone in sorted(missing_zones))
+                warnings.append(f"Gedeeltelijke {coverage_label}: geen bronmeting voor {missing} in deze selectie.")
+            if unknown_zones:
+                warnings.append(f"De officiële {coverage_label} voor de volledige selectie is nog niet vastgesteld.")
+            warnings.append(f"{measurement_label} zijn per brongebied weergegeven. Tellingen en {metric_label} worden niet opgeteld.")
+
         context = {
             "project": {"id": str(project.id), "name": project.name, "region": project.region},
             "scope": {
@@ -647,6 +842,7 @@ class GeoAssistantService:
                 "requested_themes": sorted(requested_themes) if requested_themes is not None else None,
             },
             "current_measurements": current_context,
+            **scoped_coverage,
             "available_temporal_series": temporal_context,
             "rules": {
                 "water_volume_available": False,
@@ -690,6 +886,8 @@ class GeoAssistantService:
             "De numerieke contextwaarden zijn al bronveilig afgerond; neem die afgeronde waarden letterlijk over. "
             "Gebruik bij elke meting uitsluitend het jaar, de bron en de meetkwaliteit van dezelfde dataset. "
             "Als een thema meerdere datasets of jaren bevat, benoem elke meting afzonderlijk; voeg bron, jaar of kwaliteit nooit samen in een kop of zin. "
+            "Respecteer road_coverage en building_coverage als die vermeld zijn. Noem ontbrekende dekking en tel metingen van verschillende brongebieden nooit op. "
+            "acquired_at geeft alleen het ophaalmoment. Gebruik het nooit als peildatum, broneditie of bewijs van actualiteit. "
             "Objectaantallen zijn ondersteunend; geef betekenisvolle oppervlakte-, lengte- of bevolkingsmetriek voorrang. "
             "Wanneer de gebruiker meerdere thema's opsomt, behandel elk gevraagd thema en voeg geen ongevraagd thema toe. "
             "Houd het antwoord beknopt: groepeer de kernmetrieken per gevraagd thema en herhaal geen beperkingen. "

@@ -176,7 +176,7 @@ def test_operator_is_packaged_and_guarded_by_readiness() -> None:
     source = (ROOT / "scripts" / "provision_belgium_north_sea_scope.py").read_text(encoding="utf-8")
 
     assert "COPY scripts/provision_belgium_north_sea_scope.py /app/scripts/" in dockerfile
-    assert "py_compile scripts/provision_belgium_north_sea_scope.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "/datasets/upload" in source
     assert "frame.to_json(drop_id=False, default=str)" in source
     assert "from app.models" not in source

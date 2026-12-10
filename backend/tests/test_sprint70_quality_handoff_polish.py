@@ -1,5 +1,5 @@
 from pathlib import Path
-from tests.frontend_contract import read_feature
+from tests.frontend_contract import read_feature, read_frontend_styles
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,7 +41,7 @@ def test_app_passes_quality_dataset_context() -> None:
 
 
 def test_quality_handoff_styles_are_responsive() -> None:
-    css = (ROOT / "frontend" / "src" / "styles" / "app.css").read_text(encoding="utf-8")
+    css = read_frontend_styles()
 
     assert ".quality-handoff-grid" in css
     assert "repeat(auto-fit, minmax(11rem, 1fr))" in css

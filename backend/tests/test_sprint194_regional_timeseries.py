@@ -236,7 +236,7 @@ def test_regional_timeseries_operator_is_packaged_and_release_checked() -> None:
     readiness = (ROOT / "scripts/run_readiness_check.sh").read_text(encoding="utf-8")
 
     assert "COPY scripts/provision_regional_timeseries.py" in dockerfile
-    assert "py_compile scripts/provision_regional_timeseries.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
 
 
 def test_end_user_dataset_sources_are_human_readable() -> None:

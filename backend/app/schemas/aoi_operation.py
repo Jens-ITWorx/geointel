@@ -18,6 +18,7 @@ class AoiOperationCreate(BaseModel):
     max_partition_side_m: float | None = Field(default=None, gt=0, le=60_000)
     max_attempts: int = Field(default=3, ge=1, le=10)
     parameters_json: dict = Field(default_factory=dict)
+    publish_vector_layer: bool = False
 
 
 class AoiPartitionRead(BaseModel):

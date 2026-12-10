@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import logging
 import asyncio
+import logging
 import re
 import time
 import uuid
@@ -12,17 +12,37 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import analysis, aoi_operations, areas, assistant, auth, datasets, demo, detection, exports, external, health, jobs, projects, qa, quality_checks, segmentation, selection_partitions, source_registry, temporal
+from app.api.routes import (
+    analysis,
+    aoi_operations,
+    areas,
+    assistant,
+    auth,
+    datasets,
+    demo,
+    detection,
+    exports,
+    external,
+    health,
+    jobs,
+    projects,
+    qa,
+    quality_checks,
+    segmentation,
+    selection_partitions,
+    source_registry,
+    temporal,
+)
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.logging import configure_logging
 from app.core.request_context import reset_request_id, set_request_id
 from app.db.session import SessionLocal
-from app.services.runtime_reconciliation_service import RuntimeReconciliationService
-from app.services.auth_service import AuthService
 from app.services.analysis_job_worker import AnalysisJobWorker
 from app.services.aoi_operation_worker import AoiOperationWorker
-
+from app.services.auth_service import AuthService
+from app.services.demo_quota_service import DemoQuotaService
+from app.services.runtime_reconciliation_service import RuntimeReconciliationService
 
 logger = logging.getLogger("geointel")
 SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
@@ -46,6 +66,11 @@ def _to_error_payload(
 def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging(settings.log_level, settings.sql_log_level)
+    if settings.auth_enabled and settings.loopback_auth_bypass_enabled:
+        logger.warning(
+            "GEOINTEL_LOOPBACK_AUTH_BYPASS_ENABLED is set: direct 127.0.0.1/::1 API requests "
+            "without proxy headers skip session authentication"
+        )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -128,6 +153,7 @@ def create_app() -> FastAPI:
         started_at = time.perf_counter()
         raw_path = str(request.scope.get("path") or "")
         guest_compute_acquired = False
+        guest_project_id = None
         try:
             host = request.headers.get("host", "")
             content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
@@ -161,8 +187,14 @@ def create_app() -> FastAPI:
                 f"{settings.api_prefix}/auth/authentik/start",
                 f"{settings.api_prefix}/auth/authentik/callback",
             }
+            # Header absence alone is not proof of a trusted caller: anything
+            # that can reach the loopback listener without nginx (another
+            # process in the container, a mis-published port) would skip
+            # authentication. Operator scripts that run inside the container
+            # must therefore be enabled explicitly per deployment.
             direct_loopback_request = (
-                request.client is not None
+                settings.loopback_auth_bypass_enabled
+                and request.client is not None
                 and request.client.host in {"127.0.0.1", "::1"}
                 and not request.headers.get("x-real-ip")
                 and not request.headers.get("x-forwarded-for")
@@ -190,6 +222,7 @@ def create_app() -> FastAPI:
                     return response
                 request.state.auth_principal = principal
                 if principal.role == "guest":
+                    guest_project_id = principal.project_id
                     project_path_prefix = f"{settings.api_prefix}/projects/"
                     guest_project_root = f"{project_path_prefix}{principal.project_id}"
                     if raw_path.startswith(project_path_prefix):
@@ -275,9 +308,11 @@ def create_app() -> FastAPI:
                             response.headers["x-request-id"] = request_id
                             return response
                     else:
+                        guest_coverage_path = f"{settings.api_prefix}/external/coverage/resolve"
                         guest_safe_post_paths = {
                             f"{settings.api_prefix}/demo/workflow",
-                            f"{settings.api_prefix}/external/coverage/resolve",
+                            guest_coverage_path,
+                            f"{settings.api_prefix}/external/coverage/land-cover-history",
                             f"{settings.api_prefix}/analysis/change-detection",
                         }
                         guest_scoped_analysis_post_paths = {
@@ -340,16 +375,26 @@ def create_app() -> FastAPI:
                             )
                             response.headers["x-request-id"] = request_id
                             return response
+                        if raw_path == guest_coverage_path:
+                            budget = "coverage"
+                            max_requests = settings.guest_coverage_requests_per_minute
+                            rate_error = "GUEST_COVERAGE_RATE_LIMITED"
+                            rate_message = "Te veel dekkingscontroles. Probeer het over even opnieuw."
+                        else:
+                            budget = "compute"
+                            max_requests = settings.guest_compute_requests_per_minute
+                            rate_error = "GUEST_COMPUTE_RATE_LIMITED"
+                            rate_message = "The public demo compute budget is temporarily exhausted."
                         retry_after = AuthService.consume_guest_request(
-                            f"guest-compute:{principal.session_id}",
-                            max_requests=settings.guest_compute_requests_per_minute,
+                            f"guest-{budget}:{principal.session_id}",
+                            max_requests=max_requests,
                         )
                         if retry_after:
                             response = JSONResponse(
                                 status_code=429,
                                 content=_to_error_payload(
-                                    "GUEST_COMPUTE_RATE_LIMITED",
-                                    "The public demo compute budget is temporarily exhausted.",
+                                    rate_error,
+                                    rate_message,
                                     request_id=request_id,
                                 ),
                             )
@@ -371,7 +416,11 @@ def create_app() -> FastAPI:
                             response.headers["retry-after"] = "10"
                             response.headers["x-request-id"] = request_id
                             return response
-            response = await call_next(request)
+            if guest_project_id is None:
+                response = await call_next(request)
+            else:
+                with DemoQuotaService.guest_scope(guest_project_id, settings):
+                    response = await call_next(request)
             response.headers["x-request-id"] = request_id
             logger.info(
                 "request_complete request_id=%s method=%s path=%s status=%s duration_ms=%.1f",
@@ -389,8 +438,12 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(AppError)
     async def app_error(request: Request, exc: AppError):  # noqa: ARG001
+        headers = None
+        if exc.code == "GUEST_QUEUE_QUOTA_EXCEEDED":
+            headers = {"Retry-After": str(exc.details["retry_after_seconds"])}
         return JSONResponse(
             status_code=exc.status_code,
+            headers=headers,
             content=_to_error_payload(
                 exc.code,
                 exc.message,

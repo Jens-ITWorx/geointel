@@ -6,27 +6,46 @@ from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 import pytest
-from geoalchemy2.shape import from_shape
-from pyproj import Transformer
-from shapely.geometry import MultiPolygon, Polygon
-
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.models import Area, Dataset, Project
+from app.models import Area, Dataset, Job, Project, VectorFeature
 from app.schemas.official_vector import OfficialVectorAcquireRequest
+from app.services.coverage_boundary_service import NATIONAL_COVERAGE_PROJECT
 from app.services.dataset_service import DatasetService
+from app.services.job_service import JobService
 from app.services.official_vector_acquisition_service import (
-    OfficialVectorAcquisitionService,
     _TO_LAMBERT72,
+    OfficialVectorAcquisitionService,
 )
+from app.services.vector_feature_service import VectorFeatureService
+from geoalchemy2.shape import from_shape
+from pyproj import Transformer
+from shapely.geometry import MultiPolygon, Polygon, box, mapping
+from shapely.ops import transform
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.sql import operators
 
 
 class FakeQuery:
     def __init__(self, result=None):
         self.result = result
 
-    def filter(self, *_args):
-        return self
+    def filter(self, *conditions):
+        rows = self.all()
+        if rows and isinstance(rows[0], (Project, Area)):
+            for condition in conditions:
+                key = condition.left.key
+                value = condition.right.value
+                if condition.operator is operators.in_op:
+                    rows = [row for row in rows if getattr(row, key) in value]
+                else:
+                    assert condition.operator is operators.eq
+                    rows = [row for row in rows if getattr(row, key) == value]
+        return FakeQuery(rows)
+
+    def limit(self, count):
+        return FakeQuery(self.all()[:count])
 
     def order_by(self, *_args):
         return self
@@ -43,7 +62,9 @@ class FakeSession:
     def get(self, model, row_id):
         return self.rows.get((model, row_id))
 
-    def query(self, _model):
+    def query(self, model):
+        if model in (Area, Project):
+            return FakeQuery([row for (row_model, _), row in self.rows.items() if row_model is model])
         return FakeQuery(self.query_result)
 
 
@@ -63,6 +84,12 @@ class JsonResponse:
 
     def getheader(self, name):
         return self.content_type if name.lower() == "content-type" else None
+
+
+class XmlResponse(JsonResponse):
+    def __init__(self, count):
+        self.content = f'<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs" numberOfFeatures="{count}" />'.encode()
+        self.content_type = "text/xml"
 
 
 def request(product_key: str, bbox: tuple[float, float, float, float], area_id=None):
@@ -108,6 +135,14 @@ def test_regional_product_registry_is_explicit_and_source_specific() -> None:
         item["key"]: item
         for item in OfficialVectorAcquisitionService.list_products()
     }
+    assert products["brussels_water_atlas_cross_sections"]["coverage_zones"] == ["brussels"]
+    sigec = products["spw_sigec_agricultural_parcels_2025"]
+    assert sigec["source_name"] == "spw_sigec_agricultural_parcels"
+    assert sigec["theme"] == sigec["reference_layer_name"] == "agriculture"
+    assert sigec["coverage_zones"] == ["wallonia"]
+    assert sigec["collection"] == "4"
+    assert sigec["source_crs"] == "EPSG:3812"
+    assert "CC BY 4.0" in sigec["license_note"]
 
     assert products["spw_picc_buildings"]["coverage_zones"] == ["wallonia"]
     assert products["spw_picc_roads"]["geometry_types"] == [
@@ -139,12 +174,259 @@ def test_regional_product_registry_is_explicit_and_source_specific() -> None:
     assert products["urbis_water_surfaces"]["theme"] == "water"
 
 
+@pytest.mark.parametrize("response_case", ["complete", "missing_id", "duplicate_identity", "invalid_campaign"])
+def test_sigec_verifies_id_manifest_and_retains_classification(response_case) -> None:
+    product = OfficialVectorAcquisitionService._product("spw_sigec_agricultural_parcels_2025")
+    scope = box(4.727, 50.550, 4.734, 50.556)
+    metric_scope = transform(_TO_LAMBERT72.transform, scope)
+    batch_requests = []
+    source_geometry = mapping(box(4.726, 50.5505, 4.729, 50.552))
+
+    def feature(object_id):
+        stable_id = "first" if object_id == 1 or (object_id == 3 and response_case == "duplicate_identity") else str(object_id)
+        return {
+            "type": "Feature",
+            "id": object_id,
+            "geometry": source_geometry,
+            "properties": {
+                "OBJECTID": object_id,
+                "LOCALID": stable_id,
+                "CAMPAGNE": 2024 if response_case == "invalid_campaign" else 2025,
+                "CROP": "cereals",
+                "CROP_ID": "cereals",
+                "CULT_CODE": "311",
+                "CULT_NOM": "Froment d’hiver",
+            },
+        }
+
+    def opener(raw_request, **_kwargs):
+        url = urlparse(raw_request.full_url)
+        assert url.path.endswith("/SIGEC_PARC_AGRI_2025/MapServer/4/query")
+        params = parse_qs(url.query)
+        if params.get("returnIdsOnly") == ["true"]:
+            assert params["geometryType"] == ["esriGeometryEnvelope"]
+            assert params["inSR"] == ["4326"]
+            assert "geometry" in params
+            return JsonResponse({"objectIdFieldName": "OBJECTID", "objectIds": [3, 1, 2]}, "application/json")
+        assert "resultOffset" not in params
+        ids = [int(item) for item in params["objectIds"][0].split(",")]
+        batch_requests.append(ids)
+        returned = ids[:-1] if response_case == "missing_id" else ids
+        return JsonResponse({
+            "type": "FeatureCollection",
+            "features": [feature(object_id) for object_id in reversed(returned)],
+        })
+
+    settings = Settings(_env_file=None, official_vector_page_size=2)
+    if response_case != "complete":
+        with pytest.raises(AppError) as raised:
+            OfficialVectorAcquisitionService._fetch_features(product, scope, metric_scope, "wallonia", settings, opener)
+        assert raised.value.code == (
+            "OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE" if response_case == "missing_id"
+            else "OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE"
+        )
+        return
+
+    features, transfer = OfficialVectorAcquisitionService._fetch_features(
+        product, scope, metric_scope, "wallonia", settings, opener,
+    )
+    assert batch_requests == [[1, 2], [3]]
+    assert [item["id"] for item in features] == ["4:first", "4:2", "4:3"]
+    assert transfer["candidate_feature_count"] == 3
+    assert transfer["page_count"] == len(transfer["response_sha256"]) == 3
+    first = features[0]["properties"]
+    assert first["crop_class"] == "cereals"
+    assert first["crop_code"] == "311"
+    assert first["crop_label"] == "Froment d’hiver"
+    assert first["geometry_clipped_to_selection"] is True
+    assert first["clipped_area_ha"] > 0
+    row = VectorFeature(
+        id=uuid4(), dataset_id=uuid4(), feature_class="agriculture", source_feature_id=features[0]["id"],
+        geometry=from_shape(scope, srid=4326), properties_json=first,
+    )
+    visible_feature = VectorFeatureService._row_to_geojson_feature(row)
+    assert visible_feature["properties"]["crop_class"] == "cereals"
+    assert any(metric.get("filter_property") == "crop_class_id" for metric in product.selection_metrics)
+
+
+def test_arcgis_manifest_explicit_null_means_no_parcels() -> None:
+    product = OfficialVectorAcquisitionService._product("spw_sigec_agricultural_parcels_2025")
+    assert not list(OfficialVectorAcquisitionService._arcgis_id_pages(
+        product, Settings(_env_file=None), {"objectIdFieldName": "OBJECTID", "objectIds": None},
+    ))
+    with pytest.raises(AppError, match="OBJECTID list"):
+        list(OfficialVectorAcquisitionService._arcgis_id_pages(
+            product, Settings(_env_file=None), {"objectIdFieldName": "OBJECTID"},
+        ))
+
+
+@pytest.mark.parametrize(("product_key", "response", "evidence_kind"), [
+    ("spw_sigec_agricultural_parcels_2025", {"objectIdFieldName": "OBJECTID", "objectIds": None}, "arcgis_object_ids"),
+    ("brussels_soil_quality_index", 0, "wfs_hits"),
+    ("spw_picc_waterways", {"count": 0}, "arcgis_count"),
+    ("spw_picc_water_surfaces", {"count": 0}, "arcgis_count"),
+    ("spw_flood_hazard_2021", {"count": 0}, "arcgis_count"),
+    ("spw_natura2000", {"count": 0}, "arcgis_count"),
+    ("spw_cnsw", {"count": 0}, "arcgis_count"),
+    ("dov_soil_types", {"type": "FeatureCollection", "features": [], "numberMatched": 0}, "wfs_matched_count"),
+])
+def test_official_zero_is_a_reusable_job_without_a_dataset(monkeypatch, product_key, response, evidence_kind):
+    engine = create_engine("sqlite://")
+    Job.__table__.create(engine)
+    project_id = uuid4()
+    bounds = (4.886, 50.397, 4.895, 50.405)
+    calls = []
+    requested_bounds = []
+
+    def scope(_db, _project, payload, *_args):
+        bounds = [payload.bbox.min_x, payload.bbox.min_y, payload.bbox.max_x, payload.bbox.max_y]
+        geometry = box(*bounds)
+        metric = transform(_TO_LAMBERT72.transform, geometry)
+        return geometry, metric, bounds, list(metric.bounds)
+
+    def opener(req, **_kwargs):
+        calls.append(req.full_url)
+        if evidence_kind == "arcgis_count":
+            params = parse_qs(urlparse(req.full_url).query)
+            assert params["geometry"] == [",".join(f"{value:.8f}" for value in requested_bounds[-1])]
+            if params.get("returnCountOnly") == ["true"]:
+                return JsonResponse(response)
+            if params.get("returnIdsOnly") == ["true"]:
+                return JsonResponse({"objectIdFieldName": "OBJECTID", "objectIds": None})
+            return JsonResponse({"type": "FeatureCollection", "features": []})
+        return XmlResponse(response) if isinstance(response, int) else JsonResponse(response)
+
+    monkeypatch.setattr(OfficialVectorAcquisitionService, "_validate_scope", scope)
+    monkeypatch.setattr(OfficialVectorAcquisitionService, "_cached_dataset", lambda *_args: None)
+    settings = Settings(_env_file=None, official_vector_cache_ttl_hours=2)
+    def acquire(db, bounds, force_refresh=False):
+        requested_bounds.append(bounds)
+        payload = request(product_key, bounds).model_copy(update={"force_refresh": force_refresh})
+        return JobService.run_sync_job(
+            db, project_id, "vector.official.acquire", payload.model_dump(mode="json"),
+            lambda: OfficialVectorAcquisitionService.acquire(db, project_id, payload, settings=settings, opener=opener),
+        )
+
+    with Session(engine) as db:
+        original = acquire(db, bounds)
+        assert original["status"] == "success" and original["output_dataset_id"] is None
+        proof = original["result_json"]
+        assert proof["verified_empty"] and not proof["reused"]
+        assert proof["evidence_kind"] == evidence_kind and proof["product_key"] == product_key
+        assert proof["feature_count"] == proof["candidate_feature_count"] == 0
+        expected_pages = 2 if evidence_kind == "arcgis_count" else 1
+        assert proof["page_count"] == len(proof["response_sha256"]) == expected_pages
+        assert all(len(checksum) == 64 for checksum in proof["response_sha256"])
+    with Session(engine) as db:
+        repeated = acquire(db, bounds)
+        assert len(calls) == expected_pages and repeated["output_dataset_id"] is None
+        assert repeated["result_json"] == {**proof, "reused": True, "evidence_job_id": str(original["id"])}
+        different = acquire(db, (4.885, *bounds[1:]))
+        refreshed = acquire(db, bounds, force_refresh=True)
+        assert not different["result_json"]["reused"] and not refreshed["result_json"]["reused"]
+        assert len(calls) == 3 * expected_pages
+
+
+@pytest.mark.parametrize(("count_payload", "expected_error"), [
+    ({"count": 2}, "OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE"),
+    ({}, "OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE"),
+    ({"count": False}, "OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE"),
+    ({"count": 0, "exceededTransferLimit": True}, "OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE"),
+    ({"count": 0, "error": {"code": 500}}, "OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE"),
+])
+def test_spw_empty_features_require_a_valid_matching_count(count_payload, expected_error):
+    product = OfficialVectorAcquisitionService._product("spw_flood_hazard_2021")
+    scope = box(4.8660, 50.4642, 4.8662, 50.4644)
+
+    def opener(raw_request, **_kwargs):
+        params = parse_qs(urlparse(raw_request.full_url).query)
+        if params.get("returnCountOnly") == ["true"]:
+            return JsonResponse(count_payload)
+        assert params["returnIdsOnly"] == ["true"]
+        return JsonResponse({"objectIdFieldName": "OBJECTID", "objectIds": None})
+
+    with pytest.raises(AppError) as exc:
+        OfficialVectorAcquisitionService._fetch_features(
+            product, scope, transform(_TO_LAMBERT72.transform, scope),
+            "wallonia", Settings(_env_file=None), opener,
+        )
+    assert exc.value.code == expected_error
+
+
+def test_official_empty_wfs_response_without_match_count_is_not_persisted(monkeypatch):
+    bounds = (5.1051, 51.1901, 5.1053, 51.1903)
+    scope = box(*bounds)
+    metric_scope = transform(_TO_LAMBERT72.transform, scope)
+    monkeypatch.setattr(
+        OfficialVectorAcquisitionService, "_validate_scope",
+        lambda *_args: (scope, metric_scope, list(bounds), list(metric_scope.bounds)),
+    )
+
+    def opener(_request, **_kwargs):
+        return JsonResponse({"type": "FeatureCollection", "features": [], "numberMatched": "unknown"})
+
+    with pytest.raises(AppError) as exc:
+        OfficialVectorAcquisitionService.acquire(
+            None, uuid4(), request("dov_soil_types", bounds),
+            settings=Settings(_env_file=None, official_vector_cache_ttl_hours=0), opener=opener,
+        )
+    assert exc.value.code == "OFFICIAL_VECTOR_SELECTION_UNVERIFIED_EMPTY"
+
+
+@pytest.mark.parametrize(("key", "properties", "class_key", "class_value"), [
+    ("brussels_biological_value_biotopes", {"gid": 12, "eval_new": "z"}, "bwk_evaluation_code", "z"),
+    ("brussels_soil_quality_index", {"id": 61, "iqsb_ibkb": 54.0, "iqsb_ibkb_cat": 2}, "soil_quality_class", 2),
+])
+@pytest.mark.parametrize("case", ["complete", "truncated", "too_many"])
+def test_brussels_wfs_requires_verified_hits_and_retains_source_classes(key, properties, class_key, class_value, case):
+    product = OfficialVectorAcquisitionService._product(key)
+    scope = box(4.421, 50.766, 4.435, 50.776)
+    metric_scope = transform(_TO_LAMBERT72.transform, scope)
+    geometry = transform(_TO_LAMBERT72.transform, box(4.424, 50.767, 4.426, 50.770))
+    calls = []
+
+    def opener(raw_request, **_kwargs):
+        params = parse_qs(urlparse(raw_request.full_url).query)
+        calls.append(params)
+        assert params["version"] == ["1.1.0"]
+        assert params["typeName"] == [product.collection]
+        assert params["bbox"][0].endswith(",EPSG:31370")
+        if params.get("resultType") == ["hits"]:
+            return XmlResponse({"complete": 1, "truncated": 2, "too_many": 3}[case])
+        assert params["maxFeatures"] == [str(1 if case == "complete" else 2)]
+        assert params["outputFormat"] == ["GeoJSON"]
+        return JsonResponse({
+            "type": "FeatureCollection",
+            "crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::31370"}},
+            "features": [{"type": "Feature", "geometry": mapping(geometry), "properties": properties}],
+        }, "application/vnd.geo+json; charset=utf-8")
+
+    settings = Settings(_env_file=None, official_vector_page_size=2)
+    if case != "complete":
+        with pytest.raises(AppError) as exc:
+            OfficialVectorAcquisitionService._fetch_features(product, scope, metric_scope, "brussels", settings, opener)
+        assert exc.value.code == (
+            "OFFICIAL_VECTOR_SELECTION_TOO_LARGE" if case == "too_many"
+            else "OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE"
+        )
+        assert len(calls) == (1 if case == "too_many" else 2)
+        return
+
+    features, transfer = OfficialVectorAcquisitionService._fetch_features(
+        product, scope, metric_scope, "brussels", settings, opener,
+    )
+    assert transfer["candidate_feature_count"] == 1
+    assert transfer["page_count"] == 2
+    assert features[0]["properties"][class_key] == class_value
+    assert "survey_period" not in features[0]["properties"]
+
+
 def test_urbis_land_cover_products_filter_only_documented_block_classes() -> None:
     scope_wgs84 = Polygon(
         [(4.35, 50.84), (4.36, 50.84), (4.36, 50.85), (4.35, 50.85), (4.35, 50.84)]
     )
     scope_metric = Polygon([_TO_LAMBERT72.transform(x, y) for x, y in scope_wgs84.exterior.coords])
-    min_x, min_y, max_x, max_y = scope_metric.bounds
+    min_x, min_y, _, _ = scope_metric.bounds
 
     def block(block_type: str):
         return {
@@ -188,6 +470,42 @@ def test_urbis_land_cover_products_filter_only_documented_block_classes() -> Non
     assert normalized is not None
     assert normalized["properties"]["TYPE"] == "CB"
     assert normalized["properties"]["clipped_area_ha"] > 0
+
+
+@pytest.mark.parametrize("reported, returned", [(0, None), (1, "FO"), (1, "CB"), (1, None)])
+def test_urbis_class_acquisition_verifies_bounded_hits_and_exact_classes(monkeypatch, reported, returned) -> None:
+    service = OfficialVectorAcquisitionService
+    product = service._product("urbis_forest_parks")
+    bounds = box(149900, 170900, 150100, 171100)
+    scope = box(4.35, 50.84, 4.36, 50.85)
+
+    def page(url, settings, opener, *, json_listing=False, hits_listing=False):
+        params = parse_qs(urlparse(url).query)
+        assert not json_listing
+        assert "bbox" not in params
+        assert params["CQL_FILTER"] == ["BBOX(geom,149900.000,170900.000,150100.000,171100.000,'EPSG:31370') AND TYPE IN ('FO','GB')"]
+        if hits_listing:
+            assert params["resultType"] == ["hits"]
+            return {"numberMatched": reported}, "a" * 64, 10
+        features = [{
+            "type": "Feature", "geometry": mapping(bounds),
+            "properties": {"TYPE": returned, "INSPIRE_ID": "id-1"},
+        }] if returned else []
+        return {
+            "type": "FeatureCollection", "features": features,
+            "crs": {"properties": {"name": "urn:ogc:def:crs:EPSG::31370"}},
+        }, "b" * 64, 20
+
+    monkeypatch.setattr(service, "_read_page", page)
+    if reported and returned != "FO":
+        with pytest.raises(AppError) as failure:
+            service._fetch_features(product, scope, bounds, "brussels", Settings(), None)
+        assert failure.value.code in {"OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE", "OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE"}
+        return
+    features, evidence = service._fetch_features(product, scope, bounds, "brussels", Settings(), None)
+    assert len(features) == reported
+    assert evidence["empty_evidence_kind"] == ("wfs_hits" if not reported else None)
+    assert evidence["response_sha256"] == ["a" * 64, "b" * 64]
 
 
 def test_spw_arcgis_paging_is_bounded_stable_and_clipped() -> None:
@@ -255,6 +573,39 @@ def test_spw_arcgis_paging_is_bounded_stable_and_clipped() -> None:
     assert all(item["properties"]["clipped_area_ha"] > 0 for item in features)
 
 
+@pytest.mark.parametrize(("returned_id", "local_id", "error"), [
+    (None, None, "OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE"),
+    (3, "ALEA-3", "OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE"),
+    (2, "ALEA-1", "OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE"),
+])
+def test_spw_flood_rejects_incomplete_or_duplicate_manifest_batches(returned_id, local_id, error):
+    product = OfficialVectorAcquisitionService._product("spw_flood_hazard_2021")
+    scope = box(4.86, 50.46, 4.87, 50.465)
+    batches = []
+
+    def opener(req, **_kwargs):
+        query = parse_qs(urlparse(req.full_url).query)
+        if query.get("returnIdsOnly") == ["true"]:
+            return JsonResponse({"objectIdFieldName": "OBJECTID", "objectIds": [2, 1]})
+        batches.append(query["objectIds"][0])
+        object_id, identity = (1, "ALEA-1") if batches[-1] == "1" else (returned_id, local_id)
+        return JsonResponse({
+            "type": "FeatureCollection",
+            "features": [] if object_id is None else [{
+                "type": "Feature", "geometry": mapping(scope),
+                "properties": {"OBJECTID": object_id, "LOCALID": identity},
+            }],
+        })
+
+    with pytest.raises(AppError) as exc:
+        OfficialVectorAcquisitionService._fetch_features(
+            product, scope, transform(_TO_LAMBERT72.transform, scope),
+            "wallonia", Settings(_env_file=None, official_vector_page_size=1), opener,
+        )
+    assert exc.value.code == error
+    assert batches == ["1", "2"]
+
+
 def test_spw_flood_hazard_uses_separate_governed_endpoint_and_persists_classification() -> None:
     product = OfficialVectorAcquisitionService._product("spw_flood_hazard_2021")
     scope = Polygon(
@@ -269,6 +620,10 @@ def test_spw_flood_hazard_uses_separate_governed_endpoint_and_persists_classific
         parsed = urlparse(raw_request.full_url)
         assert parsed.path.endswith("/EAU/ALEA_INOND/MapServer/2/query")
         query = parse_qs(parsed.query)
+        if query.get("returnIdsOnly") == ["true"]:
+            assert query["geometry"] == [",".join(f"{value:.8f}" for value in scope.bounds)]
+            return JsonResponse({"objectIdFieldName": "OBJECTID", "objectIds": [7]})
+        assert query["objectIds"] == ["7"] and "geometry" not in query
         assert query["outSR"] == ["4326"]
         return JsonResponse(
             {
@@ -310,10 +665,107 @@ def test_spw_flood_hazard_uses_separate_governed_endpoint_and_persists_classific
     )
 
     assert transfer["feature_count"] == 1
+    assert transfer["candidate_feature_count"] == 1 and transfer["page_count"] == 2
+    assert len(set(transfer["response_sha256"])) == 2
     assert features[0]["id"] == "2:ALEA-7"
     assert features[0]["properties"]["CLASSEMENT"] == 130
     assert features[0]["properties"]["source_name"] == "spw_flood_hazard"
     assert features[0]["properties"]["clipped_area_ha"] > 0
+
+
+@pytest.mark.parametrize(
+    ("key", "path", "native_properties"),
+    [
+        ("spw_cnsw", "/SOL_SOUS_SOL/CNSW/MapServer/2/query", {"SIGLE_PEDO": "Aba"}),
+        ("spw_natura2000", "/FAUNE_FLORE/NATURA2000/MapServer/10/query", {"CODE_SITE": "BE35004"}),
+    ],
+)
+def test_walloon_thematic_query_preserves_attributes_and_clips(key, path, native_properties):
+    product = OfficialVectorAcquisitionService._product(key)
+    scope = Polygon.from_bounds(4.55, 50.58, 4.56, 50.59)
+    scope_metric = Polygon([_TO_LAMBERT72.transform(*xy) for xy in scope.exterior.coords])
+
+    def opener(raw_request, timeout):
+        parsed = urlparse(raw_request.full_url)
+        assert parsed.path.endswith(path)
+        assert parse_qs(parsed.query)["geometryType"] == ["esriGeometryEnvelope"]
+        return JsonResponse({
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "geometry": Polygon.from_bounds(4.54, 50.57, 4.57, 50.60).__geo_interface__,
+                "properties": {"OBJECTID": 13, **native_properties},
+            }],
+            "exceededTransferLimit": False,
+        })
+
+    features, transfer = OfficialVectorAcquisitionService._fetch_features(
+        product, scope, scope_metric, "wallonia", Settings(_env_file=None), opener,
+    )
+    assert transfer["feature_count"] == len(features) == 1
+    props = features[0]["properties"]
+    assert native_properties.items() <= props.items()
+    assert props["geometry_clipped_to_selection"]
+    assert props["source_name"] == key
+    assert props["clipped_area_ha"] == pytest.approx(scope_metric.area / 10000)
+
+
+@pytest.mark.parametrize(("identities", "expected", "error"), [
+    (["BE32040_000000032", "BE32040_000100603"], 2, None),
+    ([], 0, None),
+    (["BE32040_000000032"], 2, "OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE"),
+    (["BE32040_000000032", "BE32040_000100603"], 1, "OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE"),
+    (["BE32040_000000032", "BE32040_000000032"], 2, "OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE"),
+    (["BE32040_000100603", "BE32040_000000032"], 2, "OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE"),
+    ([None], 1, "OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE"),
+    (["BE32040_000000032"], 0, "OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE"),
+])
+def test_spw_habitat_inventory_requires_native_count_and_stable_units(identities, expected, error):
+    product = OfficialVectorAcquisitionService._product("spw_natura_inventoried_habitats")
+    scope = box(4.37560, 49.96885, 4.37577, 49.96900)
+    native_bounds = Transformer.from_crs(4326, 3812, always_xy=True).transform_bounds(*scope.bounds)
+    offsets = []
+
+    def opener(req, **_kwargs):
+        parsed = urlparse(req.full_url)
+        assert parsed.path.endswith("/FAUNE_FLORE/NATURA_HN/MapServer/7/query")
+        query = parse_qs(parsed.query)
+        assert query["inSR"] == ["3812"]
+        assert list(map(float, query["geometry"][0].split(","))) == pytest.approx(native_bounds, abs=1e-6, rel=0)
+        if query.get("returnCountOnly") == ["true"]:
+            return JsonResponse({"count": expected})
+        assert query["orderByFields"] == ["ID_UNIQUE"] and query["outSR"] == ["4326"]
+        offset = int(query["resultOffset"][0])
+        offsets.append(offset)
+        return JsonResponse({
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature", "geometry": mapping(scope),
+                "properties": {"ID_UNIQUE": identity, "CODE_SITE": "BE32040", "EUNIS": "G4.Fc(a)", "EUR15_WAL": "9160"},
+            } for identity in identities[offset:offset + 1]],
+        })
+
+    def fetch():
+        return OfficialVectorAcquisitionService._fetch_features(
+            product, scope, transform(_TO_LAMBERT72.transform, scope),
+            "wallonia", Settings(_env_file=None, official_vector_page_size=1), opener,
+        )
+
+    if error:
+        with pytest.raises(AppError) as exc:
+            fetch()
+        assert exc.value.code == error
+        return
+    features, transfer = fetch()
+    assert len(transfer["response_sha256"]) == transfer["page_count"] == 1 + len(offsets)
+    assert transfer["candidate_feature_count"] == len(features) == expected
+    assert offsets == sorted(set(offsets))
+    if expected:
+        assert [f["id"] for f in features] == [f"7:{identity}" for identity in identities]
+        assert all(f["properties"]["EUNIS"] == "G4.Fc(a)" for f in features)
+        assert all(f["properties"]["clipped_area_ha"] > 0 for f in features)
+    else:
+        assert transfer["empty_evidence_kind"] == "arcgis_count"
 
 
 def test_spw_flood_hazard_can_be_disabled_independently() -> None:
@@ -333,7 +785,11 @@ def test_spw_flood_hazard_can_be_disabled_independently() -> None:
 
 def test_regional_products_require_the_persisted_authoritative_coverage_area() -> None:
     project_id = uuid4()
-    db = FakeSession({(Project, project_id): Project(id=project_id, name="Belgium")})
+    lookalike = area(project_id, "Wallonia", (4.5, 50.5, 4.6, 50.6))
+    db = FakeSession({
+        (Project, project_id): Project(id=project_id, name="Ordinary work project"),
+        (Area, lookalike.id): lookalike,
+    })
 
     with pytest.raises(AppError) as exc_info:
         OfficialVectorAcquisitionService.acquire(
@@ -350,13 +806,16 @@ def test_urbis_wfs_transforms_lambert72_and_persists_through_dataset_service(
     monkeypatch,
 ) -> None:
     project_id, dataset_id = uuid4(), uuid4()
-    brussels = area(project_id, "Brussels-Capital Region", (4.25, 50.75, 4.5, 50.95))
+    national = Project(id=uuid4(), name=NATIONAL_COVERAGE_PROJECT, status="active")
+    national_brussels = area(national.id, "Brussels-Capital Region", (4.25, 50.75, 4.5, 50.95))
+    brussels = area(project_id, "Saved work area", (4.3, 50.8, 4.4, 50.9))
     db = FakeSession(
         {
             (Project, project_id): Project(id=project_id, name="Belgium"),
+            (Project, national.id): national,
+            (Area, national_brussels.id): national_brussels,
             (Area, brussels.id): brussels,
         },
-        query_result=[brussels],
     )
     to_lambert = Transformer.from_crs("EPSG:4326", "EPSG:31370", always_xy=True)
     min_x, min_y = to_lambert.transform(4.35, 50.84)

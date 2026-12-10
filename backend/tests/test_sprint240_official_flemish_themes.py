@@ -133,7 +133,17 @@ def test_product_registries_expose_honest_forest_agriculture_nature_and_soil() -
         "spw_picc_roads",
             "spw_picc_waterways",
             "spw_picc_water_surfaces",
-            "spw_flood_hazard_2021",
+        "spw_flood_hazard_2021",
+        "spw_cnsw",
+        "spw_natura2000",
+        "spw_natura_inventoried_habitats",
+        "spw_sigec_agricultural_parcels_2025",
+        "aapd_cadastral_parcels",
+        "brussels_biological_value_biotopes",
+        "brussels_flood_hazard_pluvial_2025",
+        "brussels_flood_hazard_fluvial_2025",
+        "brussels_soil_quality_index",
+        "brussels_water_atlas_cross_sections",
         "urbis_buildings",
         "urbis_cadastral_parcels",
         "urbis_street_axes",
@@ -407,7 +417,7 @@ def test_official_vector_routes_and_frontend_use_canonical_backend_path(monkeypa
 
     assert products_response.status_code == 200
     assert set(products_response.json()) == {"data"}
-    assert products_response.json()["data"]["total"] == 13
+    assert products_response.json()["data"]["total"] == 23
     assert acquire_response.status_code == 200
     assert set(acquire_response.json()) == {"data"}
     assert acquire_response.json()["data"]["job_type"] == "vector.official.acquire"

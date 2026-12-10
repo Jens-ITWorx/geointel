@@ -1,18 +1,18 @@
 from pathlib import Path
-from tests.frontend_contract import read_feature
+from tests.frontend_contract import read_feature, read_frontend_styles
 
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_global_focus_visible_contracts_are_defined() -> None:
-    css = (ROOT / "frontend" / "src" / "styles" / "app.css").read_text(encoding="utf-8")
+    css = read_frontend_styles()
 
     assert "--focus-ring" in css
     assert "--focus-ring-soft" in css
     assert "button:focus-visible" in css
     assert ".nav-item:focus-visible" in css
-    assert ".command-chip:focus-visible" in css
+    # `.command-chip:focus-visible` assertion dropped: no component renders `.command-chip`, so PR #19 removed it as a dead selector.
     assert ".inspector-tab:focus-visible" in css
     assert ".dataset-action-button:focus-visible" in css
     assert "outline: 3px solid var(--focus-ring);" in css

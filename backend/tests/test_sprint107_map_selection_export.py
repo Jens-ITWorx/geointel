@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from geoalchemy2.shape import from_shape, to_shape
 from shapely.geometry import box
@@ -12,7 +14,8 @@ from shapely.geometry import box
 from app.core.errors import AppError
 from app.main import app
 from app.models import Area, Dataset, Export, SourceRegistry, SourceSnapshot
-from app.schemas.export import ExportCreateResponse
+from app.schemas.export import ExportCreateResponse, MapResultExportRequest
+from app.services.dataset_service import DatasetService
 from app.services.export_service import ExportService
 from app.services.storage_service import StorageService
 from app.services.vector_feature_service import VectorFeatureService
@@ -129,6 +132,109 @@ def test_vector_selection_geojson_export_persists_handoff_artifact(tmp_path, mon
     assert response.metadata_json["feature_count"] == 1
     assert response.metadata_json["source_table"] == "vector_features"
     assert json.loads(export_path.read_text(encoding="utf-8"))["features"][0]["properties"]["vector_feature_id"] == "vf-1"
+
+
+
+def test_published_regional_layer_manifest_travels_with_selection_and_dataset_exports(tmp_path, monkeypatch) -> None:
+    project_id, dataset_id, area_id = uuid4(), uuid4(), uuid4()
+    digest = "b" * 64
+    dataset = _govern_fixture_dataset(Dataset(
+        id=dataset_id,
+        project_id=project_id,
+        area_id=area_id,
+        name="regional-buildings.geojson",
+        dataset_type="vector",
+        source="grb",
+        source_metadata={
+            "aoi_vector_layer_complete": True,
+            "partition_manifest_sha256": digest,
+            "aoi_vector_coverage_zone": "flanders",
+            "attribution": "Digitaal Vlaanderen",
+            "license_note": "Hergebruik met bronvermelding.",
+            "source_version_basis": "configured_adapter_reference",
+            "observed_at_basis": "acquisition_timestamp",
+            "geometry_clipped_to_area": True,
+        },
+    ))
+    artifact = {
+        "type": "FeatureCollection",
+        "geointel_partition_manifest_sha256": digest,
+        "features": [
+            {"type": "Feature", "id": "edge-feature", "geometry": {"type": "Point", "coordinates": [5.1, 51.2]}, "properties": {}}
+        ],
+    }
+    artifact_bytes = json.dumps(artifact, separators=(",", ":")).encode("utf-8")
+    source_path = tmp_path / "regional-buildings.geojson"
+    source_path.write_bytes(artifact_bytes)
+    dataset.storage_path = str(source_path)
+    dataset.size_bytes = len(artifact_bytes)
+    dataset.crs = "EPSG:4326"
+    dataset.metadata_json = {"feature_count": 1}
+    dataset.checksum_sha256 = sha256(artifact_bytes).hexdigest()
+    dataset.source_snapshot.checksum_sha256 = dataset.checksum_sha256
+    dataset.provenance_metadata = {
+        "combined_artifact_checksum_sha256": dataset.checksum_sha256,
+        "partition_manifest_sha256": digest,
+    }
+    area_shape = box(5.0, 51.1, 5.2, 51.3)
+    area = Area(id=area_id, project_id=project_id, name="Vervoerregio Kempen", geometry=from_shape(area_shape, srid=4326))
+    db = FakeSession({(Dataset, dataset_id): dataset, (Area, area_id): area})
+    selection_bbox = {"min_x": 5.0, "min_y": 51.1, "max_x": 5.2, "max_y": 51.3, "crs": "EPSG:4326"}
+
+    def select_features(_db, **kwargs):
+        assert kwargs["dataset_id"] == dataset_id
+        assert kwargs["full_dataset_area"] is True
+        return {
+            "selection_bbox": selection_bbox,
+            "selection_area_id": str(area_id),
+            "feature_count": 0,
+            "limit": 1000,
+            "truncated": False,
+            "geojson": {"type": "FeatureCollection", "features": []},
+        }
+
+    monkeypatch.setattr(StorageService, "dataset_export_path", lambda _project, _dataset, filename: str(tmp_path / filename))
+    monkeypatch.setattr(VectorFeatureService, "select_features_by_bbox", select_features)
+    monkeypatch.setattr(StorageService, "assert_within_storage_root", lambda path, **_kwargs: Path(path))
+    monkeypatch.setattr(StorageService, "UPLOAD_CHUNK_SIZE", 23)
+
+    def refuse_full_json_load(*_args):
+        raise AssertionError("Published full dataset export must not materialize the GeoJSON")
+
+    monkeypatch.setattr(DatasetService, "get_dataset_geojson", refuse_full_json_load)
+
+    selection = ExportService.export_map_result(db, MapResultExportRequest(
+        project_id=project_id,
+        mode="current",
+        bbox=selection_bbox,
+        dataset_id=dataset_id,
+        area_id=area_id,
+        name="selection",
+    ))
+    whole = ExportService.export_dataset_geojson(db, dataset_id, name="whole")
+
+    for response, filename in [(selection, "selection.geojson"), (whole, "whole.geojson")]:
+        exported = json.loads((tmp_path / filename).read_text(encoding="utf-8"))
+        assert exported["geointel_provenance"]["dataset_id"] == str(dataset_id)
+        assert exported["geointel_provenance"]["partition_manifest_sha256"] == digest
+        assert response.metadata_json["partition_manifest_sha256"] == digest
+        assert exported["geointel_provenance"]["coverage_zone"] == "flanders"
+        assert exported["geointel_provenance"]["attribution"] == "Digitaal Vlaanderen"
+        assert exported["geointel_provenance"]["license_note"] == "Hergebruik met bronvermelding."
+        assert exported["geointel_provenance"]["source_version_basis"] == "configured_adapter_reference"
+        assert exported["geointel_provenance"]["observed_at_basis"] == "acquisition_timestamp"
+
+    whole_path = tmp_path / "whole.geojson"
+    contents = whole_path.read_bytes()
+    assert json.loads(contents)["features"] == artifact["features"]
+    assert whole.metadata_json["feature_count"] == 1
+
+    source_path.write_bytes(artifact_bytes.replace(b"edge-feature", b"fake-feature"))
+    with pytest.raises(AppError) as failure:
+        ExportService.export_dataset_geojson(db, dataset_id, name="whole")
+    assert failure.value.code == "DATASET_CHECKSUM_MISMATCH"
+    assert whole_path.read_bytes() == contents
+    assert len(db.added) == 2
 
 
 def test_vector_selection_geojson_export_endpoint_returns_canonical_envelope(monkeypatch) -> None:

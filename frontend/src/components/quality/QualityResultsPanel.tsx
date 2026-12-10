@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { DatasetCreateResponse, MetricRead, QualityCheckRead } from '../../types'
 import { DetectionReviewPanel } from './DetectionReviewPanel'
+import { StatusNotice } from '../status/StatusNotice'
 
 const CORE_METRIC_ORDER = [
   'precision',
@@ -236,24 +237,24 @@ export function QualityResultsPanel({
                 <strong>Resultaten</strong>
                 <span>0 controles</span>
               </div>
-              <div className="result-state result-state-empty quality-user-empty-state">
-                <strong>Nog geen kwaliteitscontrole uitgevoerd</strong>
-                <p>Start op de kaart met een gemeente en maak daar een begrensd resultaat. Vergelijk beeldanalyse vervolgens met een officiële referentielaag.</p>
+              <StatusNotice
+                kind="empty"
+                className="quality-user-empty-state"
+                title="Nog geen kwaliteitscontrole uitgevoerd"
+                message="Start op de kaart met een gemeente en maak daar een begrensd resultaat. Vergelijk beeldanalyse vervolgens met een officiële referentielaag."
+              >
                 <div className="button-row">
                   <button type="button" className="primary-action" onClick={onOpenMapWorkspace}>Open kaart en kies gemeente</button>
                   <button type="button" className="secondary-action" onClick={onOpenAnalysisWorkspace}>Open beeldanalyse</button>
                 </div>
-              </div>
+              </StatusNotice>
             </div>
             <aside className="quality-empty-inspector">
               <div className="quality-empty-column-heading">
                 <strong>Controle-inspector</strong>
                 <span>Geen selectie</span>
               </div>
-              <div className="result-state result-state-empty">
-                <strong>Geen bewijs geselecteerd</strong>
-                <p>Scores, databronnen en kaartbewijs worden hier samen getoond zodra een controle beschikbaar is.</p>
-              </div>
+              <StatusNotice kind="empty" title="Geen bewijs geselecteerd" message="Scores, databronnen en kaartbewijs worden hier samen getoond zodra een controle beschikbaar is." />
             </aside>
           </div>
         ) : null}
@@ -310,10 +311,7 @@ export function QualityResultsPanel({
             </button>
           </div>
           {evidenceError ? (
-            <div className="result-state result-state-error">
-              <strong>Het bewijs kon niet op de kaart worden geladen.</strong>
-              <p>{evidenceError}</p>
-            </div>
+            <StatusNotice kind="error" title="Het bewijs kon niet op de kaart worden geladen." message={evidenceError} />
           ) : null}
           {selectedQualityCheck ? (
             <>
@@ -447,10 +445,7 @@ export function QualityResultsPanel({
               </div>
             </>
           ) : (
-            <div className="result-state result-state-empty">
-              <strong>Geen kwaliteitscontrole geselecteerd.</strong>
-              <p>Kies een bewaarde controle om scores en kaartbewijs te bekijken.</p>
-            </div>
+            <StatusNotice kind="empty" title="Geen kwaliteitscontrole geselecteerd." message="Kies een bewaarde controle om scores en kaartbewijs te bekijken." />
           )}
         </div>
 
@@ -469,16 +464,10 @@ export function QualityResultsPanel({
 
           <div className="quality-result-state-stack">
             {qualityChecksError ? (
-              <div className="result-state result-state-error">
-                <strong>De kwaliteitsresultaten konden niet worden geladen.</strong>
-                <p>{qualityChecksError}</p>
-              </div>
+              <StatusNotice kind="error" title="De kwaliteitsresultaten konden niet worden geladen." message={qualityChecksError} />
             ) : null}
             {qualityChecks.length === 0 ? (
-              <div className="result-state result-state-empty">
-                <strong>Nog geen bewaarde kwaliteitsresultaten</strong>
-                <p>Vergelijk een kaartlaag of beeldanalyse met een referentielaag om deze werkruimte te vullen.</p>
-              </div>
+              <StatusNotice kind="empty" title="Nog geen bewaarde kwaliteitsresultaten" message="Vergelijk een kaartlaag of beeldanalyse met een referentielaag om deze werkruimte te vullen." />
             ) : null}
           </div>
 
@@ -542,10 +531,7 @@ export function QualityResultsPanel({
             </div>
           ) : null}
           {qualityChecks.length > 0 && filteredQualityChecks.length === 0 ? (
-            <div className="result-state result-state-empty">
-              <strong>Geen kwaliteitsresultaten voldoen aan de filters.</strong>
-              <p>Wis de zoek-, status- of typefilter om de laatste resultaten opnieuw te tonen.</p>
-            </div>
+            <StatusNotice kind="empty" title="Geen kwaliteitsresultaten voldoen aan de filters." message="Wis de zoek-, status- of typefilter om de laatste resultaten opnieuw te tonen." />
           ) : null}
         </div>
 

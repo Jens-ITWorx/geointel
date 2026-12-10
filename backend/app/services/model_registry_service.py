@@ -12,6 +12,11 @@ from app.services.segmentation_adapter import (
 from app.services.runtime_model_provenance_service import RuntimeModelProvenanceService
 from app.services.yolo_adapter import YoloDetectionAdapter
 from app.core.errors import AppError
+from app.services.fixture_model_policy import (
+    FIXTURE_DETECTION_MODEL_ID,
+    FIXTURE_DISABLED_MESSAGE,
+    FIXTURE_SEGMENTATION_MODEL_ID,
+)
 
 
 class ModelRegistryService:
@@ -47,16 +52,13 @@ class ModelRegistryService:
             ModelRegistryService._configured_yolo_capability(
                 resolved_settings, yolo_adapter_class
             ),
-            DetectionModelCapability(
-                model_id="manual-fixture-detector",
+            ModelRegistryService._fixture_capability(
+                resolved_settings,
+                model_id=FIXTURE_DETECTION_MODEL_ID,
                 display_name="Manual fixture detector",
-                framework="fixture",
                 task_type="object_detection",
                 supported_classes=["building"],
-                configured=True,
-                status="configured",
                 limitation_message="Fixture detector is for explicit tests/demo fixtures only and is not production inference.",
-                version="fixture-v1",
             ),
         ]
 
@@ -100,16 +102,13 @@ class ModelRegistryService:
                 limitation_message="Segmentation inference is not configured for this placeholder; no model is downloaded or executed.",
                 version=None,
             ),
-            DetectionModelCapability(
-                model_id="fixture-segmenter",
+            ModelRegistryService._fixture_capability(
+                resolved_settings,
+                model_id=FIXTURE_SEGMENTATION_MODEL_ID,
                 display_name="Fixture segmenter",
-                framework="fixture",
                 task_type="segmentation",
                 supported_classes=["building", "vegetation", "water", "landuse"],
-                configured=True,
-                status="configured",
                 limitation_message="Fixture segmenter is for explicit tests/demo fixtures only and is not production inference.",
-                version="fixture-v1",
             ),
             ModelRegistryService._configured_yolo_seg_capability(
                 resolved_settings, yolo_seg_adapter_class
@@ -118,6 +117,29 @@ class ModelRegistryService:
                 resolved_settings, sam_adapter_class
             ),
         ]
+
+    @staticmethod
+    def _fixture_capability(
+        settings: Settings,
+        *,
+        model_id: str,
+        display_name: str,
+        task_type: str,
+        supported_classes: list[str],
+        limitation_message: str,
+    ) -> DetectionModelCapability:
+        enabled = bool(settings.fixture_models_enabled)
+        return DetectionModelCapability(
+            model_id=model_id,
+            display_name=display_name,
+            framework="fixture",
+            task_type=task_type,
+            supported_classes=supported_classes,
+            configured=enabled,
+            status="configured" if enabled else "not_configured",
+            limitation_message=limitation_message if enabled else f"{limitation_message} {FIXTURE_DISABLED_MESSAGE}",
+            version="fixture-v1",
+        )
 
     @staticmethod
     def _configured_yolo_seg_capability(

@@ -3,9 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from app.models import AnalysisRun, AoiOperation, AoiOperationPartition, Job
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
-
-from app.models import AoiOperation, AoiOperationPartition, AnalysisRun, Job
 
 
 @dataclass(frozen=True)
@@ -29,9 +29,22 @@ class RuntimeReconciliationService:
         finished_at: datetime | None = None,
     ) -> ReconciliationResult:
         resolved_finished_at = finished_at or datetime.now(timezone.utc)
+        # The managed executor owns these claims. Its operation lock is
+        # released by a dead process, so it can resume the exact running
+        # attempt and reconcile any provider output that was already committed.
+        publishes_vector_layer = AoiOperation.plan_json["publish_vector_layer"].as_boolean()
+        acquisition_resume_key = AoiOperation.plan_json["acquisition_resume_key"].as_string()
+        managed_operations = select(AoiOperation.id).where(
+            AoiOperation.status.in_(("queued", "running")),
+            or_(publishes_vector_layer.is_(True), acquisition_resume_key.is_not(None)),
+        )
+        managed_jobs = select(AoiOperationPartition.child_job_id).where(
+            AoiOperationPartition.operation_id.in_(managed_operations),
+            AoiOperationPartition.child_job_id.is_not(None),
+        )
         interrupted_jobs = (
             db.query(Job)
-            .filter(Job.status == "running")
+            .filter(Job.status == "running", Job.id.not_in(managed_jobs))
             .update(
                 {
                     Job.status: "failed",
@@ -57,6 +70,7 @@ class RuntimeReconciliationService:
             db.query(AoiOperationPartition)
             .filter(
                 AoiOperationPartition.status == "running",
+                AoiOperationPartition.operation_id.not_in(managed_operations),
                 AoiOperationPartition.attempt_count < AoiOperationPartition.max_attempts,
             )
             .update(
@@ -72,6 +86,7 @@ class RuntimeReconciliationService:
             db.query(AoiOperationPartition)
             .filter(
                 AoiOperationPartition.status == "running",
+                AoiOperationPartition.operation_id.not_in(managed_operations),
                 AoiOperationPartition.attempt_count >= AoiOperationPartition.max_attempts,
             )
             .update(
@@ -83,7 +98,9 @@ class RuntimeReconciliationService:
                 synchronize_session=False,
             )
         )
-        db.query(AoiOperation).filter(AoiOperation.status == "running").update(
+        db.query(AoiOperation).filter(
+            AoiOperation.status == "running", AoiOperation.id.not_in(managed_operations)
+        ).update(
             {AoiOperation.status: "queued"}, synchronize_session=False
         )
         db.commit()

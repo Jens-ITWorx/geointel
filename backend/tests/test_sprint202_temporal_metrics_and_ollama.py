@@ -112,6 +112,7 @@ def test_geo_assistant_limits_explicit_cross_domain_question_to_requested_themes
     [
         ("Hoe evolueerden bevolking en bosoppervlakte?", {"population", "forest"}),
         ("Toon wegen, waterlopen en overstromingen.", {"roads", "water", "flood_hazard"}),
+        ("Geef de weglengte en de oppervlakte van gebouwen per gewest.", {"roads", "buildings"}),
         ("Welke bodemtypes en landbouwteelten komen voor?", {"soil", "agriculture"}),
         ("Geef bodemdetails en perceeloppervlaktes voor Mol.", {"soil", "parcels"}),
         ("Vergelijk bevolkingsontwikkeling en voorzieningenniveau.", {"population", "services"}),

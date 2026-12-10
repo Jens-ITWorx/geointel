@@ -100,7 +100,7 @@ export function SourceCatalogPanel({
   const buildingsRegisterDatasets = ready.filter(
     (dataset) => dataset.source_name === 'digitaal_vlaanderen_buildings_addresses_register',
   )
-  const dhmvDatasets = ready.filter((dataset) => ['digitaal_vlaanderen_dhmv', 'spw_terrain'].includes(dataset.source_name ?? ''))
+  const dhmvDatasets = ready.filter((dataset) => ['digitaal_vlaanderen_dhmv', 'spw_terrain', 'brussels_terrain'].includes(dataset.source_name ?? ''))
   const floodHazardDatasets = ready.filter((dataset) => dataset.source_name === 'vmm_flood_hazard')
   const bathymetryProfileDatasets = ready.filter(
     (dataset) => dataset.source_name === 'vmm_vha_bathymetry_profiles',

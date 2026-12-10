@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, Request
+from shapely.geometry import box
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
@@ -21,6 +24,9 @@ from app.schemas import (
     ProviderLayersResponse,
     ProviderStatusResponse,
 )
+from app.schemas.coverage import LandCoverHistoryRequest, LandCoverHistoryResponse
+from app.services.clcplus_history_service import compare_clcplus
+from app.services.coverage_boundary_service import CoverageBoundaryService
 from app.services.coverage_registry_service import CoverageRegistryService
 from app.utils.response import envelope
 
@@ -90,8 +96,28 @@ def resolve_project_coverage(
         project_id=payload.project_id,
         bbox=payload.bbox,
         themes=payload.themes,
+        area_id=payload.area_id,
     )
     return envelope(result.model_dump())
+
+
+@router.post("/coverage/land-cover-history", response_model=Envelope[LandCoverHistoryResponse])
+def resolve_land_cover_history(
+    payload: LandCoverHistoryRequest,
+    request: Request,
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    _assert_guest_project_scope(request, payload.project_id)
+    _assert_project_exists(db, payload.project_id)
+    _validate_area_in_project(db, payload.project_id, payload.area_id)
+    land = CoverageBoundaryService.canonical_areas(db, ("belgium",)).get("belgium")
+    if land is None:
+        raise AppError(code="CLCPLUS_BOUNDARY_UNAVAILABLE", message="De geverifieerde Belgische landgrens ontbreekt.", status_code=503)
+    bbox = payload.bbox
+    selection = box(bbox.minx, bbox.miny, bbox.maxx, bbox.maxy).intersection(CoverageBoundaryService.geometry(land))
+    if payload.area_id is not None:
+        selection = selection.intersection(CoverageBoundaryService.geometry(db.get(Area, payload.area_id)))
+    return envelope(compare_clcplus(selection))
 
 
 @router.get(

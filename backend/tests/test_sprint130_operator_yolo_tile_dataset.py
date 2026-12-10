@@ -30,7 +30,7 @@ def test_operator_yolo_tile_dataset_export_script_contract() -> None:
     assert script_path.exists()
     script = script_path.read_text(encoding="utf-8")
 
-    assert "py_compile scripts/export_operator_yolo_tile_dataset.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "operator_samples_manifest.json" in script
     assert "yolo-building-tile-dataset" in script
     assert "dataset.yaml" in script

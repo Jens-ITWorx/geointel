@@ -9,7 +9,7 @@ from shapely.geometry import Polygon, mapping
 from shapely.ops import transform
 
 from app.core.errors import AppError
-from app.models import Area, Project
+from app.models import Area, Dataset, Project
 from app.schemas.area import AreaCreate, AreaUpdate
 from app.services.area_service import AreaService
 from app.utils.geometry import area_m2, normalize_area_to_epsg4326
@@ -22,8 +22,21 @@ class FakeSession:
         self.commits = 0
         self.refreshes = []
 
-    def get(self, model, item_id):
+    def get(self, model, item_id, **_kwargs):
         return self.objects.get((model, item_id))
+
+    def query(self, model):
+        assert model is Dataset
+        return self
+
+    def filter(self, *_conditions):
+        return self
+
+    def all(self):
+        return [
+            row for row in self.objects.values()
+            if isinstance(row, Dataset) and (row.source_metadata or {}).get("aoi_vector_layer_complete")
+        ]
 
     def add(self, item) -> None:
         self.added.append(item)
@@ -157,3 +170,22 @@ def test_patch_area_rejects_crs_without_replacement_geometry() -> None:
 
     assert exc_info.value.code == "INVALID_AREA_CRS_UPDATE"
     assert db.commits == 0
+
+
+def test_same_bbox_geometry_change_stales_the_previous_published_aoi_layer():
+    area_id, project_id, dataset_id = uuid4(), uuid4(), uuid4()
+    original = _wgs84_polygon()
+    normalized, _ = normalize_area_to_epsg4326(mapping(original), "EPSG:4326")
+    area = Area(id=area_id, project_id=project_id, name="Kempen", geometry=from_shape(normalized, srid=4326))
+    layer = Dataset(id=dataset_id, area_id=area_id, project_id=project_id, source_metadata={
+        "aoi_vector_layer_complete": True, "partition_manifest_sha256": "a" * 64,
+    })
+    db = FakeSession({(Area, area_id): area, (Dataset, dataset_id): layer})
+    with_hole = Polygon(original.exterior.coords, [_wgs84_polygon().buffer(-0.002).exterior.coords])
+
+    AreaService.update_area(db, area_id, AreaUpdate(geometry=mapping(with_hole)))
+
+    assert to_shape(area.geometry).bounds == original.bounds
+    assert layer.source_metadata["aoi_vector_area_changed"] is True
+    assert layer.source_metadata["partition_manifest_sha256"] == "a" * 64
+    assert db.commits == 1

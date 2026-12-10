@@ -74,6 +74,24 @@ def population_archive(
     return buffer.getvalue()
 
 
+@pytest.mark.parametrize("identical", [True, False])
+def test_2026_mirrored_tables_require_identical_bytes(identical: bool) -> None:
+    with zipfile.ZipFile(io.BytesIO(population_archive())) as original:
+        table = original.read("OPENDATA_SECTOREN_2025_NEW.txt")
+    candidate = io.BytesIO()
+    with zipfile.ZipFile(candidate, "w") as archive:
+        archive.writestr("OPENDATA_SECTOREN_2026.txt", table)
+        archive.writestr("OPENDATA_SECTOREN_2026.csv", table if identical else table + b"\n")
+    if not identical:
+        with pytest.raises(PREFLIGHT.StatbelPreflightError) as error:
+            PREFLIGHT.parse_population_archive(candidate.getvalue(), 2026, "standard")
+        assert error.value.code == "STATBEL_POPULATION_MEMBER_AMBIGUOUS"
+        return
+    result = PREFLIGHT.parse_population_archive(candidate.getvalue(), 2026, "standard")
+    assert result.member_name == "OPENDATA_SECTOREN_2026.txt"
+    assert result.population_total == 243
+
+
 def square_feature(
     sector_code: str,
     x: float,
@@ -371,4 +389,4 @@ def test_preflight_is_packaged_and_release_checked() -> None:
     readiness = (ROOT / "scripts/run_readiness_check.sh").read_text(encoding="utf-8")
 
     assert "COPY scripts/statbel_population_preflight.py" in dockerfile
-    assert "py_compile scripts/statbel_population_preflight.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness

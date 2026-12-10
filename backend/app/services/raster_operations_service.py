@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -13,10 +15,16 @@ from shapely.validation import make_valid
 
 from app.core.errors import AppError
 from app.models import Area, Dataset, DatasetVersion
-from app.services.derived_dataset_governance_service import DerivedDatasetGovernanceService
+from app.services.demo_quota_service import DemoQuotaService
+from app.services.derived_dataset_governance_service import (
+    DerivedDatasetGovernanceService,
+)
 from app.services.raster_service import extract_raster_metadata
 from app.services.storage_service import StorageService
-from app.services.tile_manifest_service import TileManifestService, canonical_manifest_json
+from app.services.tile_manifest_service import (
+    TileManifestService,
+    canonical_manifest_json,
+)
 
 
 def _import_rasterio():
@@ -293,8 +301,13 @@ class RasterOperationsService:
                 resample=getattr(Image.Resampling, "LANCZOS", Image.BICUBIC),
             )
 
-        preview_path.parent.mkdir(parents=True, exist_ok=True)
-        image.save(preview_path)
+        if DemoQuotaService.applies():
+            with BytesIO() as encoded:
+                image.save(encoded, format="PNG")
+                StorageService.persist_file(str(preview_path), encoded.getvalue(), preview_path.name, "image/png")
+        else:
+            preview_path.parent.mkdir(parents=True, exist_ok=True)
+            image.save(preview_path)
         return int(image.width), int(image.height)
 
     @staticmethod
@@ -457,8 +470,8 @@ class RasterOperationsService:
         rasterio, _ = RasterOperationsService._raster_dependencies()
 
         preview_dir = StorageService.preview_root(str(dataset.project_id), str(dataset.id))
-        preview_dir.mkdir(parents=True, exist_ok=True)
         preview_path = preview_dir / "preview.png"
+        preview_available = True
 
         try:
             with rasterio.open(dataset.storage_path) as source:
@@ -490,8 +503,10 @@ class RasterOperationsService:
                     except Exception:
                         # best effort fallback; keep computed dimensions.
                         pass
-        except AppError:
-            raise
+        except AppError as exc:
+            if exc.code != "GUEST_STORAGE_QUOTA_EXCEEDED":
+                raise
+            preview_available = False
         except Exception as exc:  # pragma: no cover
             if isinstance(exc, AppError):
                 raise
@@ -508,9 +523,9 @@ class RasterOperationsService:
         )
         return {
             "dataset_id": str(dataset.id),
-            "ready": True,
+            "ready": preview_available,
             "preview": {
-                "path": str(preview_path),
+                "path": str(preview_path) if preview_available else None,
                 "format": "PNG",
                 "width": preview_width,
                 "height": preview_height,
@@ -1019,7 +1034,18 @@ class RasterOperationsService:
 
         tile_set_id = str(uuid.uuid4())
         tile_root = StorageService.raster_tiles_root(str(dataset.project_id), str(dataset.id), tile_set_id)
+        with DemoQuotaService.stage_tile_set(tile_root) as (output_root, account_file):
+            return RasterOperationsService._generate_tile_set(
+                db, dataset, rasterio, tile_set_id, tile_root, output_root, account_file,
+                tile_size, overlap, output_name, max_tiles,
+            )
 
+    @staticmethod
+    def _generate_tile_set(
+        db, dataset: Dataset, rasterio, tile_set_id: str, tile_root: Path, output_root: Path,
+        account_file: Callable[[int], None],
+        tile_size: int, overlap: int, output_name: str | None, max_tiles: int | None,
+    ) -> dict[str, Any]:
         manifest_tiles: list[dict[str, Any]] = []
         tile_paths: list[str] = []
         source_crs: str | None = None
@@ -1051,7 +1077,7 @@ class RasterOperationsService:
                     },
                     status_code=422,
                 )
-            tile_root.mkdir(parents=True, exist_ok=True)
+            output_root.mkdir(parents=True, exist_ok=True)
             tile_index = 0
             for yoff in y_offsets:
                 for xoff in x_offsets:
@@ -1073,11 +1099,13 @@ class RasterOperationsService:
                     profile.pop("transform", None)
                     profile["transform"] = transform
 
-                    with rasterio.open(tile_path, "w", **profile) as tile_dest:
+                    output_path = output_root / tile_path.name
+                    with rasterio.open(output_path, "w", **profile) as tile_dest:
                         tile_dest.write(tile_data)
 
                     tile_paths.append(str(tile_path))
-                    tile_integrity = TileManifestService.tile_integrity(tile_path)
+                    tile_integrity = TileManifestService.tile_integrity(output_path)
+                    account_file(tile_integrity["size_bytes"])
                     manifest_tiles.append(
                         {
                             "path": str(tile_path),
@@ -1122,7 +1150,9 @@ class RasterOperationsService:
             "tile_server": None,
         }
         manifest_path = tile_root / "manifest.json"
-        manifest_path.write_text(canonical_manifest_json(manifest_payload), encoding="utf-8")
+        manifest_bytes = canonical_manifest_json(manifest_payload).encode("utf-8")
+        account_file(len(manifest_bytes))
+        (output_root / manifest_path.name).write_bytes(manifest_bytes)
 
         return {
             "dataset_id": str(dataset.id),

@@ -442,4 +442,4 @@ def test_release_manager_is_packaged_and_release_checked() -> None:
     readiness = (ROOT / "scripts/run_readiness_check.sh").read_text(encoding="utf-8")
 
     assert "COPY scripts/manage_statbel_population_release.py" in dockerfile
-    assert "py_compile scripts/manage_statbel_population_release.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness

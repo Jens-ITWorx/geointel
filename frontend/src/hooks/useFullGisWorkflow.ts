@@ -24,7 +24,7 @@ interface FullGisWorkflowOptions {
   qaReferenceDatasetId: string | null | undefined
   resolveBbox: () => VectorSelectionBBox | null
   resolveAreaId: (bbox: VectorSelectionBBox) => string | undefined
-  setSelectionBbox: (bbox: VectorSelectionBBox) => void
+  setSelectionBbox: (bbox: VectorSelectionBBox, areaId?: string) => void
   onRunSelectionExtract: (bbox: VectorSelectionBBox, areaId?: string) => Promise<unknown>
   onDeriveDataset: (bbox: VectorSelectionBBox, areaId?: string) => Promise<DatasetCreateResponse | null>
   onExportSelection: (bbox: VectorSelectionBBox, areaId?: string) => Promise<unknown>
@@ -97,8 +97,8 @@ export function useFullGisWorkflow(options: FullGisWorkflowOptions): FullGisWork
     setError(null)
     try {
       setStatus('1/4 Bewaarde kaartobjecten selecteren...')
-      setSelectionBbox(bbox)
       const areaId = resolveAreaId(bbox)
+      setSelectionBbox(bbox, areaId)
 
       // Each step reports where the chain stopped. A step that returns nothing
       // is a failure, not a reason to continue to the next one.

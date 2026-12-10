@@ -179,3 +179,43 @@ def assert_mentions(source: str, *phrases: str, context: str = "frontend source"
     folded = source.casefold()
     missing = [phrase for phrase in phrases if phrase.casefold() not in folded]
     assert not missing, f"{context} no longer mentions: {missing}"
+
+
+STYLES_DIR = FRONTEND_SRC / "styles"
+_STYLE_IMPORT = re.compile(r"""^import\s+['"]\./styles/([\w.-]+\.css)['"]""", re.MULTILINE)
+
+
+def frontend_style_files() -> list[Path]:
+    """Every stylesheet under ``frontend/src/styles`` in cascade order.
+
+    ``base.css`` loads first (``main.tsx``), then the sheets ``WorkbenchApp``
+    imports in their import order, then any remaining sheets (the lazily
+    loaded landing styles). Contracts about "the last rule wins" therefore
+    still read the sheets in the order the browser applies them.
+    """
+
+    ordered: list[Path] = [STYLES_DIR / "base.css"]
+    workbench = FRONTEND_SRC / "WorkbenchApp.tsx"
+    if workbench.is_file():
+        for name in _STYLE_IMPORT.findall(workbench.read_text(encoding="utf-8")):
+            ordered.append(STYLES_DIR / name)
+    ordered.extend(sorted(STYLES_DIR.glob("*.css")))
+    seen: set[Path] = set()
+    result: list[Path] = []
+    for path in ordered:
+        if path.is_file() and path not in seen:
+            seen.add(path)
+            result.append(path)
+    return result
+
+
+def read_frontend_styles() -> str:
+    """All frontend stylesheets as one body of CSS, in cascade order.
+
+    Style contracts belong to the cascade, not to whichever file currently
+    holds a rule: sheets get folded into each other (PR #19 merged
+    ``premium.css`` into ``app.css`` and ``atlas-premium-v2.css`` into
+    ``atlas-workbench.css``), and that must not red the suite.
+    """
+
+    return chr(10).join(path.read_text(encoding="utf-8") for path in frontend_style_files())

@@ -181,7 +181,7 @@ def test_mol_benchmark_is_wired_into_existing_operator_pipeline() -> None:
     assert "MOL_MIN_REFERENCE_COVERAGE" in runner
     assert 'MOL_MIN_REFERENCE_COVERAGE="${MOL_MIN_REFERENCE_COVERAGE:-0.90}"' in runner
     assert 'default=0.90' in (ROOT / "scripts" / "build_mol_operational_benchmark_report.py").read_text(encoding="utf-8")
-    assert "py_compile scripts/build_mol_operational_benchmark_report.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "COPY scripts/build_mol_operational_benchmark_report.py" in dockerfile
     assert "fixture_mode" not in runner
     assert "manual-fixture-detector" not in runner

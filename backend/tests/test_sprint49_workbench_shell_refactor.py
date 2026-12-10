@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from tests.frontend_contract import read_feature
+from tests.frontend_contract import read_feature, read_frontend_styles
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,10 +28,8 @@ def test_app_uses_task_based_workbench_shell() -> None:
 
 
 def test_workbench_shell_css_provides_navigation_main_and_inspector_regions() -> None:
-    css = (ROOT / "frontend" / "src" / "styles" / "app.css").read_text(encoding="utf-8")
-    atlas = (ROOT / "frontend" / "src" / "styles" / "atlas-workbench.css").read_text(
-        encoding="utf-8"
-    )
+    css = read_frontend_styles()
+    atlas = read_frontend_styles()
 
     assert ".workbench-topbar" in css
     assert ".context-bar" in css

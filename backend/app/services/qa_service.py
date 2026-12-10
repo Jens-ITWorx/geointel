@@ -12,6 +12,7 @@ from shapely.strtree import STRtree
 from shapely.ops import unary_union
 from shapely.validation import make_valid
 from app.core.errors import AppError
+from app.core.public_demo import is_public_demo_project
 from app.models import Area, Dataset
 from app.schemas.qa import QaProviderComparisonResult
 from app.services.dataset_consumption_gate_service import DatasetConsumptionGate
@@ -295,7 +296,18 @@ class QaService:
         reference_dataset_id: UUID,
         iou_threshold: float = 0.5,
         area_id: UUID | None = None,
+        *,
+        demo_fixture_reference: bool = False,
     ) -> QaProviderComparisonResult:
+        """Compare a candidate with a governed reference.
+
+        ``demo_fixture_reference`` exists only for the offline public demo, which
+        compares two packaged fixtures. A fixture is never an authoritative
+        reference, so it cannot pass ``reference_validation``; in the demo the
+        reference is therefore gated as fixture QA evidence instead. It is
+        accepted only inside the public demo project and only when both
+        datasets are explicit fixtures. No API route passes it.
+        """
         if candidate_dataset_id == reference_dataset_id:
             raise AppError(code="INVALID_PARAMETERS", message="Candidate and reference dataset must differ", status_code=400)
 
@@ -310,11 +322,24 @@ class QaService:
             expected_project_id=project_id,
         )
         DatasetConsumptionGate.assert_eligible(candidate_dataset, purpose="quality_assessment")
-        DatasetConsumptionGate.assert_eligible(
-            reference_dataset,
-            purpose="reference_validation",
-            reference_task="building_validation",
-        )
+        if demo_fixture_reference:
+            if not (
+                is_public_demo_project(project_id)
+                and DatasetConsumptionGate.is_explicit_fixture(candidate_dataset)
+                and DatasetConsumptionGate.is_explicit_fixture(reference_dataset)
+            ):
+                raise AppError(
+                    code="DEMO_FIXTURE_QA_NOT_ALLOWED",
+                    message="Fixture reference QA is limited to the explicit fixtures of the public demo project.",
+                    status_code=409,
+                )
+            DatasetConsumptionGate.assert_eligible(reference_dataset, purpose="quality_assessment")
+        else:
+            DatasetConsumptionGate.assert_eligible(
+                reference_dataset,
+                purpose="reference_validation",
+                reference_task="building_validation",
+            )
 
         area_geometry = QaService._validate_area(
             db,

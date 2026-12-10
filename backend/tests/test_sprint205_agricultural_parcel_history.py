@@ -271,7 +271,7 @@ def test_operator_uses_canonical_upload_and_is_packaged_for_runtime() -> None:
     assert "geo.api.vlaanderen.be/Landbgebrperc" not in operator
     assert '"provision_agricultural_parcel_history.py"' in service
     assert "COPY scripts/provision_agricultural_parcel_history.py" in dockerfile
-    assert "py_compile scripts/provision_agricultural_parcel_history.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "id: 'agriculture'" in map_workspace
     assert "Landbouwgebruikspercelen" in source_catalog
     assert "agriculture: 'Landbouwgebruikspercelen'" in dataset_display

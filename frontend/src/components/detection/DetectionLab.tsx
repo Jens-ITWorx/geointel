@@ -13,11 +13,12 @@ import type {
 } from '../../types'
 import type { DetectionCalibrationRunRow, DetectionWorkflowStage } from '../../hooks/useDetectionWorkflow'
 import { DETECTION_OPERATOR_PROFILES, type DetectionOperatorProfile } from './detectionProfiles'
-import { DetectionModelManagement, detectionModelLabel } from './DetectionModelManagement'
+import { DetectionModelManagement } from './DetectionModelManagement'
 import { AiPipelineIllustration } from './AiPipelineIllustration'
 import { ModelSelector } from '../models/ModelSelector'
 import { analysisModelAvailabilityMessage, toAnalysisModelOption } from '../models/modelOptions'
 import { getDatasetSelectionLabel } from '../../lib/datasetDisplay'
+import { StatusNotice } from '../status/StatusNotice'
 
 const DETECTION_PAGE_SIZE_OPTIONS = [25, 50, 100] as const
 const DEFAULT_DETECTION_PAGE_SIZE = 50
@@ -261,21 +262,6 @@ export function DetectionLab({
     detectionHasModel &&
     detectionModelUiRunnable &&
     detectionHasExplicitModelAsset
-  const detectionRunBlockedReason = !selectedProjectId
-    ? 'De regionale werkruimte is nog niet geladen'
-    : !detectionHasDataset
-      ? 'Kies een luchtbeeld'
-      : !detectionHasModel
-        ? 'Kies een analysemodel'
-        : selectedDetectionModelId === 'manual-fixture-detector'
-          ? 'Het fixturemodel is alleen bedoeld voor expliciete tests en demo\'s'
-          : !detectionModelReady
-            ? selectedDetectionModelAvailability
-            : !detectionHasExplicitModelAsset
-              ? 'Kies een lokaal modelbestand onder beheer'
-            : !detectionHasTileManifest
-              ? 'Maak eerst beeldtegels voor het gekozen luchtbeeld'
-              : null
   const calibrationRunReady = detectionRunReady && detectionReferenceDatasetId.length > 0 && calibrationThresholdText.trim().length > 0
   const guidedDetectionBlockedReason = !selectedProjectId
     ? 'De regionale werkruimte is nog niet geladen'
@@ -424,15 +410,14 @@ export function DetectionLab({
             <strong>{guidedDetectionReady ? 'Klaar om gebouwen te zoeken' : guidedDetectionBlockedReason}</strong>
           </div>
           {rasterDatasets.length === 0 ? (
-            <div className="result-state result-state-empty">
-              <strong>Geen luchtbeeld beschikbaar in deze werkruimte.</strong>
+            <StatusNotice kind="empty" title="Geen luchtbeeld beschikbaar in deze werkruimte.">
               {blockedInferenceDatasetCount > 0 ? (
                 <p>{blockedInferenceDatasetCount} rasterbestand(en) zijn vooraf uitgesloten door fixture-, quarantaine-, validatie- of provenancegegevens. De backend voert bij de start altijd de volledige consumptiecontrole uit.</p>
               ) : null}
               <p>{managementLocked
                 ? 'Ga naar Kaart, teken een begrensde rechthoek en kies Gebouwen. GeoIntel haalt pas dan een officieel orthofotobeeld op; de synthetische demo-context wordt nooit aan een productiemodel aangeboden.'
                 : 'Voeg hieronder een gegeorefereerde GeoTIFF toe of haal via Kaart een begrensd officieel orthofotobeeld op. GeoIntel controleert projectie en provenance vóór modelinference.'}</p>
-            </div>
+            </StatusNotice>
           ) : null}
           {!managementLocked ? <div className="guided-raster-input" aria-label="Luchtbeeld toevoegen">
             <div>
@@ -565,17 +550,14 @@ export function DetectionLab({
           </div>
         ) : null}
         {detectionRunError ? (
-          <div className="result-state result-state-error" role="alert">
-            <strong>{detectionJobActive ? 'Het volgen van de servertaak is onderbroken.' : 'De beeldanalyse is mislukt.'}</strong>
-            <p>{detectionRunError}</p>
-          </div>
+          <StatusNotice kind="error" title={detectionJobActive ? 'Het volgen van de servertaak is onderbroken.' : 'De beeldanalyse is mislukt.'} message={detectionRunError} />
         ) : null}
         {detectionRunResult ? (
           <div className={detectionRunResult.detection_count === 0 ? 'result-state result-state-warning' : 'result-summary-card'} role="status">
             <p>Status: {detectionStatusLabel(detectionRunResult.status)}</p>
             <p>{detectionRunResult.message}</p>
             <p>Gevonden objecten: {detectionRunResult.detection_count}</p>
-            {detectionRunResult.error_code ? <p className="error">Code: {detectionRunResult.error_code}</p> : null}
+            {detectionRunResult.error_code ? <StatusNotice kind="error" variant="inline" message={`Code: ${detectionRunResult.error_code}`} /> : null}
             <details className="technical-inline-details">
               <summary>Technische verwerking</summary>
               <div className="entity-meta">
@@ -634,10 +616,7 @@ export function DetectionLab({
           Drempels vergelijken
         </button>
         {detectionCalibrationError ? (
-          <div className="result-state result-state-error">
-            <strong>De kalibratievergelijking is mislukt.</strong>
-            <p>{detectionCalibrationError}</p>
-          </div>
+          <StatusNotice kind="error" title="De kalibratievergelijking is mislukt." message={detectionCalibrationError} />
         ) : null}
         {detectionCalibrationRows.length > 0 ? (
           <div className="calibration-progress-panel" aria-label="Voortgang modelkalibratie">
@@ -705,10 +684,7 @@ export function DetectionLab({
             </div>
           </div>
         ) : (
-          <div className="result-state result-state-empty">
-            <strong>In deze sessie zijn nog geen drempels vergeleken.</strong>
-            <p>Kies een referentielaag en drempelreeks en start daarna de vergelijking.</p>
-          </div>
+          <StatusNotice kind="empty" title="In deze sessie zijn nog geen drempels vergeleken." message="Kies een referentielaag en drempelreeks en start daarna de vergelijking." />
         )}
         </div>
       </details> : null}
@@ -772,10 +748,7 @@ export function DetectionLab({
           Resultaten laden
         </button>
         {loadingDetectionResults ? (
-          <div className="result-state result-state-loading">
-            <strong>Resultaten laden.</strong>
-            <p>De bewaarde objecten van deze analyse worden opgehaald.</p>
-          </div>
+          <StatusNotice kind="loading" title="Resultaten laden." message="De bewaarde objecten van deze analyse worden opgehaald." />
         ) : null}
         <div className="ai-lab-state-stack">
           <div className="result-state result-state-ready">
@@ -920,10 +893,7 @@ export function DetectionLab({
             </div>
           </>
         ) : (
-          <div className="result-state result-state-empty">
-            <strong>Nog geen kalibratievergelijking beschikbaar.</strong>
-            <p>Voer het lokale model met meerdere zekerheidsdrempels uit en vergelijk de resultaten met dezelfde referentielaag.</p>
-          </div>
+          <StatusNotice kind="empty" title="Nog geen kalibratievergelijking beschikbaar." message="Voer het lokale model met meerdere zekerheidsdrempels uit en vergelijk de resultaten met dezelfde referentielaag." />
         )}
       </div>
         </div>
@@ -947,10 +917,7 @@ export function DetectionLab({
           Vergelijk met referentielaag
         </button>
         {detectionQaError ? (
-          <div className="result-state result-state-error">
-            <strong>De kwaliteitscontrole is mislukt.</strong>
-          <p>{detectionQaError}</p>
-        </div>
+          <StatusNotice kind="error" title="De kwaliteitscontrole is mislukt." message={detectionQaError} />
       ) : null}
       {detectionQaResult ? (
           <div className="result-summary-card">

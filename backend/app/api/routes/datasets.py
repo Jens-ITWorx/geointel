@@ -54,6 +54,7 @@ from app.schemas import (
     BathymetryRasterSelectionRequest,
     BathymetryRasterSelectionResponse,
     MdkBathymetryAcquireRequest,
+    MarineBathymetryAcquireRequest,
     ThematicRasterAcquireRequest,
     ThematicRasterProductRead,
     ThematicRasterSelectionResponse,
@@ -92,11 +93,14 @@ from app.services.official_vector_acquisition_service import OfficialVectorAcqui
 from app.services.orthophoto_acquisition_service import OrthophotoAcquisitionService
 from app.services.dhmv_acquisition_service import DhmvAcquisitionService
 from app.services.spw_terrain_service import SpwTerrainService
+from app.schemas.spw_terrain import BrusselsTerrainAcquireRequest
+from app.services.brussels_terrain_service import BrusselsTerrainService
 from app.services.terrain_analysis_service import TerrainAnalysisService
 from app.services.flood_hazard_acquisition_service import FloodHazardAcquisitionService
 from app.services.flood_hazard_analysis_service import FloodHazardAnalysisService
 from app.services.bathymetry_profile_acquisition_service import BathymetryProfileAcquisitionService
 from app.services.bathymetry_raster_analysis_service import BathymetryRasterAnalysisService
+from app.services.emodnet_bathymetry_acquisition_service import EmodnetBathymetryAcquisitionService
 from app.services.mdk_bathymetry_acquisition_service import MdkBathymetryAcquisitionService
 from app.services.mdk_bathymetry_probe_service import MdkBathymetryProbeService
 from app.services.thematic_raster_acquisition_service import ThematicRasterAcquisitionService
@@ -280,6 +284,32 @@ def list_spw_terrain_products(project_id: UUID, db: Session = Depends(get_db)):
     return envelope({"items": items, "total": len(items)})
 
 
+@router.post("/datasets/brussels-terrain/acquire", response_model=Envelope[JobRead])
+def acquire_bounded_brussels_terrain(
+    project_id: UUID,
+    payload: BrusselsTerrainAcquireRequest,
+    db: Session = Depends(get_db),
+):
+    return envelope(JobService.run_sync_job(
+        db=db,
+        project_id=project_id,
+        job_type="raster.brussels-terrain.acquire",
+        parameters=payload.model_dump(mode="json"),
+        operation=lambda: BrusselsTerrainService.acquire(db, project_id, payload),
+    ))
+
+
+@router.get(
+    "/datasets/brussels-terrain/products",
+    response_model=Envelope[ItemList[SpwTerrainProductRead]],
+)
+def list_brussels_terrain_products(project_id: UUID, db: Session = Depends(get_db)):
+    if not db.get(Project, project_id):
+        raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+    items = BrusselsTerrainService.list_products()
+    return envelope({"items": items, "total": len(items)})
+
+
 @router.post("/datasets/grb/acquire", response_model=Envelope[JobRead])
 def acquire_bounded_grb(
     project_id: UUID,
@@ -397,6 +427,25 @@ def acquire_bounded_mdk_bathymetry(
         job_type="raster.mdk_bathymetry.acquire",
         parameters=payload.model_dump(mode="json"),
         operation=lambda: MdkBathymetryAcquisitionService.acquire(db, project_id, payload),
+    )
+    return envelope(job)
+
+
+@router.post(
+    "/datasets/bathymetry/emodnet/acquire",
+    response_model=Envelope[JobRead],
+)
+def acquire_bounded_emodnet_bathymetry(
+    project_id: UUID,
+    payload: MarineBathymetryAcquireRequest,
+    db: Session = Depends(get_db),
+):
+    job = JobService.run_sync_job(
+        db=db,
+        project_id=project_id,
+        job_type="raster.emodnet_bathymetry.acquire",
+        parameters=payload.model_dump(mode="json"),
+        operation=lambda: EmodnetBathymetryAcquisitionService.acquire(db, project_id, payload),
     )
     return envelope(job)
 

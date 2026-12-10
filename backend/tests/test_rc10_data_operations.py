@@ -362,7 +362,7 @@ def test_cleanup_commands_require_backup_confirmation_and_read_only_mount() -> N
         "release_backup_snapshot.py",
     ):
         assert f"COPY scripts/{name}" in dockerfile
-        assert f"py_compile scripts/{name}" in readiness
+        assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "bash -n scripts/run_rc10_data_operations_audit.sh" in readiness
     assert "--apply" not in live_audit
     assert "table-counts-before.tsv" in live_audit

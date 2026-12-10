@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { datasetsApi } from '../services/api'
 import { formatError } from '../lib/formatError'
 import type { DatasetCreateResponse, VectorSelectionBBox, VectorSelectionResponse } from '../types'
@@ -18,7 +18,10 @@ export function useMapSelectionExtract({
   selectedDataset,
   isVectorDatasetType,
 }: MapSelectionExtractOptions) {
-  const [mapSelectionBbox, setMapSelectionBbox] = useState<VectorSelectionBBox | null>(null)
+  const [selection, setSelection] = useState<{ bbox: VectorSelectionBBox; areaId?: string } | null>(null)
+  const setMapSelectionBbox = useCallback((bbox: VectorSelectionBBox | null, areaId?: string) => {
+    setSelection(bbox ? { bbox, areaId } : null)
+  }, [])
   const [mapSelectionResult, setMapSelectionResult] = useState<VectorSelectionResponse | null>(null)
   const [mapSelectionLoading, setMapSelectionLoading] = useState(false)
   const [mapSelectionError, setMapSelectionError] = useState<string | null>(null)
@@ -42,10 +45,10 @@ export function useMapSelectionExtract({
       setMapSelectionError('Open a vector dataset before extracting a map area.')
       return null
     }
-    const terrainDataset = selectedDataset.dataset_type === 'raster' && ['digitaal_vlaanderen_dhmv', 'spw_terrain'].includes(selectedDataset.source_name ?? '')
+    const terrainDataset = selectedDataset.dataset_type === 'raster' && ['digitaal_vlaanderen_dhmv', 'spw_terrain', 'brussels_terrain'].includes(selectedDataset.source_name ?? '')
     const floodHazardDataset = selectedDataset.dataset_type === 'raster' && selectedDataset.source_name === 'vmm_flood_hazard'
     const thematicRasterDataset = selectedDataset.dataset_type === 'raster' && selectedDataset.source_name === 'department_omgeving_thematic_raster'
-    const bathymetryRasterDataset = selectedDataset.dataset_type === 'raster' && selectedDataset.source_name === 'spw_bathymetry'
+    const bathymetryRasterDataset = selectedDataset.dataset_type === 'raster' && ['spw_bathymetry', 'emodnet_bathymetry'].includes(selectedDataset.source_name ?? '')
     if (!isVectorDatasetType(selectedDataset.dataset_type) && !terrainDataset && !floodHazardDataset && !thematicRasterDataset && !bathymetryRasterDataset) {
       setMapSelectionError('Gebiedsanalyse ondersteunt een vectorlaag of een beheerd thematisch raster.')
       return null
@@ -55,7 +58,7 @@ export function useMapSelectionExtract({
     requestSequence.current = sequence
     setMapSelectionLoading(true)
     setMapSelectionError(null)
-    setMapSelectionBbox(bbox)
+    setMapSelectionBbox(bbox, areaId)
     try {
       const response = terrainDataset
         ? terrainSelectionToMapSelection(await datasetsApi.selectTerrain(selectedProjectId, selectedDataset.id, {
@@ -110,7 +113,8 @@ export function useMapSelectionExtract({
   }
 
   return {
-    mapSelectionBbox,
+    mapSelectionBbox: selection?.bbox ?? null,
+    mapSelectionAreaId: selection?.areaId,
     mapSelectionResult,
     mapSelectionLoading,
     mapSelectionError,

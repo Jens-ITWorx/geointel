@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import shutil
 from pathlib import Path
 from typing import Any
 
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.services.demo_quota_service import DemoQuotaService
+
+logger = logging.getLogger(__name__)
 
 
 class StorageService:
@@ -52,13 +56,16 @@ class StorageService:
 
         root = Path(settings.storage_root).resolve()
         if resolved != root and root not in resolved.parents:
+            logger.warning("Refused %s path outside storage root %s", label, root)
             raise AppError(
                 code="STORAGE_PATH_OUTSIDE_ROOT",
                 message=(
                     f"The {label} path lies outside the configured storage root and is therefore not a "
                     "governed artifact."
                 ),
-                details={"storage_root": str(root)},
+                # The absolute storage root is deployment detail; it stays in
+                # the server log and is never returned to the client.
+                details={"label": label},
                 status_code=400,
             )
         return resolved
@@ -130,10 +137,9 @@ class StorageService:
     ) -> dict[str, Any]:
         normalized_type = StorageService.normalize_dataset_type(dataset_type)
         file_path = Path(StorageService.dataset_file_path(project_id, dataset_id, normalized_type, original_filename))
-        file_path.parent.mkdir(parents=True, exist_ok=True)
-
-        with file_path.open("wb") as stream:
-            stream.write(content)
+        with DemoQuotaService.reserve_storage(file_path, len(content)):
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            file_path.write_bytes(content)
 
         metadata: dict[str, Any] = {
             "original_filename": StorageService._safe_filename(original_filename),
@@ -229,14 +235,15 @@ class StorageService:
 
         normalized_type = StorageService.normalize_dataset_type(dataset_type)
         file_path = Path(StorageService.dataset_file_path(project_id, dataset_id, normalized_type, original_filename))
-        file_path.parent.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256()
         size_bytes = 0
-        with source.open("rb") as input_stream, file_path.open("wb") as output_stream:
-            for chunk in iter(lambda: input_stream.read(8 * 1024 * 1024), b""):
-                output_stream.write(chunk)
-                digest.update(chunk)
-                size_bytes += len(chunk)
+        with DemoQuotaService.reserve_storage(file_path, source.stat().st_size):
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            with source.open("rb") as input_stream, file_path.open("wb") as output_stream:
+                for chunk in iter(lambda: input_stream.read(8 * 1024 * 1024), b""):
+                    output_stream.write(chunk)
+                    digest.update(chunk)
+                    size_bytes += len(chunk)
 
         return {
             "original_filename": StorageService._safe_filename(original_filename),
@@ -255,9 +262,9 @@ class StorageService:
         content_type: str | None,
     ) -> dict[str, Any]:
         target = Path(storage_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("wb") as stream:
-            stream.write(content)
+        with DemoQuotaService.reserve_storage(target, len(content)):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
 
         metadata: dict[str, Any] = {
             "original_filename": StorageService._safe_filename(original_filename),
@@ -280,14 +287,15 @@ class StorageService:
         if not source.is_file():
             raise FileNotFoundError(f"Source artifact does not exist: {source}")
         target = Path(storage_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256()
         size_bytes = 0
-        with source.open("rb") as input_stream, target.open("wb") as output_stream:
-            for chunk in iter(lambda: input_stream.read(StorageService.UPLOAD_CHUNK_SIZE), b""):
-                output_stream.write(chunk)
-                digest.update(chunk)
-                size_bytes += len(chunk)
+        with DemoQuotaService.reserve_storage(target, source.stat().st_size):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with source.open("rb") as input_stream, target.open("wb") as output_stream:
+                for chunk in iter(lambda: input_stream.read(StorageService.UPLOAD_CHUNK_SIZE), b""):
+                    output_stream.write(chunk)
+                    digest.update(chunk)
+                    size_bytes += len(chunk)
         return {
             "original_filename": StorageService._safe_filename(original_filename),
             "stored_filename": target.name,

@@ -23,13 +23,14 @@ from app.schemas.dhmv import (
     TerrainSelectionSummary,
 )
 from app.services.dhmv_acquisition_service import DhmvAcquisitionService
+from app.services.brussels_terrain_service import BrusselsTerrainService
 from app.services.raster_partition_analysis_service import (
     RasterPartitionAnalysisService,
 )
 
 
 class TerrainAnalysisService:
-    SUPPORTED_PROVIDERS = {DhmvAcquisitionService.PROVIDER, "spw_terrain"}
+    SUPPORTED_PROVIDERS = {DhmvAcquisitionService.PROVIDER, "spw_terrain", BrusselsTerrainService.PROVIDER}
     UNSUPPORTED_METRICS = ["water_depth_m", "water_volume_m3"]
     LIMITATION = (
         "Hoogte, reliëf en helling zijn afgeleid uit DHMV II. Afstroming vraagt bijkomende hydrologische modellering. "
@@ -125,7 +126,10 @@ class TerrainAnalysisService:
         product_is_governed = (
             product_key in DhmvAcquisitionService._products()
             if dataset.source_name == DhmvAcquisitionService.PROVIDER
-            else product_key == "spw_mnt_1m_2021_2022"
+            else product_key == {
+                "spw_terrain": "spw_mnt_1m_2021_2022",
+                BrusselsTerrainService.PROVIDER: BrusselsTerrainService.PRODUCT_KEY,
+            }.get(dataset.source_name)
         )
         if not product_is_governed or surface_model not in {"terrain", "surface"}:
             raise AppError(
@@ -154,7 +158,7 @@ class TerrainAnalysisService:
                 if analysis_geometry.is_empty or analysis_geometry.area <= 0:
                     raise AppError(
                         code="TERRAIN_SELECTION_OUTSIDE_DATASET",
-                        message="Selection does not overlap the persisted DHMV raster",
+                        message="Selection does not overlap the persisted terrain raster",
                         status_code=422,
                     )
                 min_x, min_y, max_x, max_y = analysis_geometry.bounds
@@ -314,6 +318,9 @@ class TerrainAnalysisService:
             )
         primary = metrics[0]
         selected_cell_count = int(selected_cells.sum())
+        coverage_ratio = float(values.size / max(1, selected_cell_count))
+        if dataset.source_name == BrusselsTerrainService.PROVIDER:
+            coverage_ratio *= min(1.0, analysis_geometry.area / selection_metric.area)
         response = TerrainSelectionResponse(
             dataset_id=dataset.id,
             dataset_ids=[dataset.id],
@@ -324,7 +331,7 @@ class TerrainAnalysisService:
             selection_area_id=payload.area_id,
             sample_count=int(values.size),
             slope_sample_count=int(slope_values.size),
-            coverage_ratio=round(float(values.size / max(1, selected_cell_count)), 6),
+            coverage_ratio=round(coverage_ratio, 6),
             cell_selection_warning=cell_selection.warning,
             resolution_m=round(max(resolution_x, resolution_y), 4),
             vertical_reference=str(

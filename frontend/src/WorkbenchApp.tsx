@@ -12,9 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CircleAlert, LogOut, MonitorUp, Moon, ShieldCheck, Sun, UserRound } from 'lucide-react'
 import './styles/app.css'
-import './styles/premium.css'
 import './styles/atlas-workbench.css'
-import './styles/atlas-premium-v2.css'
 import './styles/professionalization.css'
 // Laatst geladen en leidend: het geconsolideerde designsysteem.
 // Zie de kop van geointel-system.css voor de reden.
@@ -52,7 +50,6 @@ import { useExportWorkflow } from './hooks/useExportWorkflow'
 import { useMapSelectionDataset } from './hooks/useMapSelectionDataset'
 import { useMapSelectionQa } from './hooks/useMapSelectionQa'
 import { useMapWorkspaceState } from './hooks/useMapWorkspaceState'
-import { useOperatorSession } from './hooks/useOperatorSession'
 import { useMapSelectionExtract } from './hooks/useMapSelectionExtract'
 import { useMapOrthophotoAnalysis } from './hooks/useMapOrthophotoAnalysis'
 import { isDetectionImageryDataset, isMapRasterDataset, isProductionInferenceRasterDataset } from './lib/datasetCapabilities'
@@ -64,6 +61,7 @@ import { useSegmentationWorkflow } from './hooks/useSegmentationWorkflow'
 import { useSourceFreshness } from './hooks/useSourceFreshness'
 import { useWorkbenchBootstrap } from './hooks/useWorkbenchBootstrap'
 import { useWorkbenchTheme } from './hooks/useWorkbenchTheme'
+import { useHashWorkspace } from './hooks/useHashWorkspace'
 import { useViewportVectorLayer } from './hooks/useViewportVectorLayer'
 import { getDatasetDisplayName } from './lib/datasetDisplay'
 import {
@@ -115,6 +113,12 @@ const guestWorkspaceGroups: WorkspaceNavigationGroup[] = [
   { label: 'Demo', keys: ['overview'] },
 ]
 
+const allWorkspaceKeys = new Set<WorkspaceKey>(workspaceNavItems.map((item) => item.key))
+// Welke werkruimtes via de adresbalk (#map, #data, ...) geopend mogen worden.
+// Gasten krijgen alleen hun eigen set; een onbekende sleutel wordt genegeerd.
+const isWorkspaceKey = (value: string): value is WorkspaceKey => allWorkspaceKeys.has(value as WorkspaceKey)
+const isGuestWorkspaceKey = (value: string): value is WorkspaceKey => guestWorkspaceKeys.has(value as WorkspaceKey)
+
 interface WorkbenchAppProps {
   username: string | null
   accessMode: WorkbenchAccessMode
@@ -125,7 +129,10 @@ interface WorkbenchAppProps {
 function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchAppProps): JSX.Element {
   const isGuest = accessMode === 'guest'
   const accessCapabilities = getWorkbenchAccessCapabilities(accessMode)
-  const [activeWorkspace, setActiveWorkspace] = useState<WorkspaceKey>('map')
+  const [activeWorkspace, setActiveWorkspace] = useHashWorkspace<WorkspaceKey>(
+    'map',
+    isGuest ? isGuestWorkspaceKey : isWorkspaceKey,
+  )
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [guestDemoReady, setGuestDemoReady] = useState(!isGuest)
   const secondaryDisplay = useSecondaryDisplay()
@@ -332,16 +339,10 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
     availableVectorDatasets,
     loadDatasetJobs,
     // Bind the comparison to whatever the operator has selected on the map.
-    getSelection: () => ({ bbox: mapSelectionBbox ?? null, areaId: selectedMapAreaId ?? null }),
+    getSelection: () => ({ bbox: mapSelectionBbox, areaId: (mapSelectionBbox ? mapSelectionAreaId : selectedMapAreaId) || null }),
   })
   const {
-    qaCandidateDatasetId,
-    qaReferenceDatasetId,
-    qaAreaId,
     qaIouThreshold,
-    qaRunning,
-    qaResult,
-    qaError,
     qualityChecks,
     qualityChecksError,
     qualityEvidenceGeoJson,
@@ -350,11 +351,9 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
     loadQualityChecks,
     loadQualityEvidenceGeoJson,
     clearQualityEvidenceGeoJson,
-    runQaComparison,
     setQaCandidateDatasetId,
     setQaReferenceDatasetId,
     setQaAreaId,
-    setQaIouThreshold,
   } = useQualityWorkflow({
     selectedProjectId,
     loadProjectData,
@@ -560,6 +559,7 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
   })
   const {
     mapSelectionBbox,
+    mapSelectionAreaId,
     mapSelectionResult,
     mapSelectionLoading,
     mapSelectionError,
@@ -580,6 +580,7 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
   } = useCoverageResolver({
     projectId: selectedProjectId,
     bbox: mapSelectionBbox,
+    areaId: mapSelectionAreaId,
   })
   const {
     selectionDatasetSaving,
@@ -610,7 +611,7 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
   })
   const mapOrthophotoAnalysis = useMapOrthophotoAnalysis({
     selectedProjectId,
-    selectedAreaId: areas.find((area) => /vervoerregio|operationele grens/i.test(area.name))?.id ?? selectedMapAreaId,
+    selectedAreaId: mapSelectionAreaId ?? '',
     selectionBbox: mapSelectionBbox,
     datasets,
     loadProjectData,
@@ -804,7 +805,7 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
   )
   const bathymetryRasterContextActive = Boolean(
     activeWorkspace === 'map'
-      && selectedDataset?.source_name === 'spw_bathymetry',
+      && ['spw_bathymetry', 'emodnet_bathymetry'].includes(selectedDataset?.source_name ?? ''),
   )
   const bathymetryContextActive = bathymetryProfileContextActive || bathymetryRasterContextActive
   const regionalBathymetryContextActive = Boolean(
@@ -831,7 +832,7 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
   const bathymetryProfileCount = regionalBathymetryContextActive
     ? regionalBathymetryProfileCount
     : selectedDataset?.feature_count ?? selectedDataset?.vector_summary?.feature_count ?? 0
-  const workspaceDataLoading = loadingProjects || loadingAreas || loadingDatasets
+  const workspaceDataLoading = loadingProjects || loadingAreas || loadingDatasets || (isGuest && !guestDemoReady)
   const workspaceStatusMessage = errorMessage
     ? `Werkruimtefout: ${errorMessage}`
     : workspaceDataLoading
@@ -1156,6 +1157,7 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
               analysisLayerAvailable={analysisMapLayerAvailable}
               selectedMapFeature={selectedMapFeature}
               mapSelectionBbox={mapSelectionBbox}
+              mapSelectionAreaId={mapSelectionAreaId}
               mapSelectionResult={mapSelectionResult}
               mapSelectionLoading={mapSelectionLoading}
               mapSelectionError={mapSelectionError}
@@ -1272,7 +1274,7 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
             <div className="workspace-grid workspace-grid-assistant">
               <GeoAssistantPanel
                 selectedProjectId={selectedProjectId}
-                selectedAreaId={mapSelectionResult?.selection_area_id ?? (!mapSelectionBbox ? selectedArea?.id ?? null : null)}
+                selectedAreaId={(mapSelectionBbox ? mapSelectionAreaId : selectedArea?.id) ?? null}
                 selectedAreaName={selectedArea?.name ?? null}
                 selectionBbox={mapSelectionBbox}
               />

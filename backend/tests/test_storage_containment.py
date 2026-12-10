@@ -41,6 +41,20 @@ def test_a_path_outside_the_root_is_refused(tmp_path: Path, monkeypatch) -> None
     assert "tile manifest" in exc_info.value.message
 
 
+def test_refusal_does_not_disclose_the_storage_root(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "private-storage-root"
+    root.mkdir()
+    monkeypatch.setenv("STORAGE_ROOT", str(root))
+
+    with pytest.raises(AppError) as exc_info:
+        StorageService.assert_within_storage_root(str(tmp_path / "elsewhere.json"), label="tile manifest")
+
+    client_visible = f"{exc_info.value.message} {exc_info.value.details}"
+    assert "private-storage-root" not in client_visible
+    assert str(root.resolve()) not in client_visible
+    assert exc_info.value.details == {"label": "tile manifest"}
+
+
 def test_a_traversal_sequence_cannot_climb_out(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "storage"
     root.mkdir()

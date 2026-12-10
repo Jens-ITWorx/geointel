@@ -1,29 +1,38 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import math
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 from urllib.request import Request
 from uuid import UUID
 
-from geoalchemy2.shape import to_shape
-from pyproj import Transformer
-from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon, box, mapping, shape
-from shapely.ops import unary_union
-from shapely.validation import make_valid
-
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
-from app.services.outbound_request_guard import guarded_opener
 from app.models import Area, Dataset, Project
 from app.schemas.grb import GrbAcquireRequest, GrbAcquisitionResult, GrbProductRead
+from app.services.aoi_operation_service import AoiOperationService
 from app.services.dataset_service import DatasetService
+from app.services.outbound_request_guard import guarded_opener
+from geoalchemy2.shape import to_shape
+from pyproj import Transformer
+from shapely.geometry import (
+    LineString,
+    MultiLineString,
+    MultiPolygon,
+    Polygon,
+    box,
+    mapping,
+    shape,
+)
+from shapely.ops import unary_union
+from shapely.validation import make_valid
 
 
 @dataclass(frozen=True)
@@ -425,6 +434,7 @@ class GrbAcquisitionService:
         request_urls: list[str] = []
         response_sha256: list[str] = []
         candidate_feature_count = 0
+        empty_pages_consistent = True
         total_response_bytes = 0
         geometry_types: dict[str, int] = {}
         collection_counts: dict[str, int] = {item.name: 0 for item in product.collections}
@@ -465,6 +475,15 @@ class GrbAcquisitionService:
                         code="GRB_PROVIDER_INVALID_RESPONSE",
                         message="The GRB FeatureCollection has no valid feature list",
                         status_code=502,
+                    )
+                if not source_features:
+                    matched = payload.get("numberMatched")
+                    returned = payload.get("numberReturned", 0)
+                    empty_pages_consistent = (
+                        empty_pages_consistent
+                        and (matched in (None, "unknown") or (type(matched) is int and matched == 0))
+                        and type(returned) is int
+                        and returned == 0
                     )
                 for source_feature in source_features:
                     candidate_feature_count += 1
@@ -536,6 +555,7 @@ class GrbAcquisitionService:
 
         return retained, {
             "candidate_feature_count": candidate_feature_count,
+            "empty_evidence_kind": "ogc_feature_pages" if candidate_feature_count == 0 and empty_pages_consistent else None,
             "feature_count": len(retained),
             "page_count": len(request_urls),
             "request_urls": request_urls,
@@ -618,6 +638,8 @@ class GrbAcquisitionService:
         *,
         settings: Settings | None = None,
         opener: Callable[..., Any] | None = None,
+        aoi_partition_identity: dict[str, str] | None = None,
+        aoi_scope_geometry: Any | None = None,
     ) -> dict[str, Any]:
         resolved_settings = settings or get_settings()
         product = GrbAcquisitionService._product(payload.product_key)
@@ -627,14 +649,36 @@ class GrbAcquisitionService:
             payload,
             resolved_settings,
         )
+        if aoi_scope_geometry is not None:
+            scope_geometry = scope_geometry.intersection(aoi_scope_geometry)
+            if scope_geometry.is_empty or scope_geometry.area <= 0:
+                raise AppError(
+                    code="GRB_SCOPE_EMPTY",
+                    message="The planned request does not intersect the canonical Flemish scope.",
+                    status_code=422,
+                )
+            scope_geometry = AoiOperationService._as_multipolygon(scope_geometry)
         request_identity = {
+            **(aoi_partition_identity or {}),
             "provider": GrbAcquisitionService.PROVIDER,
             "product_key": product.key,
             "bbox_epsg4326": [round(value, 8) for value in bbox_values],
             "area_id": str(payload.area_id) if payload.area_id else None,
         }
+        area_clipped = payload.area_id is not None and aoi_scope_geometry is None
+        if area_clipped:
+            request_identity["coverage_geometry_sha256"] = hashlib.sha256(scope_geometry.normalize().wkb).hexdigest()
         request_hash = hashlib.sha256(json.dumps(request_identity, sort_keys=True).encode()).hexdigest()
-        if not payload.force_refresh:
+        if aoi_partition_identity is not None:
+            cached = AoiOperationService.find_partition_output(
+                db, project_id,
+                source_name=GrbAcquisitionService.PROVIDER,
+                request_hash=request_hash,
+                partition_identity=aoi_partition_identity,
+            )
+            if cached is not None:
+                return GrbAcquisitionService._result(cached, product, reused=True, bbox_values=bbox_values)
+        elif not payload.force_refresh:
             cached = GrbAcquisitionService._cached_dataset(
                 db,
                 project_id,
@@ -661,15 +705,31 @@ class GrbAcquisitionService:
         )
         acquired_at = datetime.now(UTC)
         source_version = acquired_at.date().isoformat()
+        if aoi_partition_identity is not None and not features:
+            return {
+                **aoi_partition_identity,
+                "empty": True,
+                "candidate_feature_count": transfer.get("candidate_feature_count"),
+                "empty_evidence_kind": transfer.get("empty_evidence_kind"),
+                "display_name": product.display_name,
+                "acquired_at": acquired_at.isoformat(),
+                "source_name": GrbAcquisitionService.PROVIDER,
+                "source_version": source_version,
+                "response_sha256": transfer["response_sha256"],
+                "bbox_epsg4326": bbox_values,
+                "request_hash": request_hash,
+            }
         feature_collection = {
             "type": "FeatureCollection",
             "name": product.display_name,
             "crs": {"type": "name", "properties": {"name": "EPSG:4326"}},
             "features": features,
+            **({"geointel_aoi_partition": aoi_partition_identity} if aoi_partition_identity is not None else {}),
         }
         artifact = json.dumps(feature_collection, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         filename = f"grb_{product.key}_{source_version}_{request_hash[:12]}.geojson"
         source_metadata: dict[str, Any] = {
+            **({"aoi_vector_partition": True, **aoi_partition_identity} if aoi_partition_identity is not None else {}),
             "provider": "Digitaal Vlaanderen",
             "service": "OGC API Features",
             "product_key": product.key,
@@ -679,8 +739,9 @@ class GrbAcquisitionService:
             "theme": product.key,
             "layer_type": product.layer_type,
             "coverage_scope": coverage_scope,
-            "geometry_clipped_to_area": payload.area_id is not None,
+            "geometry_clipped_to_area": area_clipped,
             "geometry_clipped_to_selection": True,
+            **({"coverage_zones": ["flanders"]} if aoi_scope_geometry is not None else {}),
             "bbox_epsg4326": bbox_values,
             "bbox_epsg31370": metric_bounds,
             "feature_count": len(features),
@@ -736,6 +797,7 @@ class GrbAcquisitionService:
                 source_version=source_version,
                 source_metadata=source_metadata,
                 provenance_metadata={
+                    **(aoi_partition_identity or {}),
                     "acquisition": "explicit_bounded_ogc_api_features",
                     "acquired_at": acquired_at.isoformat(),
                     "request_hash": request_hash,
@@ -749,6 +811,7 @@ class GrbAcquisitionService:
                     "artifact_sha256": hashlib.sha256(artifact).hexdigest(),
                     "clipped_to_area_id": str(payload.area_id) if payload.area_id else None,
                     "scope_geometry_type": scope_geometry.geom_type,
+                    **({"coverage_geometry": scope_geometry.__geo_interface__} if area_clipped else {}),
                     "limitation_message": product.limitation_message,
                 },
             )

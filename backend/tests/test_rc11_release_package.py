@@ -132,4 +132,4 @@ def test_release_package_cli_requires_tagged_clean_revision() -> None:
     assert "Image revision must equal the tagged Git commit" in source
     assert "ssh-keygen" in source
     assert "verify_checksums(package_dir)" in source
-    assert "py_compile scripts/build_release_package.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness

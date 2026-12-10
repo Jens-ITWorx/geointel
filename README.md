@@ -8,7 +8,7 @@ Choose an area, inspect source coverage and compare spatial results with the evi
 
 ## Explore the workbench
 
-These screenshots show GeoIntel v1.0.0 on source revision `d769835e`. The built-in **Geel Building QA** demo compares a synthetic candidate layer with a synthetic reference layer. It includes a generated context raster and runs without a model download. Its measurements describe the sample only.
+The built-in **Geel Building QA** demo compares a synthetic candidate layer with a synthetic reference layer. It includes a generated context raster and runs without a model download. Its measurements describe the sample only.
 
 1. In **Bronnen** (Sources), open **Geavanceerd projectbeheer** and choose **Demonstratiegegevens laden**.
 2. In **Kaart** (Map), choose **Volledig werkgebied**, select **Bebouwing** and run **Analyseer selectie** to see building coverage and GeoJSON export.
@@ -16,7 +16,15 @@ These screenshots show GeoIntel v1.0.0 on source revision `d769835e`. The built-
 
 ![Saved quality comparison showing precision, recall, and mismatched object counts](docs/assets/portfolio/geointel-demo-quality.webp)
 
-[Demo sources](docs/assets/portfolio/geointel-demo-sources.webp) · [Mobile workbench](docs/assets/portfolio/geointel-demo-mobile.webp) · [Asset provenance](docs/ASSET_PROVENANCE.md)
+[Demo sources](docs/assets/portfolio/geointel-demo-sources.webp) · [Mobile demo](docs/assets/portfolio/geointel-demo-mobile.webp) · [Asset provenance](docs/ASSET_PROVENANCE.md)
+
+| Map workbench | Quality review |
+| --- | --- |
+| ![Area selection and source layers](docs/assets/portfolio/geointel-workbench-map.png) | ![QA/QC results and object evidence](docs/assets/portfolio/geointel-workbench-quality.png) |
+
+The mobile workbench keeps the same analysis context on a narrow screen.
+
+<p align="center"><img src="docs/assets/portfolio/geointel-workbench-mobile.png" width="300" alt="GeoIntel mobile workbench"></p>
 
 The interactive map requires WebGL 2.
 

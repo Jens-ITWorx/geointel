@@ -97,7 +97,6 @@ function abortedError(): Error {
 
 export function useDetectionWorkflow({
   selectedProjectId,
-  rasterDatasets,
   qaIouThreshold,
   loadProjectData,
   loadQualityChecks,

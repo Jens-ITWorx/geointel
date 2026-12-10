@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy.orm import Session
-from geoalchemy2.shape import from_shape, to_shape
-from shapely.geometry import mapping
-
 from app.core.errors import AppError
 from app.models import Area, Dataset, Project, VectorFeature
 from app.schemas.area import AreaCreate, AreaRead, AreaUpdate
-from app.utils.geometry import area_m2, geometry_bbox_polygon, normalize_area_to_epsg4326
+from app.utils.geometry import (
+    area_m2,
+    geometry_bbox_polygon,
+    normalize_area_to_epsg4326,
+)
+from geoalchemy2.shape import from_shape, to_shape
+from shapely.geometry import mapping
+from sqlalchemy import or_
+from sqlalchemy.orm import Session
 
 
 class AreaService:
@@ -156,12 +160,15 @@ class AreaService:
 
     @staticmethod
     def update_area(db: Session, area_id: uuid.UUID, payload: AreaUpdate) -> Area:
-        area = db.get(Area, area_id)
+        area = db.get(Area, area_id, with_for_update=True, populate_existing=True)
         if not area:
             raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
 
         changed = False
+        name_changed = False
+        geometry_changed = False
         if payload.name is not None and payload.name.strip():
+            name_changed = area.name != payload.name.strip()
             area.name = payload.name.strip() or area.name
             changed = True
         if payload.crs is not None and payload.geometry is None:
@@ -179,6 +186,7 @@ class AreaService:
                 metric_area = area_m2(multipolygon)
             except ValueError as exc:
                 raise AppError(code="INVALID_GEOMETRY", message=str(exc), status_code=400) from exc
+            geometry_changed = not to_shape(area.geometry).equals(multipolygon)
             area.geometry = from_shape(multipolygon, srid=4326)
             area.original_crs = original_crs
             area.area_m2 = metric_area
@@ -186,6 +194,18 @@ class AreaService:
             changed = True
         if not changed:
             raise AppError(code="NO_CHANGES", message="No updatable fields provided", status_code=422)
+
+        if geometry_changed or name_changed:
+            scope = Dataset.provenance_metadata["aoi_partition_manifest"]["vector_coverage_scope"]
+            affected = scope["boundary_area_id"].as_string() == str(area.id)
+            if geometry_changed:
+                affected = or_(Dataset.area_id == area.id, affected)
+            published_layers = db.query(Dataset).filter(
+                affected,
+                Dataset.source_metadata["aoi_vector_layer_complete"].as_boolean().is_(True),
+            ).all()
+            for dataset in published_layers:
+                dataset.source_metadata = {**dataset.source_metadata, "aoi_vector_area_changed": True}
 
         db.add(area)
         db.commit()

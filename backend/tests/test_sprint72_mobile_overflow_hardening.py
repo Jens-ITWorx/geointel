@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from tests.frontend_contract import read_frontend_styles
 
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_mobile_overflow_hardening_css_contracts() -> None:
-    css = (ROOT / "frontend" / "src" / "styles" / "app.css").read_text(encoding="utf-8")
+    css = read_frontend_styles()
 
     assert "overflow-x: hidden;" in css
     assert ".workbench-shell" in css
@@ -23,19 +24,31 @@ def test_mobile_overflow_hardening_css_contracts() -> None:
         ":not(.geo-explorer-layout)"
     ) in css
 
-    explorer_mobile_css = css.split("@media (max-width: 920px)", 1)[1]
-    explorer_mobile_rule = explorer_mobile_css.split(".geo-explorer-layout", 1)[1]
-    assert "display: block;" in explorer_mobile_rule.split("}", 1)[0]
+    # The 920px `display: block` explorer rule was always overridden by a later grid rule
+    # (PR #19 removed it as dead CSS). The explorer collapses to one column at 760px.
+    explorer_mobile_rule = (
+        ".geo-explorer-layout,\n  .workbench-shell-guest .geo-explorer-layout "
+        "{ grid-template-columns: minmax(0, 1fr);"
+    )
+    assert explorer_mobile_rule in css
+    enclosing_media = css[: css.index(explorer_mobile_rule)].rsplit("@media", 1)[1]
+    assert enclosing_media.startswith(" (max-width: 760px)")
 
-    compact_mobile_css = css.rsplit("@media (max-width: 620px)", 1)[1]
-    compact_theme_rule = compact_mobile_css.split(".geo-theme-list {", 1)[1].split("}", 1)[0]
+    # Sheets are now concatenated, so locate the compact 620px theme-list rule itself
+    # instead of relying on it sitting in the last 620px block.
+    compact_theme_start = css.index(".geo-theme-list {\n    max-height: 16rem;")
+    assert css[:compact_theme_start].rsplit("@media", 1)[1].startswith(" (max-width: 620px)")
+    compact_theme_rule = css[compact_theme_start:].split("}", 1)[0]
     assert "max-height: 16rem;" in compact_theme_rule
-    assert "overflow-y: auto;" in compact_theme_rule
     assert "overscroll-behavior-y: contain;" in compact_theme_rule
+    # Its `overflow-y: auto` was always overridden by the later base theme-list rule
+    # (removed in PR #19); that base rule keeps the list scrollable at every width.
+    base_theme_rule = css.split(".geo-theme-list {\n  display: grid;", 1)[1].split("}", 1)[0]
+    assert "overflow-y: auto;" in base_theme_rule
 
 
 def test_long_identifier_wrapping_contracts() -> None:
-    css = (ROOT / "frontend" / "src" / "styles" / "app.css").read_text(encoding="utf-8")
+    css = read_frontend_styles()
 
     assert ".quality-check-dataset-link" in css
     assert ".quality-score-row strong" in css

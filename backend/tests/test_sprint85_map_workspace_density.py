@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from tests.frontend_contract import read_feature
+from tests.frontend_contract import read_feature, read_frontend_styles
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,7 +31,7 @@ def test_map_workspace_summary_uses_current_layer_and_selection_state() -> None:
 
 
 def test_map_workspace_density_css_contracts() -> None:
-    css = (ROOT / "frontend" / "src" / "styles" / "app.css").read_text(encoding="utf-8")
+    css = read_frontend_styles()
 
     assert ".map-workspace-shell" in css
     assert ".map-context-summary" in css
@@ -46,7 +46,7 @@ def test_map_workspace_density_css_contracts() -> None:
 
 
 def test_map_workspace_mobile_controls_remain_compact() -> None:
-    css = (ROOT / "frontend" / "src" / "styles" / "app.css").read_text(encoding="utf-8")
+    css = read_frontend_styles()
 
     assert ".map-workspace-shell .map-context-summary" in css
     assert ".map-workspace-shell .map-toolbar" in css

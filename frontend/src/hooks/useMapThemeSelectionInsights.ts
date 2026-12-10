@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { formatError } from '../lib/formatError'
 import { datasetsApi } from '../services/api/datasets'
 import { aoiOperationsApi } from '../services/api/aoiOperations'
-import type { DatasetCreateResponse, VectorSelectionBBox, VectorSelectionResponse } from '../types'
+import type { AoiOperation, DatasetCreateResponse, JobRead, VectorSelectionBBox, VectorSelectionResponse } from '../types'
 import { terrainSelectionToMapSelection } from '../lib/terrainSelection'
 import { floodHazardSelectionToMapSelection } from '../lib/floodHazardSelection'
 import { thematicRasterSelectionToMapSelection } from '../lib/thematicRaster'
@@ -13,10 +13,12 @@ export type MapThemeAcquisitionKind =
   | 'walous'
   | 'dhmv'
   | 'spw_terrain'
+  | 'brussels_terrain'
   | 'flood_hazard'
   | 'grb'
   | 'official_vector'
   | 'bathymetry_profiles'
+  | 'emodnet_bathymetry'
 
 export interface MapThemeAcquisition {
   kind: MapThemeAcquisitionKind
@@ -29,6 +31,7 @@ export interface MapThemeAcquisition {
 
 export interface MapThemeQuery<TThemeId extends string> {
   themeId: TThemeId
+  queryKey?: string
   dataset?: DatasetCreateResponse
   datasetIds?: string[]
   partitioned?: boolean
@@ -39,10 +42,72 @@ export interface MapThemeQuery<TThemeId extends string> {
 
 export interface MapThemeInsight<TThemeId extends string> {
   themeId: TThemeId
+  queryKey?: string
   dataset: DatasetCreateResponse
   partitioned?: boolean
   acquisition?: MapThemeAcquisition
   result: VectorSelectionResponse
+}
+
+function verifiedEmptySource(job: JobRead, productKey: string, bbox: VectorSelectionBBox, areaId?: string) {
+  const proof = job.result_json
+  if (job.status !== 'success' || job.output_dataset_id || !proof || proof.verified_empty !== true
+    || proof.product_key !== productKey || proof.feature_count !== 0 || proof.candidate_feature_count !== 0
+    || proof.area_id !== (areaId ?? null)
+    || !['arcgis_object_ids', 'arcgis_count', 'wfs_hits', 'wfs_matched_count', 'gpkg_spatial_index'].includes(String(proof.evidence_kind))
+    || !Array.isArray(proof.response_sha256) || !/^[a-f0-9]{64}$/.test(String(proof.response_sha256[0]))
+    || !Array.isArray(proof.bbox_epsg4326) || proof.bbox_epsg4326.length !== 4
+    || ![bbox.min_x, bbox.min_y, bbox.max_x, bbox.max_y].every((n, i) => n === (proof.bbox_epsg4326 as number[])[i])) return null
+  return {
+    name: String(proof.display_name), source: String(proof.source_name), version: String(proof.source_version),
+    digest: String(proof.response_sha256[0]), jobId: String(proof.evidence_job_id ?? job.id),
+    acquiredAt: String(proof.acquired_at), reused: proof.reused === true,
+  }
+}
+
+function verifiedEmptyOperation(
+  operation: AoiOperation, acquisition: MapThemeAcquisition, bbox: VectorSelectionBBox, areaId?: string,
+): Array<NonNullable<ReturnType<typeof verifiedEmptySource>>> {
+  const result = operation.result_json
+  const receipts = result?.verified_empty_partitions
+  if (operation.status !== 'success' || result?.complete_coverage !== true
+    || (operation.area_id ?? null) !== (areaId ?? null)
+    || !Array.isArray(result.output_dataset_ids) || result.output_dataset_ids.length
+    || !Array.isArray(receipts) || !receipts.length) return []
+  const keys = new Set<string>()
+  const proofs: Array<NonNullable<ReturnType<typeof verifiedEmptySource>>> = []
+  for (const proof of receipts) {
+    if (!proof || typeof proof !== 'object' || typeof proof.partition_key !== 'string'
+      || !proof.partition_key || keys.has(proof.partition_key)
+      || proof.verified_empty !== true || proof.product_key !== acquisition.productKey
+      || proof.feature_count !== 0 || proof.candidate_feature_count !== 0
+      || (proof.area_id ?? null) !== (areaId ?? null)
+      || !['arcgis_object_ids', 'arcgis_count', 'wfs_hits', 'wfs_matched_count', 'ogc_feature_pages', 'gpkg_spatial_index'].includes(proof.evidence_kind)
+      || !Array.isArray(proof.response_sha256) || !proof.response_sha256.length
+      || !proof.response_sha256.every((value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value))
+      || typeof proof.request_hash !== 'string' || !/^[a-f0-9]{64}$/.test(proof.request_hash)
+      || typeof proof.source_name !== 'string' || !proof.source_name
+      || typeof proof.source_version !== 'string' || !proof.source_version
+      || !Array.isArray(proof.scope_bbox_epsg4326) || proof.scope_bbox_epsg4326.length !== 4
+      || !proof.scope_bbox_epsg4326.every(Number.isFinite)) return []
+    const [west, south, east, north] = proof.scope_bbox_epsg4326
+    if (west >= east || south >= north
+      || west < bbox.min_x - 1e-8 || south < bbox.min_y - 1e-8
+      || east > bbox.max_x + 1e-8 || north > bbox.max_y + 1e-8) return []
+    const acquiredAt = proof.acquired_at ?? operation.finished_at
+    if (typeof acquiredAt !== 'string' || !Number.isFinite(Date.parse(acquiredAt))) return []
+    keys.add(proof.partition_key)
+    proofs.push({
+      name: proof.display_name || acquisition.displayName,
+      source: proof.source_name,
+      version: proof.source_version,
+      digest: proof.response_sha256[0],
+      jobId: `${operation.id}:${proof.partition_key}`,
+      acquiredAt,
+      reused: proof.reused === true,
+    })
+  }
+  return proofs
 }
 
 export async function settleWithConcurrency<T, TResult>(
@@ -77,11 +142,17 @@ export function useMapThemeSelectionInsights<TThemeId extends string>(
   const [themeInsights, setThemeInsights] = useState<Array<MapThemeInsight<TThemeId>>>([])
   const [themeInsightsLoading, setThemeInsightsLoading] = useState(false)
   const [themeInsightsError, setThemeInsightsError] = useState<string | null>(null)
+  const [themeFailures, setThemeFailures] = useState<Array<{ themeId: TThemeId; dataset: string; reason: string }>>([])
+  const [themeEmptyResults, setThemeEmptyResults] = useState<Array<{
+    themeId: TThemeId; proofs: Array<NonNullable<ReturnType<typeof verifiedEmptySource>>>
+  }>>([])
   const requestSequence = useRef(0)
 
   useEffect(() => {
     requestSequence.current += 1
     setThemeInsights([])
+    setThemeFailures([])
+    setThemeEmptyResults([])
     setThemeInsightsError(null)
     setThemeInsightsLoading(false)
   }, [selectedProjectId])
@@ -89,6 +160,8 @@ export function useMapThemeSelectionInsights<TThemeId extends string>(
   const clearThemeInsights = () => {
     requestSequence.current += 1
     setThemeInsights([])
+    setThemeFailures([])
+    setThemeEmptyResults([])
     setThemeInsightsError(null)
     setThemeInsightsLoading(false)
   }
@@ -108,16 +181,35 @@ export function useMapThemeSelectionInsights<TThemeId extends string>(
     requestSequence.current = sequence
     setThemeInsightsLoading(true)
     setThemeInsightsError(null)
+    setThemeInsights([])
+    setThemeFailures([])
+    setThemeEmptyResults([])
     try {
-      const queryOrder = new Map(queries.map((query, index) => [query.themeId, index]))
-      const settled = await settleWithConcurrency(
-        queries,
+      const queryOrder = new Map(queries.map((query, index) => [query.queryKey ?? query.themeId, index]))
+      // Multiple thematic labels may describe the same persisted input. Read each
+      // identical selection once, then retain an outcome for every requested label.
+      const uniqueQueries: Array<MapThemeQuery<TThemeId>> = []
+      const datasetRequests = new Map<string, number>()
+      const queryIndexes = queries.map((query) => {
+        const key = query.dataset && !query.acquisition
+          ? JSON.stringify([query.dataset.id, query.datasetIds, Boolean(query.partitioned), query.featureLimit ?? 1000])
+          : null
+        const existing = key && datasetRequests.get(key)
+        if (typeof existing === 'number') return existing
+        const index = uniqueQueries.push(query) - 1
+        if (key) datasetRequests.set(key, index)
+        return index
+      })
+      const uniqueResults = await settleWithConcurrency(
+        uniqueQueries,
         3,
-        async ({ themeId, dataset: existingDataset, datasetIds, partitioned, acquisition, acquisitionBboxes, featureLimit }) => {
+        async ({ themeId, queryKey, dataset: existingDataset, datasetIds, partitioned, acquisition, acquisitionBboxes, featureLimit }) => {
+          if (requestSequence.current !== sequence) throw new Error('Selectie gewijzigd.')
           let dataset = existingDataset
           let acquiredDatasets: DatasetCreateResponse[] = []
           const resultLimit = featureLimit ?? 1000
           if (acquisition) {
+            const emptyProofs: Array<NonNullable<ReturnType<typeof verifiedEmptySource>>> = []
             const requestedBboxes = acquisitionBboxes?.length ? acquisitionBboxes : [bbox]
             if (acquisition.serverOrchestrated) {
               let operation = await aoiOperationsApi.create(selectedProjectId, {
@@ -140,6 +232,7 @@ export function useMapThemeSelectionInsights<TThemeId extends string>(
               const outputIds = Array.isArray(operation.result_json?.['output_dataset_ids'])
                 ? operation.result_json['output_dataset_ids'].map(String)
                 : []
+              if (!outputIds.length) emptyProofs.push(...verifiedEmptyOperation(operation, acquisition, bbox, areaId))
               acquiredDatasets = await Promise.all(outputIds.map((datasetId) => datasetsApi.get(selectedProjectId, datasetId)))
               dataset = acquiredDatasets[0]
             }
@@ -149,7 +242,9 @@ export function useMapThemeSelectionInsights<TThemeId extends string>(
                 area_id: areaId,
                 force_refresh: false,
               }
-              const acquisitionJob = acquisition.kind === 'thematic_raster'
+              const acquisitionJob = acquisition.kind === 'brussels_terrain'
+                ? await datasetsApi.acquireBrusselsTerrain(selectedProjectId, commonPayload)
+                : acquisition.kind === 'thematic_raster'
                 ? await datasetsApi.acquireThematicRaster(selectedProjectId, {
                     ...commonPayload,
                     product_key: acquisition.productKey,
@@ -181,17 +276,29 @@ export function useMapThemeSelectionInsights<TThemeId extends string>(
                         })
                       : acquisition.kind === 'bathymetry_profiles'
                         ? await datasetsApi.acquireBathymetryProfiles(selectedProjectId, commonPayload)
+                        : acquisition.kind === 'emodnet_bathymetry'
+                          ? await datasetsApi.acquireEmodnetBathymetry(selectedProjectId, commonPayload)
                         : await datasetsApi.acquireOfficialVector(selectedProjectId, {
                             ...commonPayload,
                             product_key: acquisition.productKey,
                           })
+              const empty = acquisition.kind === 'official_vector'
+                ? verifiedEmptySource(acquisitionJob, productKey, acquisitionBbox, areaId) : null
+              if (empty) {
+                emptyProofs.push(empty)
+                return null
+              }
               if (acquisitionJob.status !== 'success' || !acquisitionJob.output_dataset_id) {
                 throw new Error(
                   acquisitionJob.error_message
                     || `De officiële kaartbron ${acquisition.displayName} kon niet worden ingeladen.`,
                 )
               }
-              return datasetsApi.get(selectedProjectId, acquisitionJob.output_dataset_id)
+              const acquired = await datasetsApi.get(selectedProjectId, acquisitionJob.output_dataset_id)
+              if (acquisition.kind === 'official_vector' && acquired.status !== 'ready') {
+                throw new Error(`Bronbestand is niet beschikbaar voor analyse (${acquired.status}).`)
+              }
+              return acquired
             }
             const acquisitionResults = acquisition.serverOrchestrated ? [] : await settleWithConcurrency(
               requestedBboxes,
@@ -202,7 +309,11 @@ export function useMapThemeSelectionInsights<TThemeId extends string>(
             if (failedAcquisition?.status === 'rejected') {
               throw failedAcquisition.reason
             }
-            if (!acquisition.serverOrchestrated) acquiredDatasets = acquisitionResults.flatMap((item) => item.status === 'fulfilled' ? [item.value] : [])
+            if (!acquisition.serverOrchestrated) acquiredDatasets = acquisitionResults.flatMap((item) => item.status === 'fulfilled' && item.value ? [item.value] : [])
+            if (emptyProofs.length && !acquiredDatasets.length) {
+              if (requestSequence.current === sequence) setThemeEmptyResults((rows) => [...rows, { themeId, proofs: emptyProofs }])
+              return null
+            }
             dataset = acquiredDatasets[0]
             const historyProductKeys = acquisition.kind === 'walous'
               ? [...new Set(acquisition.historyProductKeys ?? [])].filter((key) => key !== acquisition.productKey)
@@ -221,7 +332,7 @@ export function useMapThemeSelectionInsights<TThemeId extends string>(
                 throw failedHistory.reason
               }
               acquiredDatasets.push(
-                ...historyResults.flatMap((item) => item.status === 'fulfilled' ? [item.value] : []),
+                ...historyResults.flatMap((item) => item.status === 'fulfilled' && item.value ? [item.value] : []),
               )
             }
           }
@@ -231,7 +342,7 @@ export function useMapThemeSelectionInsights<TThemeId extends string>(
           const acquiredDatasetIds = acquiredDatasets.map((item) => item.id)
           const selectedDatasetIds = acquiredDatasetIds.length > 0 ? acquiredDatasetIds : datasetIds ?? []
           const acquiredAsPartitions = acquiredDatasetIds.length > 1
-          const result = dataset.dataset_type === 'raster' && ['digitaal_vlaanderen_dhmv', 'spw_terrain'].includes(dataset.source_name ?? '')
+          const result = dataset.dataset_type === 'raster' && ['digitaal_vlaanderen_dhmv', 'spw_terrain', 'brussels_terrain'].includes(dataset.source_name ?? '')
             ? terrainSelectionToMapSelection(
                 dataset.source_name === 'digitaal_vlaanderen_dhmv' && (partitioned || acquiredAsPartitions)
                   ? await datasetsApi.selectTerrainPartitions(selectedProjectId, {
@@ -269,7 +380,7 @@ export function useMapThemeSelectionInsights<TThemeId extends string>(
                       bbox,
                       area_id: areaId,
                     }))
-                : dataset.dataset_type === 'raster' && dataset.source_name === 'spw_bathymetry'
+                : dataset.dataset_type === 'raster' && ['spw_bathymetry', 'emodnet_bathymetry'].includes(dataset.source_name ?? '')
                   ? bathymetryRasterSelectionToMapSelection(await datasetsApi.selectBathymetryRaster(selectedProjectId, dataset.id, {
                       bbox,
                       area_id: areaId,
@@ -294,6 +405,7 @@ export function useMapThemeSelectionInsights<TThemeId extends string>(
                         })
           const insight: MapThemeInsight<TThemeId> = {
             themeId,
+            queryKey,
             dataset,
             partitioned,
             acquisition,
@@ -301,19 +413,23 @@ export function useMapThemeSelectionInsights<TThemeId extends string>(
           }
           if (requestSequence.current === sequence) {
             setThemeInsights((current) => (
-              [...current.filter((item) => item.themeId !== themeId), insight]
+              [...current.filter((item) => (item.queryKey ?? item.themeId) !== (queryKey ?? themeId)), insight]
                 .sort(
-                  (left, right) => (queryOrder.get(left.themeId) ?? 0) - (queryOrder.get(right.themeId) ?? 0),
+                  (left, right) => (queryOrder.get(left.queryKey ?? left.themeId) ?? 0) - (queryOrder.get(right.queryKey ?? right.themeId) ?? 0),
                 )
             ))
           }
           return insight
         },
       )
-      const successful = settled.flatMap((item) => (item.status === 'fulfilled' ? [item.value] : []))
+      const settled = queryIndexes.map((index) => uniqueResults[index])
+      const successful = settled.flatMap((item, index) => item.status === 'fulfilled' && item.value
+        ? [{ ...item.value, themeId: queries[index].themeId, queryKey: queries[index].queryKey }]
+        : [])
       const failures = settled.flatMap((item, index) => (
         item.status === 'rejected'
           ? [{
+              themeId: queries[index].themeId,
               dataset:
                 queries[index]?.dataset?.name
                 ?? queries[index]?.acquisition?.displayName
@@ -328,6 +444,7 @@ export function useMapThemeSelectionInsights<TThemeId extends string>(
         return []
       }
       setThemeInsights(successful)
+      setThemeFailures(failures)
       let refreshFailure: string | null = null
       if (successful.some((item) => item.acquisition) && onDatasetsChanged) {
         try {
@@ -336,6 +453,7 @@ export function useMapThemeSelectionInsights<TThemeId extends string>(
           refreshFailure = formatError(error, 'De datasetlijst kon na de analyse niet worden vernieuwd.')
         }
       }
+      if (requestSequence.current !== sequence) return []
       if (failureCount > 0) {
         const details = failures
           .slice(0, 4)
@@ -365,6 +483,8 @@ export function useMapThemeSelectionInsights<TThemeId extends string>(
 
   return {
     themeInsights,
+    themeEmptyResults,
+    themeFailures,
     themeInsightsLoading,
     themeInsightsError,
     loadThemeInsights,

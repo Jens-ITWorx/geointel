@@ -114,5 +114,5 @@ def test_split_matrix_runner_invokes_both_background_categories() -> None:
 def test_readiness_covers_split_matrix_runner() -> None:
     readiness = (ROOT / "scripts" / "run_readiness_check.sh").read_text(encoding="utf-8")
 
-    assert "py_compile scripts/build_background_corpus_split_report.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "bash -n scripts/run_background_corpus_split_matrix.sh" in readiness

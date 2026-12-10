@@ -142,7 +142,7 @@ SEMANTIC_COUNT_LABELS = {
     "water": "Waterobjecten",
     "roads": "Wegsegmenten",
     "parcels": "Percelen",
-    "nature_value": "BWK-kaartvlakken",
+    "nature_value": "Natuurkaartvlakken",
     "agriculture": "Landbouwgebruikspercelen",
     "soil": "Bodemkaartvlakken",
     "maritime_planning": "Maritieme planobjecten",
@@ -313,6 +313,8 @@ class VectorFeatureService:
         if selection_area_id is None or dataset.area_id != selection_area_id:
             return False
         source_metadata = dataset.source_metadata if isinstance(dataset.source_metadata, dict) else {}
+        if source_metadata.get("aoi_vector_area_changed") is True:
+            return False
         if source_metadata.get("geometry_clipped_to_area") is True:
             return True
         provenance = dataset.provenance_metadata if isinstance(dataset.provenance_metadata, dict) else {}
@@ -845,10 +847,18 @@ class VectorFeatureService:
         fully_covered_feature_count: int | None = None
         if disclose_selection_edge and not full_dataset_area and feature_count:
             try:
+                # The covered test is an aggregate FILTER, not a WHERE clause:
+                # as a second index-assisted predicate it made the planner
+                # estimate one row and scan the geometry index over every
+                # dataset in the selection's bounding box (60 s for Mol GRB
+                # buildings) instead of using the dataset filter (3.6 s).
                 fully_covered_feature_count = int(
-                    db.query(func.count(VectorFeature.id))
+                    db.query(
+                        func.count(VectorFeature.id).filter(
+                            func.ST_CoveredBy(VectorFeature.geometry, selection_shape)
+                        )
+                    )
                     .filter(*selection_filter)
-                    .filter(func.ST_CoveredBy(VectorFeature.geometry, selection_shape))
                     .scalar()
                     or 0
                 )
@@ -878,6 +888,11 @@ class VectorFeatureService:
         provenance = dataset.provenance_metadata if isinstance(dataset.provenance_metadata, dict) else {}
         semantic_metrics_disabled = (
             source_metadata.get("semantic_metrics") is False
+            or (
+                source_metadata.get("service") == "ArcGIS REST"
+                and isinstance(source_metadata.get("selection_aggregation"), dict)
+                and isinstance(source_metadata.get("selection_metrics"), list)
+            )
             or provenance.get("operator_tool") in SEMANTIC_METRICS_DISABLED_OPERATOR_TOOLS
         )
         semantic_metrics = (

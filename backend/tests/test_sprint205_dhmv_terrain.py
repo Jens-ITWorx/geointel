@@ -625,7 +625,15 @@ def test_frontend_and_runtime_expose_dhmv_workflow() -> None:
     assert "isMapRasterDataset" in capabilities_source
     assert "Hoogte & reliëf" in map_source
     assert "terrainImageUrl" in map_source
-    assert "analysisMode === 'current' && activeTheme.id === 'buildings' && mapSelectionBbox" in map_source
+    image_gate = map_source.split("const imageAnalysis = ", 1)[1].split(" ? (", 1)[0]
+    for requirement in (
+        "!readOnly", "sourceAcquisitionEnabled", "analysisMode === 'current'",
+        "(allThemesSelected || activeTheme.id === 'buildings')", "availableOrthophotos.length > 0",
+        "mapSelectionBbox",
+    ):
+        assert requirement in image_gate
+    assert "{!allThemesSelected && imageAnalysis}" in map_source
+    assert "allThemesSelected && imageAnalysis && <details" in map_source
     assert "selectTerrain" in hook_source
     assert "/raster/terrain/select" in service_source
     for path in (
@@ -650,6 +658,6 @@ def test_dhmv_operator_is_packaged_and_release_checked() -> None:
     assert "/datasets/dhmv/acquire" in operator
     assert "/raster/terrain/select" in operator
     assert "water_depth_m" in operator
-    assert "py_compile scripts/provision_mol_dhmv.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "COPY . /app" in backend_dockerfile
     assert "COPY scripts/provision_mol_dhmv.py /app/scripts/provision_mol_dhmv.py" in all_in_one_dockerfile

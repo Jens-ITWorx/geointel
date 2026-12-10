@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import MagicMock
 from uuid import UUID
 
 import pytest
@@ -20,7 +21,6 @@ from app.schemas import (
 from app.services.auth_service import AuthService
 from app.services.detection_service import DetectionService
 from app.services.segmentation_service import SegmentationService
-
 
 GUEST_PROJECT_ID = PUBLIC_DEMO_PROJECT_ID
 OTHER_PROJECT_ID = UUID("00000000-0000-0000-0000-000000000999")
@@ -126,6 +126,28 @@ def _project_objects(project_id: UUID, export_path: Path) -> dict[tuple[type, UU
             metadata_json={},
         ),
     }
+
+
+def test_guest_queue_quota_response_still_allows_results(monkeypatch, tmp_path):
+    monkeypatch.setenv("GEOINTEL_GUEST_QUEUE_MAX_JOBS", "1")
+    export_path = tmp_path / "export.geojson"
+    export_path.write_text('{"type":"FeatureCollection","features":[]}', encoding="utf-8")
+    db = MagicMock()
+    db.get.side_effect = FakeSession(_project_objects(GUEST_PROJECT_ID, export_path)).get
+    db.query.return_value.filter.return_value.count.return_value = 1
+    monkeypatch.setattr(DetectionService, "_validate_run_request", MagicMock())
+    client = _guest_client(monkeypatch, db)
+    response = client.post(
+        f"/api/v1/detection/run-async?project_id={GUEST_PROJECT_ID}",
+        json={"project_id": str(GUEST_PROJECT_ID), "dataset_id": str(DATASET_ID), "model_id": "model"},
+    )
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "10"
+    assert response.json()["error"] == "GUEST_QUEUE_QUOTA_EXCEEDED"
+    db.add.assert_not_called()
+    download = client.get(f"/api/v1/exports/{EXPORT_ID}/download?project_id={GUEST_PROJECT_ID}")
+    assert download.status_code == 200
+    assert download.json()["type"] == "FeatureCollection"
 
 
 @pytest.mark.parametrize(

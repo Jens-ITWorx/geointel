@@ -10,6 +10,7 @@ const DATASET_LABEL_BY_LAYER: Record<string, string> = {
   forest: 'Bos en groen',
   nature_value: 'Natuurwaarde',
   agriculture: 'Landbouwgebruikspercelen',
+  soil_quality: 'Bodemkwaliteitsindex op bemonsterde percelen',
   soil: 'Digitale bodemkaart',
   flood_hazard: 'Overstromingsgevaar',
   elevation: 'Hoogte en reliëf',
@@ -32,10 +33,21 @@ const DATASET_SOURCE_LABELS: Record<string, string> = {
   digitaal_vlaanderen_buildings_addresses_register: 'Digitaal Vlaanderen',
   digitaal_vlaanderen_dhmv: 'Digitaal Vlaanderen',
   spw_terrain: 'Service public de Wallonie',
+  brussels_terrain: 'Paradigm · Brussels UrbIS',
+  spw_picc: 'SPW PICC',
+  spw_cnsw: 'SPW · Carte numérique des sols de Wallonie',
+  spw_natura2000: 'SPW · Natura 2000',
+  spw_sigec_agricultural_parcels: 'SPW · SIGEC',
+  aapd_cadastral_parcels: 'FOD Financiën · AAPD',
+  brussels_soil_quality_index: 'Leefmilieu Brussel · Bodemkwaliteitsindex',
+  brussels_biological_value: 'Leefmilieu Brussel · Biologische waarderingskaart',
+  brussels_water_atlas_profiles: 'Leefmilieu Brussel · Hydrografische atlas',
   grb: 'GRB',
   historical_landuse: 'Digitaal Vlaanderen',
   inbo_bwk_natura2000: 'INBO',
   statbel: 'Statbel',
+  spw_natura_habitats: 'SPW · Geïnventariseerde Natura 2000-habitats',
+  ngi_top10vector: 'Nationaal Geografisch Instituut · Top10Vector',
   vrbg: 'Digitaal Vlaanderen',
   waterinfo: 'Waterinfo Vlaanderen',
   vmm_flood_hazard: 'Vlaamse Milieumaatschappij',
@@ -48,6 +60,13 @@ const DATASET_SOURCE_LABELS: Record<string, string> = {
 }
 
 export function getDatasetSourceDisplayName(dataset: DatasetCreateResponse): string {
+  if (dataset.source_name === 'brussels_flood_hazard') {
+    const productKey = dataset.source_metadata?.['product_key']
+    if (productKey === 'brussels_flood_hazard_pluvial_2025') return 'Leefmilieu Brussel · Hevige neerslag'
+    if (productKey === 'brussels_flood_hazard_fluvial_2025') return 'Leefmilieu Brussel · Waterlopen'
+    return 'Leefmilieu Brussel'
+  }
+  if (dataset.source_name === 'emodnet_bathymetry') return 'EMODnet Bathymetry Consortium'
   const source = (dataset.source_name ?? dataset.source).toLowerCase()
   return DATASET_SOURCE_LABELS[source] ?? dataset.source_name ?? dataset.source
 }
@@ -102,7 +121,7 @@ function firstNonEmptyString(...values: unknown[]): string | null {
   return null
 }
 
-function formatDatasetDate(dataset: DatasetCreateResponse): string | null {
+export function formatDatasetDate(dataset: DatasetCreateResponse): string | null {
   const observationYear = Number(dataset.source_metadata?.['observation_year'])
   if (Number.isInteger(observationYear) && observationYear >= 1800 && observationYear <= 2200) {
     return `waarneming ${observationYear}`
@@ -123,6 +142,7 @@ function formatDatasetDate(dataset: DatasetCreateResponse): string | null {
     month: 'short',
     day: 'numeric',
   }).format(date)
+  if (dataset.source_metadata?.['observed_at_basis'] === 'acquisition_timestamp') return 'opgehaald ' + formatted
   if (dataset.observed_at) return `waarneming ${formatted}`
   if (dataset.valid_from) return `geldig vanaf ${formatted}`
   return `ingeladen ${formatted}`

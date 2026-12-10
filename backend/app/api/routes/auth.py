@@ -14,8 +14,8 @@ from app.db.session import get_db
 from app.schemas.auth import AuthLoginRequest, AuthSession, AuthSessionEnvelope
 from app.services.auth_service import AuthPrincipal, AuthService
 from app.services.authentik_oidc_service import AuthentikOidcService
+from app.services.demo_quota_service import DemoQuotaService
 from app.services.demo_workflow_service import DemoWorkflowService
-
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 COOKIE_NAME = "geointel_session"
@@ -282,7 +282,8 @@ def guest_login(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         )
 
-    demo = DemoWorkflowService.seed(db)
+    with DemoQuotaService.guest_scope(DemoWorkflowService.PROJECT_ID, settings):
+        demo = DemoWorkflowService.seed(db)
     token = AuthService.create_session_token(
         settings.guest_display_name,
         settings,

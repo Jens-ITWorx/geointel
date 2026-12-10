@@ -25,6 +25,13 @@ from app.schemas.bathymetry import (
     BathymetrySourceRead,
 )
 from app.services.dataset_service import DatasetService
+from app.services.emodnet_bathymetry_acquisition_service import (
+    EMODNET_ATTRIBUTION,
+    EMODNET_CATALOG,
+    EMODNET_LICENSE,
+    EMODNET_LIMITATION,
+    EMODNET_PRODUCT,
+)
 
 
 class BathymetryProfileAcquisitionService:
@@ -61,6 +68,26 @@ class BathymetryProfileAcquisitionService:
             "attribution": ATTRIBUTION,
             "license_note": LICENSE_NOTE,
             "limitation_message": LIMITATION,
+        },
+        {
+            "key": EMODNET_PRODUCT,
+            "display_name": "EMODnet zeebodemmodel 2024",
+            "owner": "EMODnet Bathymetry Consortium",
+            "authority_level": "authoritative",
+            "geographic_coverage": "Belgische deel van de Noordzee",
+            "data_kind": "samengesteld bathymetrisch raster",
+            "query_modes": ["wcs", "bounded_raster"],
+            "vertical_reference": "LAT",
+            "horizontal_crs": "EPSG:4326",
+            "native_resolution": "1/16 boogminuut",
+            "integration_status": "operational",
+            "acquisition_supported": True,
+            "configured": True,
+            "service_url": "https://ows.emodnet-bathymetry.eu/wcs",
+            "catalog_url": EMODNET_CATALOG,
+            "attribution": EMODNET_ATTRIBUTION,
+            "license_note": EMODNET_LICENSE,
+            "limitation_message": EMODNET_LIMITATION,
         },
         {
             "key": "mdk_bcp_bathymetry",

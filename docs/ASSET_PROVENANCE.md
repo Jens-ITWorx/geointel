@@ -24,6 +24,21 @@ capture remains the property of its respective owner and is included only to
 identify the source or reproduce the application's attribution UI. This
 repository does not relicense or redistribute the underlying provider data.
 
+### Geel Building QA captures
+
+The `geointel-demo-*.webp` images were captured from a clean local GeoIntel
+1.0.0 stack at source revision `d769835ea529f6fb826e98a9eaaeb835d4d99c7e`.
+The built-in **Demonstratiegegevens laden** action populated the sample from
+repository fixtures, including generated raster context and both geometries
+used in the saved quality comparison. The map shows the calculated coverage of the synthetic building
+layer. External basemap tiles were left blank during capture.
+
+To reproduce, start the Compose stack with an empty database, load the built-in
+demo in **Bronnen**, and open the saved comparison in **Kwaliteit**. In **Kaart**, choose
+**Volledig werkgebied**, select **Bebouwing**, and run **Analyseer selectie**.
+The captures use Chrome at 1440 × 1050 and 390 × 844 CSS pixels, with reduced
+motion. The quality image is cropped to the comparison and its measurements.
+
 ## Integrity
 
 Release review verifies these paths through the repository's normal Git object

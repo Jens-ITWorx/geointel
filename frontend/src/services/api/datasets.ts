@@ -29,6 +29,8 @@ import type {
   DhmvProductRead,
   SpwTerrainAcquireRequest,
   SpwTerrainProductRead,
+  BrusselsTerrainAcquireRequest,
+  BrusselsTerrainProductRead,
   GrbAcquireRequest,
   GrbProductRead,
   OfficialVectorAcquireRequest,
@@ -157,6 +159,10 @@ export const datasetsApi = {
     apiPost<JobRead>(`/api/v1/projects/${projectId}/datasets/spw-terrain/acquire`, payload),
   listSpwTerrainProducts: (projectId: string): Promise<{ items: SpwTerrainProductRead[]; total: number }> =>
     apiGet<{ items: SpwTerrainProductRead[]; total: number }>(`/api/v1/projects/${projectId}/datasets/spw-terrain/products`),
+  acquireBrusselsTerrain: (projectId: string, payload: BrusselsTerrainAcquireRequest): Promise<JobRead> =>
+    apiPost<JobRead>(`/api/v1/projects/${projectId}/datasets/brussels-terrain/acquire`, payload),
+  listBrusselsTerrainProducts: (projectId: string): Promise<{ items: BrusselsTerrainProductRead[]; total: number }> =>
+    apiGet<{ items: BrusselsTerrainProductRead[]; total: number }>(`/api/v1/projects/${projectId}/datasets/brussels-terrain/products`),
   acquireGrb: (projectId: string, payload: GrbAcquireRequest): Promise<JobRead> =>
     apiPost<JobRead>(`/api/v1/projects/${projectId}/datasets/grb/acquire`, payload),
   listGrbProducts: (projectId: string): Promise<{ items: GrbProductRead[]; total: number }> =>
@@ -205,6 +211,8 @@ export const datasetsApi = {
     ),
   acquireBathymetryProfiles: (projectId: string, payload: BathymetryProfileAcquireRequest): Promise<JobRead> =>
     apiPost<JobRead>(`/api/v1/projects/${projectId}/datasets/bathymetry/profiles/acquire`, payload),
+  acquireEmodnetBathymetry: (projectId: string, payload: BathymetryProfileAcquireRequest): Promise<JobRead> =>
+    apiPost<JobRead>(`/api/v1/projects/${projectId}/datasets/bathymetry/emodnet/acquire`, payload),
   selectBathymetryProfilePartitions: (
     projectId: string,
     payload: VectorSelectionRequest,

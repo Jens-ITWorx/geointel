@@ -13,17 +13,26 @@ from pyproj import Transformer
 from rasterio.io import MemoryFile
 from rasterio.transform import from_origin
 from shapely.geometry import MultiPolygon, box
+from sqlalchemy.sql import operators
 
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.session import get_db
 from app.main import app
-from app.models import Area, Dataset, DatasetVersion, Job, Project, SourceRegistry, SourceSnapshot
+from app.models import (
+    Area,
+    Dataset,
+    DatasetVersion,
+    Job,
+    Project,
+    SourceRegistry,
+    SourceSnapshot,
+)
 from app.schemas.orthophoto import OrthophotoAcquireRequest
+from app.services.coverage_boundary_service import NATIONAL_COVERAGE_PROJECT
 from app.services.dataset_consumption_gate_service import DatasetConsumptionGate
 from app.services.orthophoto_acquisition_service import OrthophotoAcquisitionService
 from tests.frontend_contract import read_feature
-
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -79,11 +88,27 @@ class FakeQuery:
     def __init__(self, results):
         self.results = list(results)
 
-    def filter(self, *_args):
-        return self
+    def filter(self, *conditions):
+        rows = self.results
+        if rows and isinstance(rows[0], (Project, Area)):
+            for condition in conditions:
+                key = condition.left.key
+                value = condition.right.value
+                if condition.operator is operators.in_op:
+                    rows = [row for row in rows if getattr(row, key) in value]
+                else:
+                    assert condition.operator is operators.eq
+                    rows = [row for row in rows if getattr(row, key) == value]
+        return FakeQuery(rows)
 
     def order_by(self, *_args):
         return self
+
+    def limit(self, count):
+        return FakeQuery(self.results[:count])
+
+    def all(self):
+        return list(self.results)
 
     def first(self):
         return self.results[0] if self.results else None
@@ -212,10 +237,11 @@ def test_regional_orthophoto_products_bind_provider_and_governed_scope(
     tmp_path, product_key: str, provider: str, layer: str, coverage_zone: str
 ) -> None:
     project_id = uuid4()
+    national = Project(id=uuid4(), name=NATIONAL_COVERAGE_PROJECT, status="active")
     payload = _selection_payload(product_key=product_key)
     scope = Area(
         id=uuid4(),
-        project_id=project_id,
+        project_id=national.id,
         name="Wallonia" if coverage_zone == "wallonia" else "Brussels-Capital Region",
         geometry=from_shape(
             MultiPolygon(
@@ -231,7 +257,11 @@ def test_regional_orthophoto_products_bind_provider_and_governed_scope(
             srid=4326,
         ),
     )
-    db = FakeSession({(Project, project_id): Project(id=project_id, name="Belgium")}, query_result=scope)
+    db = FakeSession({
+        (Project, project_id): Project(id=project_id, name="Ordinary work project"),
+        (Project, national.id): national,
+        (Area, scope.id): scope,
+    })
     settings = Settings(_env_file=None, storage_root=str(tmp_path), orthophoto_resolution_m=1.0)
     prepared = OrthophotoAcquisitionService._prepared_request(payload, settings)
 
@@ -285,6 +315,30 @@ def test_orthophoto_request_rejects_unsafe_selection_sizes(side_m: float, expect
         OrthophotoAcquisitionService._prepared_request(_selection_payload(side_m=side_m), Settings(_env_file=None))
 
     assert exc_info.value.code == expected_code
+
+
+def test_cross_border_orthophoto_persists_only_valid_region_pixels(tmp_path) -> None:
+    project = Project(id=uuid4(), name="Study")
+    national = Project(id=uuid4(), name=NATIONAL_COVERAGE_PROJECT, status="active")
+    payload = _selection_payload(product_key="wallonia_latest").model_copy(update={"clip_to_coverage_zone": True})
+    bbox = payload.bbox
+    region = box(bbox.min_x, bbox.min_y, (bbox.min_x + bbox.max_x) / 2, bbox.max_y)
+    area = Area(id=uuid4(), project_id=national.id, name="Wallonia", geometry=from_shape(MultiPolygon([region]), srid=4326))
+    db = FakeSession({(Project, project.id): project, (Project, national.id): national, (Area, area.id): area})
+    settings = Settings(_env_file=None, storage_root=str(tmp_path), orthophoto_resolution_m=1.0)
+    prepared = OrthophotoAcquisitionService._prepared_request(payload, settings)
+    OrthophotoAcquisitionService.acquire(
+        db, project.id, payload, settings=settings,
+        opener=lambda *_args, **_kwargs: FakeImageResponse(_source_tiff(prepared["width"], prepared["height"])),
+    )
+    dataset = next(row for row in db.added if isinstance(row, Dataset))
+    assert dataset.source_metadata["clipped_to_coverage_zone"]
+    assert dataset.provenance_metadata["coverage_geometry"]["type"] == "Polygon"
+    assert dataset.provenance_metadata["request_hash"] != prepared["request_hash"]
+    with rasterio.open(dataset.storage_path) as source:
+        mask = source.dataset_mask()
+        assert 0.45 < np.count_nonzero(mask) / mask.size < 0.55
+        assert not source.read()[:, mask == 0].any()
 
 
 def test_orthophoto_acquisition_persists_georeferenced_raster_and_provenance(tmp_path) -> None:
@@ -534,7 +588,8 @@ def test_frontend_connects_map_selection_to_existing_detection_and_qa_flows() ->
     assert "compareDetectionRunWithReference" in hook_source
     assert "compareDetectionRunWithReference(analysisRunId, referenceDatasetId, false, iouThreshold)" in app_source
     assert "MAP_BUILDING_QA_IOU_THRESHOLD = 0.25" in hook_source
-    assert "vervoerregio|operationele grens" in app_source
+    assert "selectedAreaId: mapSelectionAreaId ?? ''" in app_source
+    assert "area_id: selectedAreaId || undefined" in hook_source
     assert "selectionBbox: mapSelectionBbox" in app_source
     assert "Maak de rechthoek minstens 128 bij 128 meter groot." in hook_source
     assert "Herken gebouwen" in map_source

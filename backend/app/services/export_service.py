@@ -4,8 +4,10 @@ import json
 import re
 import uuid
 from datetime import datetime, timezone
+from hashlib import sha256
 from html import escape
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -20,12 +22,17 @@ from app.schemas.export import (
     ExportRead,
     MapResultExportRequest,
 )
-from app.schemas.flood_hazard import FloodHazardPartitionSelectionRequest, FloodHazardSelectionRequest
+from app.schemas.flood_hazard import (
+    FloodHazardPartitionSelectionRequest,
+    FloodHazardSelectionRequest,
+)
 from app.schemas.temporal import TemporalComparisonRequest
 from app.schemas.thematic_raster import ThematicRasterSelectionRequest
-from app.services.dataset_service import DatasetService
 from app.services.dataset_consumption_gate_service import DatasetConsumptionGate
+from app.services.dataset_service import DatasetService
+from app.services.demo_quota_service import DemoQuotaService
 from app.services.detection_service import DetectionService
+from app.services.fixture_model_policy import FIXTURE_OUTPUT_WARNING, is_fixture_run
 from app.services.flood_hazard_analysis_service import FloodHazardAnalysisService
 from app.services.segmentation_service import SegmentationService
 from app.services.storage_service import StorageService
@@ -50,6 +57,12 @@ class ExportService:
         analysis_run_id: uuid.UUID | None = None,
         source_name: str | None = None,
         source_version: str | None = None,
+        partition_manifest_sha256: str | None = None,
+        coverage_zone: str | None = None,
+        attribution: str | None = None,
+        license_note: str | None = None,
+        source_version_basis: str | None = None,
+        observed_at_basis: str | None = None,
         observed_at: Any = None,
         selection_bbox: dict[str, Any] | None = None,
         selection_area_id: uuid.UUID | None = None,
@@ -57,6 +70,7 @@ class ExportService:
         total_feature_count: int | None = None,
         truncated: bool = False,
         warnings: list[str] | None = None,
+        fixture_mode: bool = False,
     ) -> dict[str, Any]:
         """Describe an exported FeatureCollection inside the file itself.
 
@@ -85,6 +99,18 @@ class ExportService:
             member["source_name"] = source_name
         if source_version:
             member["source_version"] = source_version
+        if partition_manifest_sha256:
+            member["partition_manifest_sha256"] = partition_manifest_sha256
+        if coverage_zone is not None:
+            member["coverage_zone"] = coverage_zone
+        if attribution:
+            member["attribution"] = attribution
+        if license_note:
+            member["license_note"] = license_note
+        if source_version_basis:
+            member["source_version_basis"] = source_version_basis
+        if observed_at_basis:
+            member["observed_at_basis"] = observed_at_basis
         if observed_at is not None:
             member["observed_at"] = observed_at.isoformat() if hasattr(observed_at, "isoformat") else str(observed_at)
         if selection_bbox is not None:
@@ -95,6 +121,11 @@ class ExportService:
             member["feature_count"] = feature_count
         if total_feature_count is not None:
             member["total_feature_count"] = total_feature_count
+        if fixture_mode:
+            # Fixture runs hold caller-supplied geometries, not model output.
+            member["fixture_mode"] = True
+            member["result_origin"] = "fixture"
+            warnings = [*(warnings or []), FIXTURE_OUTPUT_WARNING]
         if warnings:
             member["warnings"] = list(warnings)
 
@@ -171,6 +202,9 @@ class ExportService:
                     )
                 except AppError:
                     reasons.append("reference_not_authoritative_for_buildings")
+
+        if is_fixture_run(run):
+            reasons.append("fixture_output_not_model_inference")
 
         operational_use_allowed = not reasons
         return {
@@ -298,7 +332,7 @@ class ExportService:
                 status_code=400,
             )
 
-        if dataset.source_name == "digitaal_vlaanderen_dhmv":
+        if dataset.source_name in TerrainAnalysisService.SUPPORTED_PROVIDERS:
             result = (
                 TerrainAnalysisService.analyze_partitions(
                     db,
@@ -309,7 +343,7 @@ class ExportService:
                         product_key=payload.product_key or "dtm_1m",
                     ),
                 )
-                if payload.partitioned
+                if payload.partitioned and dataset.source_name == "digitaal_vlaanderen_dhmv"
                 else TerrainAnalysisService.analyze(
                     db,
                     payload.project_id,
@@ -476,6 +510,72 @@ class ExportService:
         return ExportService._create_response(export)
 
     @staticmethod
+    def _published_layer_manifest_evidence(dataset: Dataset) -> dict[str, str]:
+        metadata = dataset.source_metadata if isinstance(dataset.source_metadata, dict) else {}
+        if metadata.get("aoi_vector_layer_complete") is not True:
+            return {}
+        digest = metadata.get("partition_manifest_sha256")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise AppError(code="AOI_EXPORT_EVIDENCE_INCOMPLETE", message="The published layer has no valid partition manifest.", status_code=409)
+        evidence = {"partition_manifest_sha256": digest}
+        zone = metadata.get("aoi_vector_coverage_zone")
+        if isinstance(zone, str) and zone in {"flanders", "wallonia"}:
+            evidence["coverage_zone"] = zone
+            evidence.update({
+                key: value for key in ("attribution", "license_note", "source_version_basis", "observed_at_basis")
+                if isinstance((value := metadata.get(key)), str) and value.strip()
+            })
+        return evidence
+
+    @staticmethod
+    def _write_published_layer_artifact(dataset: Dataset, storage_path: str, provenance: dict[str, Any]) -> None:
+        # Keep only the closing bytes in memory while copying the canonical materialization.
+        dataset_evidence = dataset.provenance_metadata if isinstance(dataset.provenance_metadata, dict) else {}
+        if (
+            dataset.crs != DatasetService.CANONICAL_VECTOR_CRS
+            or dataset_evidence.get("combined_artifact_checksum_sha256") != dataset.checksum_sha256
+            or dataset_evidence.get("partition_manifest_sha256") != provenance["partition_manifest_sha256"]
+            or dataset.size_bytes is None
+            or dataset.size_bytes < 2
+        ):
+            raise AppError(code="AOI_EXPORT_EVIDENCE_INCOMPLETE", message="The published artifact has incomplete checksum or CRS evidence.", status_code=409)
+        if not dataset.storage_path:
+            raise AppError(code="DATASET_FILE_MISSING", message="Stored file missing", status_code=404)
+        source = StorageService.assert_within_storage_root(dataset.storage_path, label="published vector layer")
+        if not source.is_file():
+            raise AppError(code="DATASET_FILE_MISSING", message="Stored file missing", status_code=404)
+
+        destination = Path(storage_path)
+        checksum = sha256()
+        size_bytes = 0
+        ending = b""
+        member = json.dumps({ExportService.PROVENANCE_MEMBER: provenance}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with (
+                DemoQuotaService.reserve_storage(destination, dataset.size_bytes + len(member) - 1),
+                TemporaryDirectory(prefix=".aoi-export-", dir=destination.parent) as work,
+            ):
+                temporary = Path(work) / "layer.geojson"
+                with source.open("rb") as input_stream, temporary.open("wb") as output_stream:
+                    for chunk in iter(lambda: input_stream.read(StorageService.UPLOAD_CHUNK_SIZE), b""):
+                        size_bytes += len(chunk)
+                        if size_bytes > dataset.size_bytes:
+                            break
+                        checksum.update(chunk)
+                        buffered = ending + chunk
+                        output_stream.write(buffered[:-2])
+                        ending = buffered[-2:]
+                    if size_bytes != dataset.size_bytes or checksum.hexdigest() != dataset.checksum_sha256:
+                        raise AppError(code="DATASET_CHECKSUM_MISMATCH", message="The published artifact no longer matches its recorded checksum.", status_code=409)
+                    if ending != b"]}":
+                        raise AppError(code="INVALID_GEOJSON", message="The published artifact has an invalid FeatureCollection ending.", status_code=409)
+                    output_stream.write(b"]," + member[1:])
+                temporary.replace(destination)
+        except OSError as exc:
+            raise AppError(code="EXPORT_WRITE_FAILED", message="Could not copy the published vector layer to export storage.", status_code=500) from exc
+
+    @staticmethod
     def export_vector_selection_geojson(
         db: Session,
         dataset_id: uuid.UUID,
@@ -525,6 +625,7 @@ class ExportService:
             )
         selection = VectorFeatureService.select_features_by_bbox(db, **selection_kwargs)
         summary = selection.get("summary") if isinstance(selection.get("summary"), dict) else {}
+        manifest_evidence = ExportService._published_layer_manifest_evidence(dataset)
         ExportService.attach_provenance(
             selection["geojson"],
             ExportService.provenance_member(
@@ -544,6 +645,7 @@ class ExportService:
                     for warning in (summary.get("selection_edge_warning"), summary.get("warning"))
                     if warning
                 ],
+                **manifest_evidence,
             ),
         )
         filename = ExportService._filename(name, f"{dataset.id}-selection.geojson", ".geojson")
@@ -559,6 +661,7 @@ class ExportService:
             "limit": selection["limit"],
             "truncated": selection["truncated"],
             "source_table": "vector_features",
+            **manifest_evidence,
         }
         export = ExportService._write_json_export(
             db,
@@ -585,18 +688,25 @@ class ExportService:
             )
         DatasetConsumptionGate.assert_eligible(dataset, purpose="export")
 
-        feature_collection = DatasetService.get_dataset_geojson(db, dataset_id)
-        ExportService.attach_provenance(
-            feature_collection,
-            ExportService.provenance_member(
-                source="dataset",
-                project_id=dataset.project_id,
-                dataset_id=dataset.id,
-                source_name=dataset.source_name,
-                source_version=dataset.source_version,
-                observed_at=dataset.observed_at,
-                feature_count=len(feature_collection.get("features", [])),
-            ),
+        manifest_evidence = ExportService._published_layer_manifest_evidence(dataset)
+        feature_collection = None
+        if manifest_evidence:
+            metadata = dataset.metadata_json if isinstance(dataset.metadata_json, dict) else {}
+            feature_count = metadata.get("feature_count")
+            if not isinstance(feature_count, int) or isinstance(feature_count, bool) or feature_count < 0:
+                raise AppError(code="AOI_EXPORT_EVIDENCE_INCOMPLETE", message="The published layer has no valid feature count.", status_code=409)
+        else:
+            feature_collection = DatasetService.get_dataset_geojson(db, dataset_id)
+            feature_count = len(feature_collection.get("features", []))
+        provenance = ExportService.provenance_member(
+            source="dataset",
+            project_id=dataset.project_id,
+            dataset_id=dataset.id,
+            source_name=dataset.source_name,
+            source_version=dataset.source_version,
+            observed_at=dataset.observed_at,
+            feature_count=feature_count,
+            **manifest_evidence,
         )
         filename = ExportService._filename(name, f"{dataset.id}.geojson", ".geojson")
         export_path = StorageService.dataset_export_path(str(dataset.project_id), str(dataset.id), filename)
@@ -605,17 +715,30 @@ class ExportService:
             "dataset_id": str(dataset.id),
             "project_id": str(dataset.project_id),
             "dataset_type": dataset.dataset_type,
-            "feature_count": len(feature_collection.get("features", [])),
+            "feature_count": feature_count,
+            **manifest_evidence,
         }
-        export = ExportService._write_json_export(
-            db,
-            project_id=dataset.project_id,
-            analysis_run_id=None,
-            export_type="dataset_geojson",
-            storage_path=export_path,
-            content=feature_collection,
-            metadata=metadata,
-        )
+        if feature_collection is None:
+            ExportService._write_published_layer_artifact(dataset, export_path, provenance)
+            export = ExportService._persist_export(
+                db,
+                project_id=dataset.project_id,
+                analysis_run_id=None,
+                export_type="dataset_geojson",
+                storage_path=export_path,
+                metadata=metadata,
+            )
+        else:
+            ExportService.attach_provenance(feature_collection, provenance)
+            export = ExportService._write_json_export(
+                db,
+                project_id=dataset.project_id,
+                analysis_run_id=None,
+                export_type="dataset_geojson",
+                storage_path=export_path,
+                content=feature_collection,
+                metadata=metadata,
+            )
         return ExportService._create_response(export)
 
     @staticmethod
@@ -639,6 +762,7 @@ class ExportService:
                 details=trust,
                 status_code=409,
             )
+        fixture_output = is_fixture_run(run)
         feature_collection = DetectionService.detections_to_geojson(db, analysis_run_id=analysis_run_id)
         feature_collection["geointel_result"] = trust
         ExportService.attach_provenance(
@@ -649,6 +773,7 @@ class ExportService:
                 dataset_id=run.dataset_id,
                 analysis_run_id=run.id,
                 feature_count=len(feature_collection.get("features", [])),
+                fixture_mode=fixture_output,
             ),
         )
         for feature in feature_collection.get("features", []):
@@ -656,6 +781,8 @@ class ExportService:
             if isinstance(properties, dict):
                 properties["result_classification"] = trust["classification"]
                 properties["authoritative"] = False
+                if fixture_output:
+                    properties["fixture_output"] = True
         filename = ExportService._filename(name, f"{run.id}-detections.geojson", ".geojson")
         export_path = StorageService.dataset_export_path(str(run.project_id), str(run.dataset_id or run.id), filename)
         metadata = {
@@ -666,6 +793,7 @@ class ExportService:
             "feature_count": len(feature_collection.get("features", [])),
             "intended_use": intended_use,
             "result_trust": trust,
+            "fixture_mode": fixture_output,
         }
         export = ExportService._write_json_export(
             db,
@@ -685,6 +813,7 @@ class ExportService:
             raise AppError(code="SEGMENTATION_RUN_NOT_FOUND", message="Segmentation run not found", status_code=404)
         ExportService._assert_run_source_dataset_exportable(db, run)
 
+        fixture_output = is_fixture_run(run)
         feature_collection = SegmentationService.segmentations_to_geojson(db, analysis_run_id=analysis_run_id)
         ExportService.attach_provenance(
             feature_collection,
@@ -694,8 +823,14 @@ class ExportService:
                 dataset_id=run.dataset_id,
                 analysis_run_id=run.id,
                 feature_count=len(feature_collection.get("features", [])),
+                fixture_mode=fixture_output,
             ),
         )
+        if fixture_output:
+            for feature in feature_collection.get("features", []):
+                properties = feature.get("properties") if isinstance(feature, dict) else None
+                if isinstance(properties, dict):
+                    properties["fixture_output"] = True
         filename = ExportService._filename(name, f"{run.id}-segmentations.geojson", ".geojson")
         export_path = StorageService.dataset_export_path(str(run.project_id), str(run.dataset_id or run.id), filename)
         metadata = {
@@ -704,6 +839,7 @@ class ExportService:
             "project_id": str(run.project_id),
             "dataset_id": str(run.dataset_id) if run.dataset_id else None,
             "feature_count": len(feature_collection.get("features", [])),
+            "fixture_mode": fixture_output,
         }
         export = ExportService._write_json_export(
             db,
@@ -840,15 +976,13 @@ class ExportService:
         content: dict[str, Any],
         metadata: dict[str, Any],
     ) -> Export:
-        path = Path(storage_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(content, ensure_ascii=False, indent=2), encoding="utf-8")
-        return ExportService._persist_export(
+        return ExportService._write_text_export(
             db,
             project_id=project_id,
             analysis_run_id=analysis_run_id,
             export_type=export_type,
-            storage_path=str(path),
+            storage_path=storage_path,
+            content=json.dumps(content, ensure_ascii=False, indent=2),
             metadata=metadata,
         )
 
@@ -864,8 +998,7 @@ class ExportService:
         metadata: dict[str, Any],
     ) -> Export:
         path = Path(storage_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        StorageService.persist_file(str(path), content.encode("utf-8"), path.name, None)
         return ExportService._persist_export(
             db,
             project_id=project_id,
@@ -951,6 +1084,9 @@ class ExportService:
                     "check_type": check.check_type,
                     "status": check.status,
                     "score": check.score,
+                    "fixture_mode": bool(
+                        isinstance(check.findings_json, dict) and check.findings_json.get("fixture_mode") is True
+                    ),
                 }
                 for check in quality_checks
             ],

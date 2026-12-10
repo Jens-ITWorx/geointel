@@ -42,6 +42,7 @@ export interface MapWorkspaceProps {
   selectedMapFeature: GeoJSON.Feature | null
   selectedFeature?: GeoJSON.Feature | null
   mapSelectionBbox: VectorSelectionBBox | null
+  mapSelectionAreaId?: string
   mapSelectionResult: VectorSelectionResponse | null
   mapSelectionLoading: boolean
   mapSelectionError: string | null
@@ -89,7 +90,7 @@ export interface MapWorkspaceProps {
   onSetMapContentMode: (mode: 'dataset' | 'analysis') => void
   onSelectMapFeature: (feature: GeoJSON.Feature | null) => void
   onMapViewportChange: (viewport: MapViewportState) => void
-  onSetMapSelectionBbox: (bbox: VectorSelectionBBox | null) => void
+  onSetMapSelectionBbox: (bbox: VectorSelectionBBox | null, areaId?: string) => void
   onRunMapSelectionExtract: (bbox: VectorSelectionBBox, areaId?: string) => Promise<VectorSelectionResponse | null>
   onClearMapSelectionExtract: () => void
   onExportMapSelection: (bbox: VectorSelectionBBox, areaId?: string) => Promise<unknown>

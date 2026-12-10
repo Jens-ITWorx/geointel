@@ -118,8 +118,8 @@ def test_false_negative_audit_finds_persistent_reference_misses(tmp_path: Path) 
     script = ROOT / "scripts" / "audit_detection_false_negative_evidence.py"
     readiness = (ROOT / "scripts" / "run_readiness_check.sh").read_text(encoding="utf-8")
     assert script.exists()
-    assert "py_compile scripts/build_fixed_threshold_evidence_portfolio_inputs.py" in readiness
-    assert "py_compile scripts/audit_detection_false_negative_evidence.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
 
     portfolio_paths = []
     for label, features in (

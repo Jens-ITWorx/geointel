@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import uuid
 import json
 import logging
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
-from typing import Type
+from typing import Any, Type
 
 from geoalchemy2.shape import from_shape, to_shape
 from pyproj import Transformer
@@ -19,23 +18,46 @@ from sqlalchemy import func
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.core.request_context import get_request_id
-from app.models import AnalysisRun, Area, Dataset, Detection, Job, Project, VectorFeature
-from app.schemas.detection import DetectionListResponse, DetectionRead, DetectionRunListResponse, DetectionRunRead, DetectionRunResponse
+from app.models import (
+    AnalysisRun,
+    Area,
+    Dataset,
+    Detection,
+    Job,
+    Project,
+    VectorFeature,
+)
+from app.schemas.detection import (
+    DetectionListResponse,
+    DetectionRead,
+    DetectionRunListResponse,
+    DetectionRunRead,
+    DetectionRunResponse,
+)
+from app.services.dataset_consumption_gate_service import DatasetConsumptionGate
+from app.services.demo_quota_service import DemoQuotaService
 from app.services.detection_georeferencing import pixel_bbox_to_epsg4326_polygon
 from app.services.detection_metrics_service import DetectionMetricsService
 from app.services.detection_qa_service import DetectionQaService
-from app.services.dataset_consumption_gate_service import DatasetConsumptionGate
+from app.services.fixture_model_policy import (
+    FIXTURE_OUTPUT_WARNING,
+    assert_fixture_request_allowed,
+    is_fixture_run,
+)
 from app.services.model_asset_catalog_service import ModelAssetCatalogService
 from app.services.model_registry_service import ModelRegistryService
 from app.services.model_validation_scope_service import ModelValidationScopeService
 from app.services.qa_service import QaService
-from app.services.storage_service import StorageService
 from app.services.quality_service import QualityService
-from app.services.runtime_model_provenance_service import RuntimeModelProvenance, RuntimeModelProvenanceService
+from app.services.run_failure import fail_run_after_exception
+from app.services.runtime_model_provenance_service import (
+    RuntimeModelProvenance,
+    RuntimeModelProvenanceService,
+)
+from app.services.storage_service import StorageService
 from app.services.temporal_compatibility_service import TemporalCompatibilityService
 from app.services.tile_manifest_service import TileManifestService
 from app.services.yolo_adapter import YoloDetectionAdapter
-
 
 logger = logging.getLogger("geointel.detection")
 
@@ -62,6 +84,7 @@ class DetectionService:
     ) -> DetectionRunResponse:
         parameters = dict(parameters_json or {})
         resolved_settings = settings or get_settings()
+        assert_fixture_request_allowed(model_id, parameters, resolved_settings)
         dataset = DetectionService._validate_run_request(db, project_id=project_id, dataset_id=dataset_id)
         TemporalCompatibilityService.ensure_detection_source_supported(dataset)
 
@@ -257,17 +280,17 @@ class DetectionService:
             model_path=settings.yolo_model_path,
         )
     @staticmethod
-    def _fail_run_after_exception(db, analysis_run: AnalysisRun, job: Job, exc: Exception, fallback_code: str) -> None:
-        try:
-            db.rollback()
-        except Exception:
-            pass
-        code = getattr(exc, "code", None) or fallback_code
-        message = getattr(exc, "message", None) or "Unexpected internal error during analysis run"
-        try:
-            DetectionService._mark_failed(db, analysis_run, job, code=str(code), message=str(message))
-        except Exception:
-            pass
+    def _fail_run_after_exception(db, analysis_run: AnalysisRun, job: Job, exc: Exception, fallback_code: str) -> bool:
+        return fail_run_after_exception(
+            db,
+            analysis_run,
+            job,
+            exc,
+            fallback_code=fallback_code,
+            mark_failed=DetectionService._mark_failed,
+            logger=logger,
+            count_key="detection_count",
+        )
 
     @staticmethod
     def get_run(db, analysis_run_id: uuid.UUID) -> DetectionRunRead:
@@ -591,6 +614,12 @@ class DetectionService:
         f1_score = None
         if precision is not None and recall is not None:
             f1_score = (2 * precision * recall) / (precision + recall) if precision + recall > 0 else 0.0
+        # Fixture candidates come from the caller, not from a model. Keep the
+        # metrics (they are what the fixture tests assert) but label them so
+        # no reader mistakes them for inference quality.
+        fixture_output = is_fixture_run(run)
+        if fixture_output:
+            coverage_warnings.append(FIXTURE_OUTPUT_WARNING)
         status = "unsupported" if evidence.unsupported else "ok"
         quality_check = QualityService.persist_quality_check(
             db=db,
@@ -615,6 +644,7 @@ class DetectionService:
                 "false_positives": evidence.false_positives,
                 "false_negatives": evidence.false_negatives,
                 "warnings": coverage_warnings + evidence.warnings,
+                "fixture_mode": fixture_output,
                 "unsupported_geometry": evidence.unsupported,
                 "coverage": coverage_summary,
                 "temporal_compatibility": temporal_compatibility,
@@ -666,6 +696,7 @@ class DetectionService:
             "mean_iou": mean_iou,
             "iou_threshold": iou_threshold,
             "warnings": coverage_warnings + evidence.warnings,
+            "fixture_mode": fixture_output,
             "coverage": coverage_summary,
             "temporal_compatibility": temporal_compatibility,
             "box_to_footprint_diagnostics": box_to_footprint_diagnostics,
@@ -730,11 +761,13 @@ class DetectionService:
         immediately rather than from a job that fails minutes later.
         """
 
+        assert_fixture_request_allowed(model_id, parameters_json)
         DetectionService._validate_run_request(
             db,
             project_id=project_id,
             dataset_id=dataset_id,
         )
+        DemoQuotaService.admit_analysis_job(db, project_id)
         job = Job(
             id=uuid.uuid4(),
             job_type="detection.run",
@@ -1008,10 +1041,21 @@ class DetectionService:
         # Batched so the GPU is not idle between tiles; each tile keeps its own
         # transform for georeferencing, so results stay per tile and in order.
         detections_per_tile = adapter.predict_tiles(model, tile_paths, confidence_threshold)
+        device = getattr(getattr(model, "predictor", None), "device", None)
+        prediction_device = str(device) if device is not None else None
+        if settings.yolo_require_cuda and not (prediction_device or "").startswith("cuda"):
+            raise AppError(
+                code="DETECTION_CUDA_NOT_CONFIRMED",
+                message="The configured predictor did not confirm execution on CUDA.",
+                status_code=503,
+            )
+        tiles_without_edge_tolerance: list[Any] = []
         for tile, tile_path, raw_detections in zip(tiles, tile_paths, detections_per_tile):
             tile_crs = tile.get("crs") or manifest_crs
             tile_bounds_4326 = DetectionService._bounds_to_epsg4326(tile.get("bounds"), tile_crs)
             tile_edge_tolerance = DetectionService._tile_edge_tolerance(tile, tile_bounds_4326)
+            if tile_edge_tolerance <= 0:
+                tiles_without_edge_tolerance.append(tile.get("index"))
             for raw in raw_detections:
                 model_class_name = str(raw.get("class_name") or "").strip()
                 class_name = DetectionService._canonical_class_name(model_class_name)
@@ -1040,7 +1084,28 @@ class DetectionService:
                     }
                 )
         edge_filtered_candidates = candidates
+        edge_suppression_warnings: list[str] = []
         if settings.yolo_suppress_tile_edge_detections:
+            # Edge suppression needs EPSG:4326 raster and tile bounds. When the
+            # manifest bounds are missing or cannot be reprojected the filter
+            # cannot run for those tiles; say so instead of keeping truncated
+            # boxes silently.
+            if raster_bounds is None:
+                edge_suppression_warnings.append(
+                    "Tile-edge suppression skipped: raster bounds are missing or could not be "
+                    f"reprojected from {manifest_crs} to EPSG:4326."
+                )
+            elif tiles_without_edge_tolerance:
+                edge_suppression_warnings.append(
+                    "Tile-edge suppression skipped for tiles whose bounds or pixel window could not be "
+                    f"resolved in EPSG:4326: {tiles_without_edge_tolerance[:20]}"
+                )
+            for warning in edge_suppression_warnings:
+                logger.warning(
+                    "detection_tile_edge_suppression_incomplete analysis_run_id=%s %s",
+                    analysis_run.id,
+                    warning,
+                )
             edge_filtered_candidates = DetectionService._drop_tile_edge_truncations(
                 candidates,
                 raster_bounds=raster_bounds,
@@ -1083,9 +1148,13 @@ class DetectionService:
         for detection in persisted:
             db.refresh(detection)
         return persisted, {
+            "configured_device": settings.yolo_device,
+            "prediction_device": prediction_device,
+            "cuda_required": settings.yolo_require_cuda,
             "raw_detection_count": len(candidates),
             "suppressed_detection_count": len(candidates) - len(filtered_candidates),
             "tile_edge_truncated_count": len(candidates) - len(edge_filtered_candidates),
+            "tile_edge_suppression_warnings": edge_suppression_warnings,
             "duplicate_iou_threshold": float(settings.yolo_duplicate_iou_threshold),
             "containment_suppression_threshold": float(settings.yolo_containment_nms_threshold),
             "tile_manifest_binding": manifest_binding,
@@ -1284,6 +1353,7 @@ class DetectionService:
             projected = shapely_transform(transformer.transform, shapely_box(left, bottom, right, top))
             return projected.bounds
         except Exception:
+            logger.warning("Bounds reprojection from %s to EPSG:4326 failed", crs, exc_info=True)
             return None
 
     @staticmethod

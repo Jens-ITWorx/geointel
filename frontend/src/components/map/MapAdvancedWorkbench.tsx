@@ -10,6 +10,7 @@ import { coverageStatusLabel, coverageZoneLabel } from './mapWorkspaceThemes'
 import type { MapWorkspaceProps } from './mapWorkspaceProps'
 
 import type { MapWorkspaceViewModel } from './useMapWorkspaceViewModel'
+import { StatusNotice } from '../status/StatusNotice'
 
 interface MapAdvancedWorkbenchProps {
   props: MapWorkspaceProps
@@ -205,7 +206,6 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
     selectDataTheme,
     selectedAreaBbox,
     selectedAreaSquareMetres,
-    selectedDensity,
     selectedDhmvProductKey,
     selectedFeatureBbox,
     selectedFloodHazardProductKey,
@@ -470,7 +470,7 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
           <div>
             <span>Kaartbewijs kwaliteitscontrole</span>
             <strong>{qualityEvidenceGeoJson ? `${qualityEvidenceFeatureCount} bewaarde objecten` : 'Niet geladen'}</strong>
-            {qualityEvidenceError ? <p className="error">{qualityEvidenceError}</p> : null}
+            {qualityEvidenceError ? <StatusNotice kind="error" variant="inline" message={qualityEvidenceError} /> : null}
             {qualityEvidenceWarnings.length > 0 ? (
               <p className="muted">
                 {qualityEvidenceWarnings.length} {qualityEvidenceWarnings.length === 1 ? 'bewijsverwijzing kon' : 'bewijsverwijzingen konden'} niet worden teruggevonden.
@@ -492,9 +492,13 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
       ) : null}
 
       {!mapFeatureCollection && !viewportVectorEnabled ? (
-        <div className="empty-state map-empty-state">
-          <strong>Geen actieve vector- of resultaatlaag</strong>
-          <p>Open een databron, beeldanalyse, segmentatie of veranderingsresultaat om het hier te tekenen.</p>
+        <StatusNotice
+          kind="empty"
+          variant="plain"
+          className="empty-state map-empty-state"
+          title="Geen actieve vector- of resultaatlaag"
+          message="Open een databron, beeldanalyse, segmentatie of veranderingsresultaat om het hier te tekenen."
+        >
           {availableMapDatasets.length > 0 ? (
             <>
               <p className="eyebrow">Open een beschikbare vectorlaag</p>
@@ -510,7 +514,7 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
           ) : (
             <p className="muted">Nog geen gebruiksklare vectorlagen beschikbaar. Voeg eerst een vectorbestand toe.</p>
           )}
-        </div>
+        </StatusNotice>
       ) : null}
 
       {mapSelectionBbox ? (
@@ -526,7 +530,7 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
             </div>
             {coverageLoading ? <span className="count-pill">controleren</span> : null}
           </div>
-          {coverageError ? <p className="error" role="alert">{coverageError}</p> : null}
+          {coverageError ? <StatusNotice kind="error" variant="inline" message={coverageError} /> : null}
           {coverageDurationMs !== null ? (
             <p
               className={coverageBudgetExceeded
@@ -544,13 +548,13 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
                 {coverage.intersected_zones.map((zone) => (
                   <span key={zone}>{coverageZoneLabel(zone)}</span>
                 ))}
-                {coverage.outside_supported_scope ? <span className="coverage-zone-warning">deels buiten scope</span> : null}
+                {coverage.outside_supported_scope ? <span className="coverage-zone-warning">buiten de bronbegrenzing</span> : null}
               </div>
               <div className="coverage-active-theme-grid">
                 {activeCoverageItems.map((item) => (
                   <div className={`coverage-status-item coverage-status-${item.status}`} key={`${item.zone}:${item.theme}`}>
                     <span>{coverageZoneLabel(item.zone)}</span>
-                    <strong>{coverageStatusLabel(item.status)}</strong>
+                    <strong>{coverageStatusLabel(item)}</strong>
                     <small>{item.source_names.join(', ') || 'Geen broncontract'}</small>
                   </div>
                 ))}
@@ -560,7 +564,7 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
               </div>
               <div className="coverage-summary-row" aria-label="Samenvatting van alle themas">
                 <span>{coverageCounts.operational} beschikbaar</span>
-                <span>{coverageCounts.partial} gedeeltelijk</span>
+                <span>{coverageCounts.partial} nog niet volledig gedekt</span>
                 <span>{coverageCounts.not_configured} niet gekoppeld</span>
                 <span>{coverageCounts.unsupported} niet ondersteund</span>
               </div>
@@ -615,7 +619,7 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
               className="secondary-action"
               disabled={!selectedAreaBbox}
               type="button"
-              onClick={() => setSelectionBbox(selectedAreaBbox)}
+              onClick={() => setSelectionBbox(selectedAreaBbox, selectedMapArea?.id)}
             >
               Begrenzing werkgebied gebruiken
             </button>
@@ -628,7 +632,7 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
               Begrenzing kaartlaag gebruiken
             </button>
           </div>
-          {mapSelectionError ? <p className="error">{mapSelectionError}</p> : null}
+          {mapSelectionError ? <StatusNotice kind="error" variant="inline" message={mapSelectionError} /> : null}
           {derivedDatasetWritesEnabled ? <div className="guided-gis-flow" aria-label="Begeleide operationele GIS-werkstroom">
             <div className="guided-gis-steps">
               <div className={selectedMapDataset ? 'complete' : ''}>
@@ -740,10 +744,10 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
                 Kaartbewijs openen
               </button>
             </div>
-            {selectionDatasetError ? <p className="error">{selectionDatasetError}</p> : null}
-            {selectionExportError ? <p className="error">{selectionExportError}</p> : null}
-            {mapSelectionQaError ? <p className="error">{mapSelectionQaError}</p> : null}
-            {fullWorkflowError ? <p className="error">{fullWorkflowError}</p> : null}
+            {selectionDatasetError ? <StatusNotice kind="error" variant="inline" message={selectionDatasetError} /> : null}
+            {selectionExportError ? <StatusNotice kind="error" variant="inline" message={selectionExportError} /> : null}
+            {mapSelectionQaError ? <StatusNotice kind="error" variant="inline" message={mapSelectionQaError} /> : null}
+            {fullWorkflowError ? <StatusNotice kind="error" variant="inline" message={fullWorkflowError} /> : null}
           </div> : (
             <p className="geo-data-notice" role="note">
               U kunt selecties analyseren, controleren en downloaden. Nieuwe databronnen en afgeleide lagen worden alleen door een operator bewaard.
@@ -820,7 +824,7 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
               className="secondary-action"
               disabled={!selectedAreaBbox}
               type="button"
-              onClick={() => setSelectionBbox(selectedAreaBbox)}
+              onClick={() => setSelectionBbox(selectedAreaBbox, selectedMapArea?.id)}
             >
               Begrenzing van werkgebied gebruiken
             </button>
@@ -839,7 +843,7 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
               Gebied wissen
             </button>
           </div>
-          {mapSelectionError ? <p className="error">{mapSelectionError}</p> : null}
+          {mapSelectionError ? <StatusNotice kind="error" variant="inline" message={mapSelectionError} /> : null}
           {mapSelectionResult ? (
             <div className="bbox-selection-result" aria-label="Resultaat van de gebiedsselectie">
               <div className="feature-extract-grid">
@@ -884,11 +888,11 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
                   {selectionDatasetSaving ? 'Resultaatlaag bewaren...' : 'Als resultaatlaag bewaren'}
                 </button> : null}
               </div>
-              {selectionExportError ? <p className="error">{selectionExportError}</p> : null}
+              {selectionExportError ? <StatusNotice kind="error" variant="inline" message={selectionExportError} /> : null}
               {latestSelectionExportPath ? (
                 <p className="muted">De geselecteerde download is bewaard.</p>
               ) : null}
-              {selectionDatasetError ? <p className="error">{selectionDatasetError}</p> : null}
+              {selectionDatasetError ? <StatusNotice kind="error" variant="inline" message={selectionDatasetError} /> : null}
               {latestSelectionDatasetName ? (
                 <p className="muted">Bewaarde afgeleide laag: {latestSelectionDatasetName}</p>
               ) : null}
@@ -917,7 +921,7 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
                   >
                     {mapSelectionQaRunning ? 'Kwaliteit controleren...' : 'Bewaarde laag controleren'}
                   </button>
-                  {mapSelectionQaError ? <p className="error">{mapSelectionQaError}</p> : null}
+                  {mapSelectionQaError ? <StatusNotice kind="error" variant="inline" message={mapSelectionQaError} /> : null}
                   {mapSelectionQaResult ? (
                     <div className="map-selection-qa-evidence" aria-label="Kwaliteitsresultaat van de kaartselectie">
                       <div className="panel-title-row">
@@ -1107,10 +1111,13 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
               )}
             </>
           ) : (
-            <div className="feature-extract-empty">
-              <strong>Geen object geselecteerd</strong>
-              <p>Klik op een zichtbaar kaartobject om de eigenschappen en GeoJSON te bekijken.</p>
-            </div>
+            <StatusNotice
+              kind="empty"
+              variant="plain"
+              className="feature-extract-empty"
+              title="Geen object geselecteerd"
+              message="Klik op een zichtbaar kaartobject om de eigenschappen en GeoJSON te bekijken."
+            />
           )}
         </div>
         <div className="feature-inspector">

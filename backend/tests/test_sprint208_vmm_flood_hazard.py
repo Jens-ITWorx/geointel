@@ -5,28 +5,26 @@ from uuid import uuid4
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
-from pyproj import Transformer
-from rasterio.io import MemoryFile
-from rasterio.transform import from_origin
-from shapely.geometry import box
-
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.session import get_db
 from app.main import app
 from app.models import Dataset, Job, Project
+from app.schemas.assistant import AssistantQueryRequest
 from app.schemas.flood_hazard import (
     FloodHazardAcquireRequest,
     FloodHazardPartitionSelectionRequest,
     FloodHazardSelectionRequest,
 )
-from app.schemas.assistant import AssistantQueryRequest
-from app.services.geo_assistant_service import GeoAssistantService
 from app.services.flood_hazard_acquisition_service import FloodHazardAcquisitionService
 from app.services.flood_hazard_analysis_service import FloodHazardAnalysisService
+from app.services.geo_assistant_service import GeoAssistantService
+from fastapi.testclient import TestClient
+from pyproj import Transformer
+from rasterio.io import MemoryFile
+from rasterio.transform import from_origin
+from shapely.geometry import box
 from tests.frontend_contract import read_map_workspace
-
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -187,6 +185,15 @@ def test_flood_hazard_tiles_stay_below_the_observed_vmm_coverage_limit() -> None
         <= 1_000_000
         for min_x, min_y, max_x, max_y in tiles
     )
+
+
+def test_flood_hazard_small_rectangle_requests_whole_vmm_grid_cells() -> None:
+    payload = FloodHazardAcquireRequest(bbox={
+        "min_x": 5.109, "min_y": 51.183, "max_x": 5.112, "max_y": 51.185, "crs": "EPSG:4326",
+    })
+    prepared = FloodHazardAcquisitionService._prepared_request(payload, Settings(_env_file=None))
+    assert FloodHazardAcquisitionService._tile_bounds(prepared) == [(201755.0, 208370.0, 201970.0, 208595.0)]
+    assert (prepared["width"], prepared["height"]) == (43, 45)
 
 
 def test_flood_hazard_mosaic_harmonizes_only_bounded_wcs_edge_grid_rounding() -> None:
@@ -554,7 +561,7 @@ def test_flood_hazard_runtime_contract_is_packaged() -> None:
     assert "/datasets/flood-hazard/acquire" in operator
     assert "/raster/flood-hazard/select" in operator
     assert "concurrent_flood_volume_m3" in operator
-    assert "py_compile scripts/provision_mol_flood_hazards.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "COPY scripts/provision_mol_flood_hazards.py" in dockerfile
     assert "Overstromingsscenario" in frontend
     assert "floodHazardImageUrl" in frontend

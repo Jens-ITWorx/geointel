@@ -111,10 +111,14 @@ class BathymetrySourceProbeRead(BaseModel):
     limitation_message: str
 
 
-class MdkBathymetryAcquireRequest(BaseModel):
+class MarineBathymetryAcquireRequest(BaseModel):
     bbox: VectorSelectionBBox
     area_id: UUID | None = None
     force_refresh: bool = False
+
+
+class MdkBathymetryAcquireRequest(MarineBathymetryAcquireRequest):
+    pass
 
 
 class MdkBathymetryAcquisitionResult(BaseModel):

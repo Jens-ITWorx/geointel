@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { chromium } from 'playwright'
@@ -76,7 +76,16 @@ async function prepareAuditSession(page, baseUrl) {
     'UX audit needs an authenticated session or enabled guest access',
   )
 
-  const guestResponse = await page.request.post(`${baseUrl}/api/v1/auth/guest`)
+  // Guest logins are rate limited per client (three per minute by default)
+  // and the audit opens a fresh context per viewport; honour the advertised
+  // retry delay instead of failing on the limiter.
+  let guestResponse = await page.request.post(`${baseUrl}/api/v1/auth/guest`)
+  for (let attempt = 0; guestResponse.status() === 429 && attempt < 3; attempt += 1) {
+    const details = (await guestResponse.json().catch(() => ({})))?.details
+    const waitSeconds = Math.min(Math.max(Number(details?.retry_after_seconds) || 20, 1), 70)
+    await page.waitForTimeout(waitSeconds * 1000)
+    guestResponse = await page.request.post(`${baseUrl}/api/v1/auth/guest`)
+  }
   assert(guestResponse.ok(), `Guest audit session failed with HTTP ${guestResponse.status()}`)
   const guestEnvelope = await guestResponse.json()
   return guestEnvelope?.data
@@ -110,7 +119,7 @@ async function layoutEvidence(page) {
       live_analysis_journey: rect('.live-analysis-journey'),
       main: main ? { left: main.left, right: main.right, width: main.width } : null,
       map: map ? { left: map.left, right: map.right, width: map.width, height: map.height } : null,
-      theme: theme ? { left: theme.left, right: theme.right, width: theme.width } : null,
+      theme: theme ? { top: theme.top, bottom: theme.bottom, left: theme.left, right: theme.right, width: theme.width } : null,
       theme_list: themeList ? { top: themeList.top, bottom: themeList.bottom, height: themeList.height } : null,
       first_theme: firstTheme ? { top: firstTheme.top, bottom: firstTheme.bottom, height: firstTheme.height } : null,
       source_summary: sourceSummary ? { top: sourceSummary.top, bottom: sourceSummary.bottom, height: sourceSummary.height } : null,
@@ -185,11 +194,21 @@ async function runViewport(browser, baseUrl, outputDir, viewport) {
   try {
     const auditSession = await prepareAuditSession(page, baseUrl)
     const startedAt = Date.now()
-    await page.goto(baseUrl, { waitUntil: 'networkidle', timeout: 60_000 })
-    await page.getByTestId('map-workspace').waitFor({ state: 'visible', timeout: 30_000 })
+    // MapLibre can keep fetching background tiles after the workspace is interactive.
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+    await page.locator('[data-testid="map-workspace"][aria-busy="false"]').waitFor({ state: 'visible', timeout: 30_000 })
+    await page.getByRole('status').filter({ hasText: /is geladen met [1-9]\d* databronnen/ }).first()
+      .waitFor({ state: 'attached', timeout: 30_000 })
     const readyMs = Date.now() - startedAt
     await auditInteractiveNames(page, `${viewport.width}px map explorer`)
     if (auditSession?.role === 'guest') {
+      // Theme availability resolves asynchronously after the map shell is
+      // visible; wait for it instead of sampling the initial loading state.
+      await page
+        .locator('.geo-theme-option:not([disabled])', { hasText: 'Op aanvraag' })
+        .first()
+        .waitFor({ state: 'visible', timeout: 30_000 })
+        .catch(() => {})
       const exposedAcquisitionActions = await page.locator('.geo-theme-option').evaluateAll((buttons) => buttons
         .filter((button) => button.textContent?.includes('Op aanvraag') && !button.disabled)
         .map((button) => button.textContent?.trim() || ''))
@@ -247,6 +266,18 @@ async function runViewport(browser, baseUrl, outputDir, viewport) {
     await evolutionTab.press('ArrowLeft')
     assert.equal(await currentTab.getAttribute('aria-selected'), 'true')
 
+    if (viewport.width === 390) {
+      await page.getByRole('button', { name: 'Naar thema’s' }).press('Enter')
+      const heading = page.getByRole('heading', { name: 'Kies thema’s' })
+      assert(await heading.evaluate((element) => element === document.activeElement))
+      await page.getByPlaceholder('Zoek thema’s').fill('geen overeenkomend thema')
+      await page.getByRole('button', { name: 'Toon alle thema’s' }).press('Enter')
+      assert.equal(await page.getByPlaceholder('Zoek thema’s').inputValue(), '')
+      await page.getByRole('button', { name: 'Naar kaart' }).press('Enter')
+      const mapRegion = page.getByRole('region', { name: 'Kaartselectie' })
+      assert(await mapRegion.evaluate((element) => element === document.activeElement))
+    }
+
     const coordinateSelection = page.locator('.geo-coordinate-selection')
     await coordinateSelection.locator('summary').focus()
     await coordinateSelection.locator('summary').press('Enter')
@@ -255,6 +286,16 @@ async function runViewport(browser, baseUrl, outputDir, viewport) {
 
     const insightsToggle = page.getByRole('button', { name: 'Open inzichten' })
     await insightsToggle.click()
+    // The drawer slides in with a CSS transform transition; measure its final
+    // position, not a frame from the middle of the animation.
+    await page
+      .waitForFunction(() => {
+        const element = document.querySelector('#geo-explorer-results')
+        if (!element) return false
+        const transform = getComputedStyle(element).transform
+        return transform === 'none' || transform === 'matrix(1, 0, 0, 1, 0, 0)'
+      }, undefined, { timeout: 5_000 })
+      .catch(() => {})
     const openDrawer = await page.locator('#geo-explorer-results').evaluate((element) => {
       const bounds = element.getBoundingClientRect()
       return { left: bounds.left, right: bounds.right, width: bounds.width, expanded: element.getAttribute('aria-hidden') }
@@ -262,6 +303,11 @@ async function runViewport(browser, baseUrl, outputDir, viewport) {
     assert(openDrawer.left < viewport.width - 100, 'Explicitly opened insights drawer remains off-screen')
     assert(openDrawer.right <= viewport.width + 1, 'Explicitly opened insights drawer exceeds the viewport')
     assert.equal(openDrawer.expanded, 'false')
+    const insightsHeading = page.getByRole('heading', { name: 'Inzichten', exact: true })
+    assert(await insightsHeading.evaluate((element) => element === document.activeElement))
+    await insightsHeading.press('Escape')
+    assert(await insightsToggle.evaluate((element) => element === document.activeElement))
+    await insightsToggle.press('Enter')
     await page.getByRole('button', { name: 'Sluit inzichten' }).click()
 
     const themeToggle = page.locator('.workbench-theme-toggle')
@@ -281,9 +327,13 @@ async function runViewport(browser, baseUrl, outputDir, viewport) {
     await page.keyboard.press('Enter')
     assert.equal(await page.locator('#workspace-main').evaluate((element) => document.activeElement === element), true)
     await page.waitForTimeout(200)
+    const persistedSelection = viewport.width === 1366 && auditSession?.role === 'guest'
+      ? await auditPersistedDemoSelection(page, baseUrl, auditSession.guest_project_id)
+      : null
     return {
       viewport,
       ready_ms: readyMs,
+      persisted_selection: persistedSelection,
       layout,
       clipped_navigation_labels: clippedNavigationLabels,
       console_errors: consoleErrors,
@@ -291,6 +341,89 @@ async function runViewport(browser, baseUrl, outputDir, viewport) {
     }
   } finally {
     await page.close()
+  }
+}
+
+async function auditPersistedDemoSelection(page, baseUrl, projectId) {
+  const areaResponse = await page.request.get(`${baseUrl}/api/v1/projects/${projectId}/areas?limit=200`)
+  assert(areaResponse.ok(), 'Could not load the signed demo project areas')
+  const areas = (await areaResponse.json()).data.items
+  const area = areas.find((item) => item.name === 'Demo AOI - Geel buildings')
+  assert(area, 'The saved Geel demo area is missing')
+  const { type, coordinates } = area.geometry
+  assert(['Polygon', 'MultiPolygon'].includes(type), 'The demo area must be polygonal')
+  const points = coordinates.flat(type === 'MultiPolygon' ? 2 : 1)
+  const xs = points.map(([x]) => x)
+  const ys = points.map(([, y]) => y)
+  const bbox = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+
+  const theme = page.locator('.geo-theme-option').filter({ hasText: /^Bebouwing/ })
+  assert.match(await theme.innerText(), /Lokaal beschikbaar/)
+  if (await theme.getAttribute('aria-pressed') !== 'true') await theme.click()
+  const coordinateSelection = page.locator('.geo-coordinate-selection')
+  await coordinateSelection.locator('summary').click()
+  for (const [index, label] of ['West', 'Zuid', 'Oost', 'Noord'].entries()) {
+    await coordinateSelection.getByLabel(label, { exact: true }).fill(String(bbox[index]))
+  }
+  const coverageStartedAt = Date.now()
+  const [coverageResponse] = await Promise.all([
+    page.waitForResponse((item) => {
+      if (!item.url().endsWith('/external/coverage/resolve')) return false
+      const extent = item.request().postDataJSON()?.bbox
+      return extent && [extent.minx, extent.miny, extent.maxx, extent.maxy]
+        .every((value, index) => Math.abs(value - bbox[index]) < 1e-7)
+    }),
+    coordinateSelection.getByRole('button', { name: 'Gebruik coördinaten' }).click(),
+  ])
+  assert(coverageResponse.ok(), `Geel coverage returned HTTP ${coverageResponse.status()}`)
+  await coverageResponse.finished()
+  const coverageMs = Date.now() - coverageStartedAt
+
+  const analyze = page.getByRole('button', { name: 'Analyseer selectie', exact: true }).first()
+  const startedAt = Date.now()
+  const [response] = await Promise.all([
+    page.waitForResponse((item) => item.url().endsWith('/vector/select') && item.request().method() === 'POST'),
+    analyze.click(),
+  ])
+  assert(response.ok(), `Persisted demo selection returned HTTP ${response.status()}`)
+  const result = (await response.json()).data
+  assert(result.total_feature_count > 0, 'The saved Geel selection returned no measured features')
+  const status = page.getByRole('status').filter({ hasText: /Selectie geanalyseerd in/ }).last()
+  await status.waitFor({ state: 'visible' })
+  const visibleMs = Date.now() - startedAt
+  const statusText = await status.innerText()
+  const ax = await page.context().newCDPSession(page)
+  let liveStatus
+  try {
+    const { nodes } = await ax.send('Accessibility.getFullAXTree')
+    const byId = new Map(nodes.map((node) => [node.nodeId, node]))
+    let node = nodes.find((item) => item.role?.value === 'StaticText' && item.name?.value.includes('Selectie geanalyseerd in'))
+    while (node && node.role?.value !== 'status') node = byId.get(node.parentId)
+    liveStatus = node?.properties?.find((property) => property.name === 'live')?.value.value
+    assert.equal(liveStatus, 'polite', 'The measured selection must reach a polite live status in the accessibility tree')
+  } finally {
+    await ax.detach()
+  }
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download GeoJSON', exact: true }).click(),
+  ])
+  const geojson = JSON.parse(await readFile(await download.path(), 'utf8'))
+  assert.equal(geojson.type, 'FeatureCollection')
+  assert.equal(geojson.features.length, result.feature_count)
+  return {
+    area_id: area.id,
+    dataset_id: new URL(response.url()).pathname.split('/').at(-3),
+    total_features: result.total_feature_count,
+    downloaded_features: geojson.features.length,
+    coverage_ms: coverageMs,
+    coverage_budget_ms: 4_000,
+    coverage_within_budget: coverageMs <= 4_000,
+    click_to_visible_ms: visibleMs,
+    selection_budget_ms: 15_000,
+    within_budget: visibleMs <= 15_000,
+    status_text: statusText,
+    accessibility_live_status: liveStatus,
   }
 }
 

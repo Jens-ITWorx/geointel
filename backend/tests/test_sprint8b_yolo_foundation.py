@@ -750,6 +750,8 @@ def test_yolo_run_suppresses_cross_tile_duplicate_detections(tmp_path: Path) -> 
     assert detections[0].confidence == 0.91
     assert detections[0].source_tile_path.endswith("tile_0001.tif")
     assert runs[0].result_json["raw_detection_count"] == 2
+    assert runs[0].result_json["configured_device"] == settings.yolo_device
+    assert runs[0].result_json["prediction_device"] is None
     assert runs[0].result_json["suppressed_detection_count"] == 1
     assert runs[0].result_json["duplicate_iou_threshold"] == 0.5
 

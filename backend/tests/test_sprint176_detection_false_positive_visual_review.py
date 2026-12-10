@@ -262,8 +262,8 @@ def test_false_positive_visual_review_is_stratified_and_requires_manual_decision
     )
     assert renderer.exists()
     assert validator.exists()
-    assert "py_compile scripts/render_detection_false_positive_review_contact_sheets.py" in readiness
-    assert "py_compile scripts/validate_detection_false_positive_review_decisions.py" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
+    assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "COPY scripts/render_detection_false_positive_review_contact_sheets.py" in dockerfile
     assert "COPY scripts/validate_detection_false_positive_review_decisions.py" in dockerfile
 

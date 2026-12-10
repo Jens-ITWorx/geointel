@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from tests.frontend_contract import read_feature
+from tests.frontend_contract import read_feature, read_frontend_styles
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,7 +15,8 @@ def test_workbench_uses_grouped_navigation_and_optional_inspector() -> None:
     app = read_feature("shell")
     inspector = read_feature("shell")
 
-    assert "import './styles/premium.css'" in app
+    # PR #19 folded premium.css into app.css, which the workbench still imports.
+    assert "import './styles/app.css'" in app
     assert "const workspaceNavGroups" in app
     assert "['map', 'data']" in app
     assert "['analysis', 'ai']" in app
@@ -31,7 +32,7 @@ def test_data_creation_forms_are_progressively_disclosed() -> None:
     project = read("frontend/src/components/project/ProjectPanel.tsx")
     area = read("frontend/src/components/project/AreaPanel.tsx")
     dataset = read_feature("datasets")
-    css = read("frontend/src/styles/premium.css")
+    css = read_frontend_styles()
 
     assert '<details className="data-panel-form-block technical-management-block">' in project
     assert '<summary>Geavanceerd projectbeheer</summary>' in project
@@ -46,7 +47,7 @@ def test_data_creation_forms_are_progressively_disclosed() -> None:
 
 def test_map_prioritizes_controls_map_and_collapsed_diagnostics() -> None:
     map_workspace = read_feature("map_workspace")
-    css = read("frontend/src/styles/premium.css")
+    css = read_frontend_styles()
 
     control_index = map_workspace.index('className="map-control-surface"')
     map_index = map_workspace.index('className="map-frame-surface"')
@@ -68,7 +69,7 @@ def test_ai_workspaces_prioritize_runs_and_collapse_registry_detail() -> None:
         )
     )
     segmentation = read_feature("segmentation")
-    css = read("frontend/src/styles/premium.css")
+    css = read_frontend_styles()
 
     assert '<details className="ai-lab-model-surface" aria-label="Technische modelmogelijkheden">' in detection
     assert '<details className="ai-lab-model-surface" aria-label="Technische YOLO-runtimecontrole">' in detection
@@ -79,13 +80,17 @@ def test_ai_workspaces_prioritize_runs_and_collapse_registry_detail() -> None:
 
 
 def test_mobile_shell_uses_full_width_main_and_horizontal_navigation() -> None:
-    css = read("frontend/src/styles/premium.css")
+    css = read_frontend_styles()
 
     assert "@media (max-width: 920px)" in css
     assert ".app-shell > header.workbench-topbar" in css
-    assert ".workbench-layout {\n    display: block;" in css
+    # The 920px `display: block` layout was always overridden by the later geointel-system
+    # grid (removed in PR #19); the single-column mobile layout now lives at 600px.
+    assert ".workbench-layout { display: block;" in css
     assert ".workbench-sidebar nav {\n    display: flex;" in css
     assert ".nav-group {\n    display: contents;" in css
-    assert ".workbench-inspector {\n    top: 0;\n    width: 100vw;" in css
+    # `width: 100vw` was always overridden by the later atlas 920px inspector width (removed in PR #19).
+    assert ".workbench-inspector {\n    top: 0;\n  }" in css
+    assert "width: min(24rem, 92vw);" in css
     assert "grid-auto-flow: column;" in css
     assert "overflow-x: auto;" in css

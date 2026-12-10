@@ -371,6 +371,7 @@ class DemoWorkflowService:
             reference_dataset_id=reference_dataset_id,
             iou_threshold=0.5,
             area_id=area_id,
+            demo_fixture_reference=True,
         )
         return QualityService.persist_quality_check(
             db=db,

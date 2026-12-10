@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
-from app.models import AoiOperation, AoiOperationPartition, AnalysisRun, Job
+from app.models import AnalysisRun, AoiOperation, AoiOperationPartition, Job
 from app.services.runtime_reconciliation_service import RuntimeReconciliationService
 
 
@@ -65,3 +65,65 @@ def test_startup_reconciliation_is_enabled_only_in_all_in_one_runtime() -> None:
         'GEOINTEL_RECONCILE_INTERRUPTED_RUNS_ON_STARTUP:-true'
         in start_script
     )
+
+
+def test_reconciliation_preserves_managed_aoi_attempts_and_linked_jobs() -> None:
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+
+    with Session(create_engine("sqlite://")) as db:
+        for statement in (
+            "CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT, finished_at TEXT, error_message TEXT)",
+            "CREATE TABLE analysis_runs (id TEXT PRIMARY KEY, status TEXT, finished_at TEXT, error_message TEXT)",
+            "CREATE TABLE aoi_operations (id TEXT PRIMARY KEY, status TEXT, plan_json JSON, updated_at TEXT)",
+            (
+                "CREATE TABLE aoi_operation_partitions (id TEXT PRIMARY KEY, operation_id TEXT, child_job_id TEXT, "
+                "status TEXT, attempt_count INT, max_attempts INT, started_at TEXT, finished_at TEXT, "
+                "error_message TEXT, updated_at TEXT)"
+            ),
+        ):
+            db.execute(text(statement))
+        db.execute(text("INSERT INTO aoi_operations (id, status, plan_json) VALUES (:id, :status, :plan)"), [
+            {"id": "managed", "status": "running", "plan": '{"publish_vector_layer": true}'},
+            {"id": "replayable", "status": "running", "plan": '{"acquisition_resume_key": "key"}'},
+            {"id": "ordinary", "status": "running", "plan": "{}"},
+        ])
+        for table, identifiers in (
+            ("jobs", ("managed-job", "replayable-job", "ordinary-job", "independent-job")),
+            ("analysis_runs", ("analysis",)),
+        ):
+            db.execute(text(f"INSERT INTO {table} (id, status) VALUES (:id, 'running')"), [
+                {"id": identifier} for identifier in identifiers
+            ])
+        db.execute(text(
+            "INSERT INTO aoi_operation_partitions (id, operation_id, child_job_id, status, attempt_count, max_attempts) "
+            "VALUES (:id, :operation, :job, :status, :attempts, 2)"
+        ), [
+            {"id": "managed-running", "operation": "managed", "job": "managed-job", "status": "running", "attempts": 2},
+            {"id": "replayable-running", "operation": "replayable", "job": "replayable-job", "status": "running", "attempts": 2},
+            {"id": "managed-queued", "operation": "managed", "job": None, "status": "queued", "attempts": 0},
+            {"id": "ordinary-running", "operation": "ordinary", "job": "ordinary-job", "status": "running", "attempts": 1},
+            {"id": "ordinary-exhausted", "operation": "ordinary", "job": None, "status": "running", "attempts": 2},
+        ])
+        db.commit()
+        result = RuntimeReconciliationService.reconcile(db)
+
+        assert result.interrupted_jobs == 2
+        assert result.interrupted_analysis_runs == 1
+        assert result.resumed_aoi_partitions == 1
+        assert result.exhausted_aoi_partitions == 1
+        assert db.execute(text(
+            "SELECT status, finished_at, error_message FROM jobs WHERE id = 'managed-job'"
+        )).one() == ("running", None, None)
+        assert dict(db.execute(text("SELECT id, status FROM aoi_operations")).all()) == {
+            "managed": "running", "replayable": "running", "ordinary": "queued",
+        }
+        assert db.execute(text(
+            "SELECT status, attempt_count, error_message FROM aoi_operation_partitions WHERE id = 'managed-running'"
+        )).one() == ("running", 2, None)
+        assert db.execute(text(
+            "SELECT status, attempt_count, error_message FROM aoi_operation_partitions WHERE id = 'replayable-running'"
+        )).one() == ("running", 2, None)
+        assert db.execute(text(
+            "SELECT status, finished_at, error_message FROM jobs WHERE id = 'replayable-job'"
+        )).one() == ("running", None, None)
