@@ -2025,7 +2025,7 @@ Useful overrides:
 ```bash
 REMOTE_HOST=root@192.0.2.10
 REMOTE_PATH=/mnt/user/appdata/geointel
-REMOTE_REPO=gitea-widefrog:NuklearRabbit/geointel.git
+REMOTE_REPO=gitea:example/geointel.git
 FRONTEND_URL=http://192.0.2.10:1202
 ```
 
