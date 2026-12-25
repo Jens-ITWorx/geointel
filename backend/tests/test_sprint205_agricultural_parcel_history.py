@@ -270,7 +270,7 @@ def test_operator_uses_canonical_upload_and_is_packaged_for_runtime() -> None:
     assert "INSERT INTO vector_features" not in operator
     assert "geo.api.vlaanderen.be/Landbgebrperc" not in operator
     assert '"provision_agricultural_parcel_history.py"' in service
-    assert "COPY scripts/provision_agricultural_parcel_history.py" in dockerfile
+    assert " scripts/provision_agricultural_parcel_history.py \\\n" in dockerfile
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "id: 'agriculture'" in map_workspace
     assert "Landbouwgebruikspercelen" in source_catalog

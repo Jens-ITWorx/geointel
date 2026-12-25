@@ -12,6 +12,7 @@ from app.core.config import Settings
 from app.services.authentik_oidc_service import (
     MAX_OIDC_JSON_BYTES,
     AuthentikOidcService,
+    OidcRejection,
 )
 
 
@@ -143,8 +144,9 @@ def test_finish_verifies_signature_nonce_and_exact_allowed_email(
         algorithm="RS256",
         headers={"kid": "operator-key"},
     )
-    with pytest.raises(ValueError, match="not authorized"):
+    with pytest.raises(OidcRejection, match="not authorized") as rejected:
         service.finish(code="authorization-code", state=state, flow_cookie=flow_cookie)
+    assert rejected.value.category == "operator_mismatch"
     with pytest.raises(ValueError, match="state mismatch"):
         service.finish(
             code="authorization-code",

@@ -13,7 +13,7 @@ class FixtureProvider(BaseReferenceProvider):
             supported_geometry_types=["Point", "MultiPoint", "LineString", "MultiLineString", "Polygon", "MultiPolygon"],
             supported_query_modes=["fixture"],
             fetch_signature="tests/fixtures and demo fixture upload flow",
-            limitation_message="Fixture provider represents local test/demo fixtures only.",
+            limitation_message="Deze bron bevat alleen lokale test- en demogegevens.",
             attribution="GeoIntel local fixtures",
             license_note="Fixtures are for local development and tests; do not present them as official data.",
             configured=True,

@@ -82,7 +82,7 @@ class GrbRefreshPlanService:
                 status_code=400,
             )
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
 
         generated_at = now or datetime.now(timezone.utc)
         catalog = SourceCatalogProbeService.audit_project(db, project_id, force=refresh_catalog)

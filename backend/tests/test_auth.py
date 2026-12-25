@@ -279,7 +279,7 @@ def test_guest_coverage_previews_keep_the_analysis_budget_available(monkeypatch)
         created=False,
     )
     monkeypatch.setattr(DemoWorkflowService, "seed", staticmethod(lambda _db: demo))
-    monkeypatch.setenv("GEOINTEL_GUEST_COMPUTE_REQUESTS_PER_MINUTE", "1")
+    monkeypatch.setenv("GEOINTEL_GUEST_READ_REQUESTS_PER_MINUTE", "1")
     monkeypatch.setenv("GEOINTEL_GUEST_COVERAGE_REQUESTS_PER_MINUTE", "6")
     client = auth_client(monkeypatch, guest_access=True)
     client.app.dependency_overrides[get_db] = lambda: object()
@@ -316,6 +316,51 @@ def test_guest_coverage_previews_keep_the_analysis_budget_available(monkeypatch)
     limited_analysis = client.post(analysis_path, json={})
     assert limited_analysis.status_code == 429
     assert limited_analysis.json()["error"] == "GUEST_COMPUTE_RATE_LIMITED"
+
+
+def test_guest_budgets_pace_fetching_reading_and_heavy_work_apart(monkeypatch) -> None:
+    project_id = PUBLIC_DEMO_PROJECT_ID
+    monkeypatch.setattr(AuthService, "_guest_requests", {})
+    demo = DemoWorkflowResponse(
+        project_id=project_id,
+        area_id=uuid4(),
+        reference_dataset_id=uuid4(),
+        candidate_dataset_id=uuid4(),
+        raster_dataset_id=uuid4(),
+        quality_check_id=uuid4(),
+        metric_count=6,
+        status="ok",
+        message="Demo ready",
+        created=False,
+    )
+    monkeypatch.setattr(DemoWorkflowService, "seed", staticmethod(lambda _db: demo))
+    monkeypatch.setenv("GEOINTEL_GUEST_ACQUIRE_REQUESTS_PER_MINUTE", "2")
+    monkeypatch.setenv("GEOINTEL_GUEST_READ_REQUESTS_PER_MINUTE", "3")
+    monkeypatch.setenv("GEOINTEL_GUEST_COMPUTE_REQUESTS_PER_MINUTE", "1")
+    client = auth_client(monkeypatch, guest_access=True)
+    client.app.dependency_overrides[get_db] = lambda: object()
+    assert client.post("/api/v1/auth/guest").status_code == 200
+
+    base = f"/api/v1/projects/{project_id}/datasets"
+    acquire = f"{base}/official-vector/acquire"
+    read = f"{base}/{demo.candidate_dataset_id}/vector/select"
+    derive = f"{base}/{demo.candidate_dataset_id}/vector/select/derive"
+
+    # A heavy request spends only the general compute budget.
+    assert client.post(derive, json={}).status_code == 422
+    assert client.post(derive, json={}).status_code == 429
+    for _ in range(2):
+        assert client.post(acquire, json={}).status_code == 422
+    for _ in range(3):
+        assert client.post(read, json={}).status_code == 422
+
+    limited_acquire = client.post(acquire, json={})
+    limited_read = client.post(read, json={})
+    assert limited_acquire.status_code == 429
+    assert limited_acquire.json()["error"] == "GUEST_COMPUTE_RATE_LIMITED"
+    assert int(limited_acquire.headers["retry-after"]) > 0
+    assert limited_read.status_code == 429
+    assert limited_read.json()["error"] == "GUEST_COMPUTE_RATE_LIMITED"
 
 
 def test_guest_change_detection_binds_both_datasets_to_signed_demo_project(monkeypatch) -> None:
@@ -570,3 +615,24 @@ def test_unraid_runtime_carries_only_hashed_operator_credentials() -> None:
     assert 'GEOINTEL_AUTH_REQUIRE_HTTPS="${GEOINTEL_AUTH_REQUIRE_HTTPS:-true}"' in runner
     assert 'GEOINTEL_GUEST_ACCESS_ENABLED="${GEOINTEL_GUEST_ACCESS_ENABLED:-false}"' in runner
     assert "/api/v1/auth/session" in browser_smoke
+
+
+def test_unraid_runtime_joins_the_proxy_network_only_when_it_is_trusted() -> None:
+    """The proxy must reach GeoIntel from a trusted address, not the bridge gateway.
+
+    Through the published port a request arrives from the Docker bridge
+    gateway, which LAN clients share. When Docker's address pool lies outside
+    172.16.0.0/12 that gateway is untrusted and every operator sign-in fails
+    with AUTH_HTTPS_REQUIRED, even over HTTPS.
+    """
+
+    root = Path(__file__).resolve().parents[2]
+    runner = (root / "deploy/unraid/run-dockerman-container.sh").read_text(encoding="utf-8")
+    example = (root / "deploy/unraid/geointel.env.example").read_text(encoding="utf-8")
+
+    assert 'GEOINTEL_PROXY_NETWORK="${GEOINTEL_PROXY_NETWORK:-}"' in runner
+    assert 'docker network connect "$GEOINTEL_PROXY_NETWORK" geointel || exit 1' in runner
+    # The network is validated before the running container is replaced.
+    assert runner.index("validate_proxy_network\ninstall_dockerman_metadata") < runner.index("docker rm -f geointel")
+    assert "outside the trusted 172.16.0.0/12" in runner
+    assert "GEOINTEL_PROXY_NETWORK=" in example

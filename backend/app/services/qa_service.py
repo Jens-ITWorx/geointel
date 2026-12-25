@@ -34,15 +34,15 @@ class QaMatchEvidence:
 
 def _extract_crs_warnings(source_dataset: Dataset, reference_dataset: Dataset) -> list[str]:
     warnings: list[str] = []
-    for dataset, label in ((source_dataset, "candidate"), (reference_dataset, "reference")):
+    for dataset, label in ((source_dataset, "de kandidaatdataset"), (reference_dataset, "de referentiedataset")):
         metadata = dataset.metadata_json
         crs_assumed = None
         if isinstance(metadata, dict):
             crs_assumed = metadata.get("crs_assumed")
         if crs_assumed:
-            warnings.append(f"CRS assumption is weak for {label} dataset ({dataset.id}); geometry metrics are approximate")
+            warnings.append(f"Het coördinatenstelsel van {label} is aangenomen, niet bevestigd; geometrische maten zijn bij benadering.")
         if dataset.crs is None:
-            warnings.append(f"Missing CRS on {label} dataset ({dataset.id})")
+            warnings.append(f"Het coördinatenstelsel van {label} ontbreekt.")
     return warnings
 
 
@@ -53,7 +53,7 @@ class QaService:
     def _load_dataset_payload(db, dataset_id: UUID, *, expected_project_id: UUID | None = None) -> tuple[Dataset, dict[str, Any], list[tuple[dict[str, Any], BaseGeometry]]]:
         dataset = db.get(Dataset, dataset_id)
         if not dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         if expected_project_id is not None and dataset.project_id != expected_project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Dataset does not belong to this project", status_code=400)
         if dataset.dataset_type not in {"vector", "geojson"}:
@@ -96,7 +96,7 @@ class QaService:
             return None
         area = db.get(Area, area_id)
         if not area:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         if area.project_id != project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
         if area.id in dataset_ids:
@@ -195,7 +195,7 @@ class QaService:
             return QaMatchEvidence(
                 false_positives=len(source_supported),
                 false_negatives=len(reference_supported),
-                warnings=[f"Unsupported geometry types: {unsupported}"] if unsupported else [],
+                warnings=[f"Niet-ondersteunde geometrietypes: {unsupported}"] if unsupported else [],
                 unsupported=True,
                 false_positive_evidence=[
                     {"candidate_feature_id": QaService._feature_identifier(feature, "candidate", source_index)}
@@ -211,7 +211,7 @@ class QaService:
         unmatched_reference_indices = {
             index for index, (_, _, geometry) in enumerate(reference_supported) if geometry.area > 0
         }
-        evidence = QaMatchEvidence(warnings=[f"Unsupported geometry types: {unsupported}"] if unsupported else [], unsupported=bool(unsupported))
+        evidence = QaMatchEvidence(warnings=[f"Niet-ondersteunde geometrietypes: {unsupported}"] if unsupported else [], unsupported=bool(unsupported))
 
         for source_index, source_feature, source_geom in QaService._candidate_match_order(source_supported):
             source_feature_id = QaService._feature_identifier(source_feature, "candidate", source_index)

@@ -25,6 +25,7 @@ const DATASET_LABEL_BY_LAYER: Record<string, string> = {
 }
 
 const DATASET_SOURCE_LABELS: Record<string, string> = {
+  fixture: 'Testgegevens',
   department_omgeving_land_use: 'Departement Omgeving',
   agentschap_landbouw_zeevisserij_agricultural_parcels: 'Agentschap Landbouw en Zeevisserij',
   digitaal_vlaanderen_orthophoto: 'Digitaal Vlaanderen',
@@ -46,6 +47,9 @@ const DATASET_SOURCE_LABELS: Record<string, string> = {
   historical_landuse: 'Digitaal Vlaanderen',
   inbo_bwk_natura2000: 'INBO',
   statbel: 'Statbel',
+  rbins_msp_2026: 'KBIN · Marien ruimtelijk plan 2026',
+  rbins_marine_reporting_units: 'KBIN · Mariene rapportagezones',
+  ngi_adminvector: 'NGI · Administratieve grenzen',
   spw_natura_habitats: 'SPW · Geïnventariseerde Natura 2000-habitats',
   ngi_top10vector: 'Nationaal Geografisch Instituut · Top10Vector',
   vrbg: 'Digitaal Vlaanderen',
@@ -54,9 +58,15 @@ const DATASET_SOURCE_LABELS: Record<string, string> = {
   vmm_vha_bathymetry_profiles: 'VMM / Vlaamse Hydrografische Atlas',
   spw_bathymetry: 'Service public de Wallonie',
   spw_walous_land_cover: 'Service public de Wallonie',
+  digitaal_vlaanderen_land_cover: 'Digitaal Vlaanderen',
   spw_flood_hazard: 'Service public de Wallonie',
   department_omgeving_thematic_raster: 'Departement Omgeving',
   dov_soil_map: 'Databank Ondergrond Vlaanderen',
+}
+
+/** Display name of a registered source, or null when the source is unknown. */
+export function getSourceNameDisplayName(sourceName: string | null | undefined): string | null {
+  return sourceName ? DATASET_SOURCE_LABELS[sourceName.toLowerCase()] ?? null : null
 }
 
 export function getDatasetSourceDisplayName(dataset: DatasetCreateResponse): string {
@@ -98,6 +108,10 @@ export function getDatasetDisplayName(dataset: DatasetCreateResponse): string {
     const productName = dataset.source_metadata?.['product_display_name']
     return typeof productName === 'string' && productName.trim() ? productName : 'WALOUS landbedekking'
   }
+  if (dataset.source_name === 'digitaal_vlaanderen_land_cover') {
+    const productName = dataset.source_metadata?.['product_display_name']
+    return typeof productName === 'string' && productName.trim() ? productName : 'Bodembedekkingskaart Vlaanderen'
+  }
   const layer = (dataset.reference_layer_name ?? dataset.source_metadata?.layer_name ?? dataset.source_metadata?.layer_type ?? '')
     .toString()
     .toLowerCase()
@@ -132,6 +146,11 @@ export function formatDatasetDate(dataset: DatasetCreateResponse): string | null
     dataset.source_metadata?.['survey_period'],
   )
   if (period) return `opname ${period}`
+  if (dataset.temporal_granularity === 'year' || dataset.source_metadata?.['observation_date_precision'] === 'year') {
+    const year = [dataset.source_version, dataset.observed_at?.slice(0, 4)]
+      .find(value => value && /^\d{4}$/.test(value))
+    return year ? `jaargang ${year}` : null
+  }
 
   const timestamp = dataset.observed_at ?? dataset.valid_from ?? dataset.imported_at ?? dataset.created_at
   if (!timestamp) return null
@@ -222,5 +241,7 @@ export function getDatasetSelectionLabel(
     formatDatasetResolution(dataset),
   ].filter((value, index, values): value is string => Boolean(value) && values.indexOf(value) === index)
 
-  return [dataset.name, ...details].join(' · ')
+  const product = firstNonEmptyString(dataset.source_metadata?.['product_display_name'])
+  const title = product && /^orthofoto_\d{4}_[a-f0-9]+\.tif$/i.test(dataset.name) ? product : dataset.name
+  return [title, ...details.filter(detail => !detail.startsWith('jaargang ') || !title.endsWith(detail.slice(-4)))].join(' · ')
 }

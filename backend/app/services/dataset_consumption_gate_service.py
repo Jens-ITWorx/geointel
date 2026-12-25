@@ -382,7 +382,7 @@ class DatasetConsumptionGate:
         ) else "DATASET_PROVENANCE_INCOMPLETE"
         raise AppError(
             code=code,
-            message="Dataset cannot be consumed until its provenance and validation gates are satisfied.",
+            message="Deze dataset kan pas worden gebruikt als de herkomst en de validatie in orde zijn.",
             status_code=409,
             details={
                 "dataset_id": decision.evidence["dataset_id"],

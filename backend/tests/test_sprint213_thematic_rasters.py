@@ -23,6 +23,7 @@ from app.services.geo_assistant_service import GeoAssistantService
 from app.services.thematic_raster_acquisition_service import ThematicRasterAcquisitionService
 from app.services.thematic_raster_analysis_service import ThematicRasterAnalysisService
 from app.services.dataset_service import DatasetService
+from app.services.source_registry_service import SourceRegistryService
 from app.services.vector_feature_service import VectorFeatureService
 
 
@@ -284,6 +285,67 @@ def test_acquisition_clips_validates_and_delegates_persistence(monkeypatch) -> N
     assert captured["source_metadata"]["valid_pixel_count"] > 9_800
     assert captured["provenance_metadata"]["acquisition"] == "explicit_bounded_tiled_wcs_coverage"
     assert len(captured["provenance_metadata"]["normalized_sha256"]) == 64
+    assert captured["derived_product_key"] == "space_occupation_2025"
+
+
+def test_products_derived_from_one_source_edition_keep_separate_ingest_keys() -> None:
+    """Forest and agriculture share a source edition. In an area with neither,
+    both rasters are byte-identical; the derived product keeps them apart so
+    agriculture never resolves to the forest dataset."""
+    products = ThematicRasterAcquisitionService._products()
+    forest, agriculture = products["forest_land_use_2025"], products["agricultural_land_use_2025"]
+    assert forest.source_version == agriculture.source_version
+    common = {
+        "project_id": uuid4(),
+        "source_key": "department_omgeving_thematic_raster",
+        "checksum_sha256": "a" * 64,
+        "dataset_type": "raster",
+        "dataset_role": "source",
+        "area_id": None,
+        "reference_layer_name": None,
+        "source_version": forest.source_version,
+    }
+    assert DatasetService._ingest_key(**common, derived_product_key=forest.key) != DatasetService._ingest_key(
+        **common, derived_product_key=agriculture.key
+    )
+    # Imports without a derived product keep the key they were stored under.
+    assert DatasetService._ingest_key(**common) == DatasetService._ingest_key(**common, derived_product_key=None)
+
+
+
+def test_products_derived_from_one_source_edition_keep_separate_snapshots(monkeypatch) -> None:
+    """Their snapshots carry product-specific metadata, so a shared snapshot
+    key would conflict instead of being reused."""
+    captured: list[str] = []
+    monkeypatch.setattr(DatasetService, "_registry_persistence_available", classmethod(lambda cls, db: True))
+    monkeypatch.setattr(
+        SourceRegistryService,
+        "ensure_server_owned_source",
+        classmethod(lambda cls, db, source_key: SimpleNamespace(default_units=None)),
+    )
+    monkeypatch.setattr(
+        SourceRegistryService,
+        "record_snapshot",
+        classmethod(lambda cls, db, **kwargs: captured.append(kwargs["snapshot_key"]) or SimpleNamespace()),
+    )
+    common = {
+        "source_key": "department_omgeving_thematic_raster",
+        "checksum_sha256": "b" * 64,
+        "source_version": "Toestand 2025 versie 3",
+        "observed_at": None,
+        "valid_from": None,
+        "valid_to": None,
+        "source_crs": "EPSG:31370",
+        "source_metadata": {},
+        "metadata": {},
+    }
+    for product_key in ("forest_land_use_2025", "agricultural_land_use_2025", None):
+        DatasetService._record_snapshot(None, **common, derived_product_key=product_key)
+    assert captured == [
+        f"department_omgeving_thematic_raster:Toestand 2025 versie 3:{'b' * 64}:forest_land_use_2025",
+        f"department_omgeving_thematic_raster:Toestand 2025 versie 3:{'b' * 64}:agricultural_land_use_2025",
+        f"department_omgeving_thematic_raster:Toestand 2025 versie 3:{'b' * 64}",
+    ]
 
 
 def test_binary_area_analysis_returns_hectares_and_share(tmp_path) -> None:

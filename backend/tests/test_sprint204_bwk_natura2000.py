@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -48,16 +49,6 @@ class FakeResponse:
         return self.payload
 
 
-class FakeSession:
-    def __init__(self, responses: list[FakeResponse]):
-        self.responses = iter(responses)
-        self.calls: list[tuple[str, dict | None]] = []
-
-    def get(self, url, *, params=None, timeout):  # noqa: ANN001, ARG002
-        self.calls.append((url, params))
-        return next(self.responses)
-
-
 class ScalarQuery:
     def __init__(self, value: float):
         self.value = value
@@ -96,49 +87,79 @@ def test_official_bwk_contract_and_class_labels_are_fixed() -> None:
     }
 
 
-def test_wfs_pagination_follows_server_next_links() -> None:
-    module = load_operator()
-    page_one = {
-        "type": "FeatureCollection",
-        "features": [{"id": "one"}],
-        "numberReturned": 1,
-        "links": [{"rel": "next", "href": "https://geo.api.vlaanderen.be/BWK/wfs?STARTINDEX=1"}],
-    }
-    page_two = {"type": "FeatureCollection", "features": [], "numberReturned": 0, "links": []}
-    session = FakeSession(
-        [
-            FakeResponse(page_one, "https://geo.api.vlaanderen.be/BWK/wfs?first"),
-            FakeResponse(page_two, "https://geo.api.vlaanderen.be/BWK/wfs?STARTINDEX=1"),
+class KeyedBwk:
+    """Answers pages by UIDN; ``lose`` drops objects from the pages only."""
+
+    def __init__(self, uidns, lose=()):  # noqa: ANN001
+        self.uidns, self.lose, self.calls = sorted(uidns), set(lose), []
+
+    def get(self, url, params=None, timeout=None):  # noqa: ANN001, ARG002
+        self.calls.append(params)
+        assert "startIndex" not in params and "bbox" not in params
+        after = re.search(r"UIDN > (\d+)", params["cql_filter"])
+        up_to = re.search(r"UIDN <= (\d+)", params["cql_filter"])
+        found = [
+            uidn for uidn in self.uidns
+            if (not after or uidn > int(after[1])) and (not up_to or uidn <= int(up_to[1]))
         ]
-    )
+        if params.get("resultType") == "hits":
+            response = FakeResponse({}, url)
+            response.content = (
+                '<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs/2.0" '
+                f'numberMatched="{min(len(found), 10_000)}" numberReturned="0"/>'
+            ).encode()
+            return response
+        page = [uidn for uidn in found if uidn not in self.lose][: int(params["count"])]
+        return FakeResponse(
+            {
+                "type": "FeatureCollection",
+                "features": [{"id": f"Bwkhab.{uidn}", "properties": {"UIDN": uidn}} for uidn in page],
+                "numberReturned": len(page),
+                # The links of the service page by startIndex and are not followed.
+                "links": [{"rel": "next", "href": "https://geo.api.vlaanderen.be/BWK/wfs?STARTINDEX=1"}],
+            },
+            url,
+        )
 
-    pages = list(module.iter_wfs_pages(session, (5.0, 51.1, 5.2, 51.3), page_limit=1000, timeout=30))
 
-    assert len(pages) == 2
-    assert session.calls[0][1]["sortBy"] == "UIDN"
-    assert session.calls[0][1]["srsName"] == "EPSG:4326"
-    assert session.calls[1] == ("https://geo.api.vlaanderen.be/BWK/wfs?STARTINDEX=1", None)
+BWK_BBOX = (200_000.0, 210_000.0, 208_000.0, 218_000.0)
 
 
-def test_wfs_page_limit_without_next_link_uses_controlled_start_index_fallback() -> None:
+def test_wfs_pages_continue_after_the_last_key() -> None:
     module = load_operator()
-    session = FakeSession(
-        [
-            FakeResponse(
-                {"type": "FeatureCollection", "features": [{"id": "one"}], "numberReturned": 1},
-                "https://geo.api.vlaanderen.be/BWK/wfs",
-            ),
-            FakeResponse(
-                {"type": "FeatureCollection", "features": [], "numberReturned": 0},
-                "https://geo.api.vlaanderen.be/BWK/wfs?startIndex=1",
-            ),
-        ]
+    session = KeyedBwk([3, 5, 8, 13, 21])
+    pages = list(module.iter_wfs_pages(session, BWK_BBOX, page_limit=2, timeout=30))
+    read = [feature["properties"]["UIDN"] for payload, _, _ in pages for feature in payload["features"]]
+    assert read == [3, 5, 8, 13, 21]
+    assert session.calls[0]["sortBy"] == "UIDN"
+    assert session.calls[0]["srsName"] == "EPSG:4326"
+    assert session.calls[1]["cql_filter"] == (
+        "INTERSECTS(SHAPE,POLYGON((199999.00 209999.00,208001.00 209999.00,"
+        "208001.00 218001.00,199999.00 218001.00,199999.00 209999.00))) AND UIDN > 5"
     )
+    assert session.calls[-1]["resultType"] == "hits"
 
-    pages = list(module.iter_wfs_pages(session, (5.0, 51.1, 5.2, 51.3), page_limit=1, timeout=30))
 
-    assert len(pages) == 2
-    assert session.calls[1][1]["startIndex"] == "1"
+def test_wfs_counts_a_large_area_in_blocks_the_service_can_count() -> None:
+    module = load_operator()
+    session = KeyedBwk(range(1, 12_001))
+    pages = list(module.iter_wfs_pages(session, BWK_BBOX, page_limit=5000, timeout=30))
+    assert sum(len(payload["features"]) for payload, _, _ in pages) == 12_000
+    assert sum(call.get("resultType") == "hits" for call in session.calls) == 3
+
+
+@pytest.mark.parametrize("lost", [4, 9])
+def test_wfs_refuses_an_incomplete_result(lost) -> None:
+    module = load_operator()
+    session = KeyedBwk(range(1, 10), lose=[lost])
+    with pytest.raises(RuntimeError, match="8 of 9 matched"):
+        list(module.iter_wfs_pages(session, BWK_BBOX, page_limit=3, timeout=30))
+
+
+def test_wfs_accepts_an_area_without_objects() -> None:
+    module = load_operator()
+    pages = list(module.iter_wfs_pages(KeyedBwk([]), BWK_BBOX, page_limit=3, timeout=30))
+    assert [payload["features"] for payload, _, _ in pages] == [[]]
 
 
 def test_feature_is_clipped_in_lambert72_and_keeps_bwk_habitat_provenance() -> None:
@@ -264,7 +285,7 @@ def test_operator_is_packaged_readiness_checked_and_wired_to_map() -> None:
     map_workspace = read_map_workspace()
     source_catalog = read_feature("datasets")
 
-    assert "COPY scripts/provision_mol_bwk_natura2000.py" in dockerfile
+    assert " scripts/provision_mol_bwk_natura2000.py \\\n" in dockerfile
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert '"provision_mol_bwk_natura2000.py"' in service
     assert "id: 'nature_value'" in map_workspace

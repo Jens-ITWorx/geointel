@@ -267,3 +267,13 @@ def test_operator_is_api_only_and_does_not_claim_depth_or_volume() -> None:
     assert '"water_volume_available": False' in source
     assert "SessionLocal" not in source
     assert "db.add(" not in source
+
+
+def test_bathymetry_discloses_clipped_coverage(tmp_path: Path) -> None:
+    dataset = persisted_dataset(tmp_path / "partial.tif")
+    db = FakeSession({(Dataset, dataset.id): dataset})
+    selection = selection_payload()
+    selection.bbox.max_x += 0.001
+    result = BathymetryRasterAnalysisService.analyze(db, dataset.project_id, dataset.id, selection)
+    assert "overlappende gebied" in result["cell_selection_warning"]
+    assert result["coverage_ratio"] == pytest.approx(0.75)

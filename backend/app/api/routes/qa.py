@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
+from app.api.guest_scope import assert_guest_project_scope
 from app.db.session import get_db
 from app.core.errors import AppError
 from app.models import Dataset, Job
@@ -20,11 +21,15 @@ router = APIRouter(prefix="/qa", tags=["qa"])
 @router.post("/detections-vs-reference", response_model=Envelope[JobRead])
 def compare_candidate_with_reference(
     payload: QaProviderComparisonRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> dict:
     candidate_dataset = db.get(Dataset, payload.candidate_dataset_id)
     if not candidate_dataset:
-        raise AppError(code="DATASET_NOT_FOUND", message="Candidate dataset not found", status_code=404)
+        raise AppError(code="DATASET_NOT_FOUND", message="Kandidaatdataset niet gevonden.", status_code=404)
+    # The QA service requires the reference dataset in the same project, so
+    # scoping the candidate keeps a guest inside the demo project.
+    assert_guest_project_scope(request, candidate_dataset.project_id)
     job = JobService.run_sync_job(
         db=db,
         project_id=candidate_dataset.project_id,

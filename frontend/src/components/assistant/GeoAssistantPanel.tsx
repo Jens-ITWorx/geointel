@@ -1,12 +1,14 @@
+import '../workspace-tools.css'
 import { useState } from 'react'
 import { useGeoAssistant } from '../../hooks/useGeoAssistant'
 import { ModelSelector, type ModelSelectionOption } from '../models/ModelSelector'
-import type { VectorSelectionBBox } from '../../types'
+import type { VectorSelectionBBox, VectorSelectionResponse } from '../../types'
 
 interface GeoAssistantPanelProps {
   selectedProjectId: string | null
   selectedAreaId: string | null
   selectedAreaName: string | null
+  selectionResult?: VectorSelectionResponse | null
   selectionBbox: VectorSelectionBBox | null
 }
 
@@ -38,8 +40,8 @@ function toAssistantModelOption(model: import('../../types').AssistantModelRead)
 }
 const SUGGESTIONS = [
   'Vat de belangrijkste gebiedsmetingen samen.',
-  'Hoe evolueerden bevolking en bosoppervlakte?',
-  'Welke gegevens ontbreken nog voor een volledige wateranalyse?',
+  'Welke metingen zijn schattingen?',
+  'Welke gegevens ontbreken voor dit gebied?',
   'Welke officiële bronnen zijn voor dit gebied beschikbaar?',
 ]
 
@@ -48,6 +50,7 @@ export function GeoAssistantPanel({
   selectedAreaId,
   selectedAreaName,
   selectionBbox,
+  selectionResult,
 }: GeoAssistantPanelProps): JSX.Element {
   const [question, setQuestion] = useState('')
   const {
@@ -80,7 +83,7 @@ export function GeoAssistantPanel({
     <section className="workspace-panel geo-assistant-panel" data-testid="geo-assistant-panel">
       <div className="panel-title-row">
         <div>
-          <span className="section-kicker">Lokale AI · Ollama</span>
+          <span className="section-kicker">{defaultModel === 'local.text@1' ? 'ModelForge · AI Gateway' : 'Lokale AI · Ollama'}</span>
           <h2>Vraag GeoIntel</h2>
           <p className="muted">Stel vragen over de gemeten kaartgegevens en officiële tijdreeksen van het actieve gebied.</p>
         </div>
@@ -94,27 +97,32 @@ export function GeoAssistantPanel({
           <span>Context</span>
           <strong>{scopeLabel}</strong>
         </div>
-        <ModelSelector
-          label="AI-model"
-          value={selectedModelChoice}
-          options={models.map(toAssistantModelOption)}
-          automaticOption={defaultModel ? {
-            id: 'automatic',
-            name: 'Automatisch aanbevolen',
-            description: `GeoIntel gebruikt ${friendlyModelName(defaultModel)}, de beschikbare serverstandaard.`,
-            recommendation: 'Geschikt wanneer u geen technische modelkeuze wilt maken.',
-            status: 'available',
-            statusLabel: 'Aanbevolen',
-            tone: 'recommended',
-            environment: 'Lokale server',
-          } : undefined}
-          onChange={setSelectedModel}
-          loading={loadingModels}
-          error={error}
-          disabled={!status?.reachable}
-          onRefresh={() => void loadModels()}
-          advancedLabel="Geavanceerde modelkeuze"
-        />
+        {selectionBbox && selectionResult && <SelectionPreview result={selectionResult} bbox={selectionBbox} />}
+        <a href="#map">Gebied bekijken op de kaart</a>
+        <details>
+          <summary>Modelinstellingen</summary>
+          <ModelSelector
+            label="AI-model"
+            value={selectedModelChoice}
+            options={models.map(toAssistantModelOption)}
+            automaticOption={defaultModel ? {
+              id: 'automatic',
+              name: 'Automatisch aanbevolen',
+              description: `GeoIntel gebruikt ${friendlyModelName(defaultModel)}, de beschikbare serverstandaard.`,
+              recommendation: 'Geschikt wanneer u geen technische modelkeuze wilt maken.',
+              status: 'available',
+              statusLabel: 'Aanbevolen',
+              tone: 'recommended',
+              environment: 'Lokale server',
+            } : undefined}
+            onChange={setSelectedModel}
+            loading={loadingModels}
+            error={error}
+            disabled={!status?.reachable}
+            onRefresh={() => void loadModels()}
+            advancedLabel="Geavanceerde modelkeuze"
+          />
+        </details>
       </div>
 
       {!selectedProjectId ? (
@@ -130,6 +138,9 @@ export function GeoAssistantPanel({
         </div>
       ) : null}
 
+      {defaultModel === 'local.text@1' && selectedModelChoice === 'automatic' && (
+        <p className="muted">Bij de eerste twee voorbeeldvragen kan MoreUnix alleen meetthema’s en schattingskenmerken ontvangen. Kies local.text@1 voor uitsluitend lokale verwerking.</p>
+      )}
       <div className="assistant-suggestions" aria-label="Voorbeeldvragen">
         {SUGGESTIONS.map((suggestion) => (
           <button type="button" key={suggestion} onClick={() => void submitQuestion(suggestion)} disabled={!ready || loading}>
@@ -141,8 +152,8 @@ export function GeoAssistantPanel({
       <div className="assistant-conversation" aria-live="polite">
         {messages.length === 0 ? (
           <div className="assistant-empty-state">
-            <strong>Begin bij een concrete gebiedsvraag</strong>
-            <p>GeoIntel stuurt alleen samengevatte, persistente GIS-metingen en broninformatie naar het lokale model.</p>
+            <strong>Wat wil je weten over {scopeLabel}?</strong>
+            <p>Het lokale model krijgt samengevatte kaartmetingen en broninformatie. Controleer de interpretatie bij de gebruikte gegevens.</p>
           </div>
         ) : null}
         {messages.map((message) => (
@@ -152,6 +163,13 @@ export function GeoAssistantPanel({
             {message.response ? (
               <details>
                 <summary>Gebruikte gegevens</summary>
+                {message.response.context_metrics.map((metric, index) => (
+                  <p key={index}><strong>{metric.label} · {metric.value.toLocaleString('nl-BE', {maximumSignificantDigits: 12})} {metric.unit}</strong>
+                    {metric.is_estimate && ' (schatting)'} · {metric.source} · {metric.observed_at?.slice(0,10) ?? 'Meetdatum onbekend'}
+                  </p>
+                ))}
+                {message.response.temporal_series.map(series => <p key={series.temporal_series_key}>{series.label} · {series.first_year}–{series.last_year} · {series.source}</p>)}
+                <a href="#data">Bronnen controleren</a>
                 <div className="assistant-evidence-grid">
                   <span>{message.response.context_metrics.length} metriek</span>
                   <span>{message.response.temporal_series.length} tijdreeksen</span>
@@ -184,7 +202,7 @@ export function GeoAssistantPanel({
           id="geo-assistant-question"
           value={question}
           onChange={(event) => setQuestion(event.target.value)}
-          placeholder="Bijvoorbeeld: hoeveel bos verdween er sinds 2013?"
+          placeholder="Welke metingen zijn beschikbaar voor dit gebied?"
           maxLength={2000}
           rows={3}
           disabled={!ready || loading}
@@ -197,4 +215,24 @@ export function GeoAssistantPanel({
       </form>
     </section>
   )
+}
+
+function SelectionPreview({result, bbox}: {result: VectorSelectionResponse, bbox: VectorSelectionBBox}) {
+  const {min_x, max_x, min_y, max_y} = bbox
+  const area = result.selection_bbox
+  if (area.min_x !== min_x || area.max_x !== max_x || area.min_y !== min_y || area.max_y !== max_y) return null
+  const longitudeScale = Math.cos((min_y + max_y) * Math.PI / 360)
+  const width = (max_x - min_x) * longitudeScale
+  const height = max_y - min_y
+  if (!(width > 0 && height > 0)) return null
+  const polygons = result.geojson.features.flatMap(({geometry}) =>
+    geometry?.type === 'Polygon' ? [geometry.coordinates] : geometry?.type === 'MultiPolygon' ? geometry.coordinates : [])
+  if (!polygons.length) return null
+  return <figure className="selection-preview">
+    <svg role="img" aria-label="Contouren binnen de kaartselectie" viewBox={`0 0 ${width} ${height}`} width="100%" height="130">
+      {polygons.map((polygon, index) => <path key={index} fillRule="evenodd" vectorEffect="non-scaling-stroke"
+        d={polygon.map(ring => 'M' + ring.map(([x, y]) => `${(x - min_x) * longitudeScale},${max_y - y}`).join('L') + 'Z').join(' ')} />)}
+    </svg>
+    <figcaption>{result.truncated ? 'Deel van de contouren' : 'Contouren van de selectie'}</figcaption>
+  </figure>
 }

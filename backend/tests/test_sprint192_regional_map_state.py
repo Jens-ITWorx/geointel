@@ -24,10 +24,13 @@ def test_cancelled_selection_requests_cannot_restore_stale_results() -> None:
     themes_hook = read_feature("map_workspace")
 
     assert "const requestSequence = useRef(0)" in selection_hook
-    assert "requestSequence.current += 1\n    setMapSelectionBbox(null)" in selection_hook
+    assert "requestSequence.current += 1\n    setMapSelectionResult(null)" in selection_hook
+    assert "invalidate()\n    setSelection(bbox" in selection_hook
+    assert "resetMapSelectionExtract = () => setMapSelectionBbox(null)" in selection_hook
     assert "if (requestSequence.current !== sequence)" in selection_hook
     assert "const requestSequence = useRef(0)" in themes_hook
-    assert "requestSequence.current += 1\n    setThemeInsights([])" in themes_hook
+    assert "requestSequence.current += 1\n    cancelRectangleWaits()" in themes_hook
+    assert "invalidateRequest()\n    setThemeInsights([])" in themes_hook
     assert "if (requestSequence.current !== sequence)" in themes_hook
 
 

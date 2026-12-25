@@ -9,7 +9,6 @@ from uuid import UUID
 from geoalchemy2.shape import to_shape
 from pyproj import Geod, Transformer
 from shapely.geometry import box, mapping
-from shapely.ops import transform as shapely_transform
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
@@ -24,6 +23,7 @@ from app.schemas.bathymetry import (
 from app.services.coverage_registry_service import CoverageRegistryService
 from app.services.dataset_consumption_gate_service import DatasetConsumptionGate
 from app.services.emodnet_bathymetry_acquisition_service import EMODNET_LIMITATION, EMODNET_PRODUCT, EMODNET_SOURCE
+from app.utils.geometry import project_selection
 
 
 class BathymetryRasterAnalysisService:
@@ -44,7 +44,7 @@ class BathymetryRasterAnalysisService:
     def _load_dataset(db, project_id: UUID, dataset_id: UUID) -> Dataset:
         dataset = db.get(Dataset, dataset_id)
         if not dataset or dataset.project_id != project_id:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         if dataset.dataset_type != "raster" or dataset.source_name not in (BathymetryRasterAnalysisService.SOURCE_NAME, EMODNET_SOURCE):
             raise AppError(
                 code="INVALID_BATHYMETRY_RASTER_DATASET",
@@ -90,7 +90,7 @@ class BathymetryRasterAnalysisService:
             return selection
         area = db.get(Area, payload.area_id)
         if not area:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         if area.project_id != project_id:
             raise AppError(
                 code="INVALID_DATASET_SCOPE",
@@ -146,7 +146,8 @@ class BathymetryRasterAnalysisService:
                         status_code=409,
                     )
                 transformer = Transformer.from_crs("EPSG:4326", source.crs, always_xy=True)
-                selection_metric = shapely_transform(transformer.transform, selection_4326)
+                selection_metric = project_selection(transformer.transform, selection_4326)
+                requested_area = selection_metric.area
                 if is_marine_model:
                     evidence_geometry = CoverageRegistryService._stored_coverage_geometry(dataset)
                     if evidence_geometry is None:
@@ -157,6 +158,7 @@ class BathymetryRasterAnalysisService:
                         )
                     selection_metric = selection_metric.intersection(evidence_geometry)
                 analysis_geometry = selection_metric.intersection(box(*source.bounds))
+                partial_footprint = analysis_geometry.area < requested_area * (1 - 1e-8)
                 if analysis_geometry.is_empty or analysis_geometry.area <= 0:
                     raise AppError(
                         code="BATHYMETRY_SELECTION_OUTSIDE_DATASET",
@@ -303,6 +305,13 @@ class BathymetryRasterAnalysisService:
             ),
         ]
         primary = metrics[0]
+        warning = cell_selection.warning
+        if partial_footprint:
+            detail = (
+                "De bron dekt slechts een deel van de selectie. Het dekkingspercentage "
+                "geldt alleen voor rastercellen binnen het overlappende gebied."
+            )
+            warning = f"{warning} {detail}" if warning else detail
         response = BathymetryRasterSelectionResponse(
             dataset_id=dataset.id,
             product_key=str(source_metadata["product_key"]),
@@ -311,7 +320,7 @@ class BathymetryRasterAnalysisService:
             selected_cell_count=selected_cell_count,
             valid_cell_count=valid_cell_count,
             coverage_ratio=round(coverage_ratio, 6),
-            cell_selection_warning=cell_selection.warning,
+            cell_selection_warning=warning,
             resolution_m=round(max(resolution_x, resolution_y), 4),
             vertical_reference=vertical_unit,
             survey_period=(

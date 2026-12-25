@@ -20,8 +20,8 @@ def test_long_context_names_remain_compact_and_inspectable() -> None:
     assert ": analysisMapLayerActive && mapFeatureCollection" in app
     assert "? getDatasetDisplayName(selectedDataset)" in app
     assert "`${mapLayerLabel} · controle vereist`" in app
-    assert "<strong title={projectContextLabel}>{projectContextLabel}</strong>" in app
-    assert "<strong title={datasetContextLabel}>{datasetContextLabel}</strong>" in app
+    assert "<dd title={projectContextLabel}>{projectContextLabel}</dd>" in app
+    assert "<dd title={`${datasetContextLabel}, ${layerContextLabel}`}>{datasetContextLabel}</dd>" in app
     assert "<strong title={item.value}>{item.value}</strong>" in status
     assert ".status-tile > strong" in css
     assert "-webkit-line-clamp: 2;" in css

@@ -36,7 +36,7 @@ def select_vector_partitions(
     by_id = {dataset.id: dataset for dataset in datasets}
     ordered = [by_id.get(dataset_id) for dataset_id in payload.dataset_ids]
     if any(dataset is None or dataset.project_id != project_id for dataset in ordered):
-        raise AppError(code="DATASET_NOT_FOUND", message="One or more selection partitions were not found", status_code=404)
+        raise AppError(code="DATASET_NOT_FOUND", message="Een of meer selectiedelen zijn niet gevonden.", status_code=404)
     typed_datasets = [dataset for dataset in ordered if dataset is not None]
     if any(dataset.dataset_type not in {"vector", "geojson"} or dataset.status != "ready" for dataset in typed_datasets):
         raise AppError(
@@ -59,7 +59,7 @@ def select_vector_partitions(
     if payload.area_id is not None:
         selection_area = db.get(Area, payload.area_id)
         if selection_area is None or selection_area.project_id != project_id:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         selection_geometry, _covers_full_area = VectorFeatureService.constrain_bbox_to_area(
             payload.bbox.model_dump(),
             selection_area.geometry,

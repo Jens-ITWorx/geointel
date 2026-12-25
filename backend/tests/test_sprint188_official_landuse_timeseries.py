@@ -185,7 +185,7 @@ def test_official_landuse_operator_is_packaged_and_readiness_checked() -> None:
     premium_css = read_frontend_styles()
 
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
-    assert "COPY scripts/provision_official_landuse_timeseries.py" in dockerfile
+    assert " scripts/provision_official_landuse_timeseries.py \\\n" in dockerfile
     assert "department_omgeving_land_use' ? 90_000" in workspace
     assert "activeTemporalSeriesGroups.length > 1" in workspace
     assert "dataFillColor={activeThemeMapStyle.fill}" in workspace

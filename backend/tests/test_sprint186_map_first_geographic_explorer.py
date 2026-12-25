@@ -63,7 +63,9 @@ def test_map_rectangle_drag_is_wired_to_automatic_analysis() -> None:
     # the map fits the selection bounds without an animation.
     assert "map.fitBounds(" in geomap
     assert "duration: 0" in geomap
-    assert "if (!map || !map.isStyleLoaded()) return" in geomap
+    assert "map.on('load'," in geomap
+    assert "setMapStyleReady(true)" in geomap
+    assert "if (!map || !mapStyleReady) return" in geomap
     assert "setStyle(" not in geomap
     assert "const activeCollection = areaData ?? (fitDataOnChange ? data : null)" in geomap
     assert "data && fitDataOnChange && !areaData" in geomap

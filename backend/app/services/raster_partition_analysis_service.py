@@ -8,11 +8,11 @@ from typing import Any
 from uuid import UUID
 
 from pyproj import Transformer
-from shapely.ops import transform as shapely_transform
 
 from app.core.errors import AppError
 from app.services.raster_cell_selection import select_cells
 from app.models import Dataset
+from app.utils.geometry import project_selection
 
 
 @dataclass(frozen=True)
@@ -55,6 +55,7 @@ class RasterPartitionAnalysisService:
         product_key: str,
         bbox: tuple[float, float, float, float],
         dataset_ids: list[UUID] | None = None,
+        max_partitions: int | None = None,
     ) -> list[Dataset]:
         query = db.query(Dataset).filter(
             Dataset.project_id == project_id,
@@ -88,13 +89,14 @@ class RasterPartitionAnalysisService:
                 details={"requested_count": len(dataset_ids), "eligible_count": len(candidates)},
                 status_code=409,
             )
-        if len(candidates) > RasterPartitionAnalysisService.MAX_PARTITIONS:
+        limit = max_partitions or RasterPartitionAnalysisService.MAX_PARTITIONS
+        if len(candidates) > limit:
             raise AppError(
                 code="RASTER_PARTITION_LIMIT_EXCEEDED",
                 message="The selection intersects too many raster partitions",
                 details={
                     "partition_count": len(candidates),
-                    "max_partitions": RasterPartitionAnalysisService.MAX_PARTITIONS,
+                    "max_partitions": limit,
                 },
                 status_code=422,
             )
@@ -132,17 +134,20 @@ class RasterPartitionAnalysisService:
             bbox=bbox,
             dataset_ids=dataset_ids,
         )
-        transformer = Transformer.from_crs("EPSG:4326", "EPSG:31370", always_xy=True)
-        selection_metric = shapely_transform(transformer.transform, selection_geometry_4326)
-        min_x, min_y, max_x, max_y = selection_metric.bounds
-
         try:
             with ExitStack() as stack:
                 sources = [stack.enter_context(rasterio.open(dataset.storage_path)) for dataset in datasets]
+                # Every partition must share the first one's projected CRS:
+                # Lambert 72 for Flemish products, Lambert 2008 for Walloon ones.
+                crs = sources[0].crs
                 invalid_sources = [
                     index
                     for index, source in enumerate(sources)
-                    if source.crs is None or source.crs.to_epsg() != 31370 or source.count != 1
+                    if source.crs is None
+                    or crs is None
+                    or source.crs != crs
+                    or source.crs.to_epsg() not in {31370, 3812}
+                    or source.count != 1
                 ]
                 if invalid_sources:
                     raise AppError(
@@ -170,6 +175,9 @@ class RasterPartitionAnalysisService:
                         details={"invalid_resolutions": invalid_resolutions},
                         status_code=409,
                     )
+                transformer = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+                selection_metric = project_selection(transformer.transform, selection_geometry_4326)
+                min_x, min_y, max_x, max_y = selection_metric.bounds
                 width = max(1, math.ceil((max_x - min_x) / target_resolution))
                 height = max(1, math.ceil((max_y - min_y) / target_resolution))
                 if width * height > max_pixels:

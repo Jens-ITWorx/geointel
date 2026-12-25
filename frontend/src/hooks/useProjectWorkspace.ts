@@ -8,6 +8,7 @@ import { areasApi } from '../services/api/areas'
 import { datasetsApi } from '../services/api/datasets'
 import { projectsApi } from '../services/api/projects'
 import type {
+  AdminUnitKind,
   AreaCreate,
   AreaListResponse,
   AreaRead,
@@ -217,7 +218,7 @@ export function useProjectWorkspace() {
     }
   }
 
-  const activateMunicipality = async (niscode: string): Promise<AreaRead | null> => {
+  const activateMunicipality = async (niscode: string, kind: AdminUnitKind = 'municipality'): Promise<AreaRead | null> => {
     if (!selectedProjectId) {
       setErrorMessage('Kies eerst een werkruimte')
       return null
@@ -225,11 +226,13 @@ export function useProjectWorkspace() {
     setLoadingAreas(true)
     setErrorMessage(null)
     try {
-      const area = await areasApi.activateMunicipality(selectedProjectId, niscode)
+      const area = kind === 'municipality'
+        ? await areasApi.activateMunicipality(selectedProjectId, niscode)
+        : await areasApi.activateAdminUnit(selectedProjectId, kind, niscode)
       await loadProjectData(selectedProjectId)
       return area
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : 'De gemeente kon niet als werkgebied worden geladen')
+      setErrorMessage(error instanceof Error ? error.message : 'De officiële grens kon niet als werkgebied worden geladen')
       return null
     } finally {
       setLoadingAreas(false)

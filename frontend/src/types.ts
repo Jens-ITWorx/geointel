@@ -61,6 +61,10 @@ export interface AreaRead {
   created_at?: string | null
   geometry_type?: string | null
   geometry?: GeoJSON.Polygon | GeoJSON.MultiPolygon | null
+  /** Bounds of the exact stored geometry: [min_x, min_y, max_x, max_y], EPSG:4326. */
+  bbox?: [number, number, number, number] | null
+  /** True when `geometry` is the simplified display outline of the area list. */
+  geometry_simplified?: boolean
 }
 
 export interface AreaCreate {
@@ -82,6 +86,17 @@ export interface MunicipalitySearchItem {
   name_nl?: string | null
   name_fr?: string | null
   name_de?: string | null
+}
+
+export type AdminUnitKind = 'municipality' | 'province' | 'region'
+
+export interface AdminUnitSearchItem extends MunicipalitySearchItem {
+  kind: AdminUnitKind
+}
+
+export interface AdminUnitSearchResponse {
+  items: AdminUnitSearchItem[]
+  total: number
 }
 
 export interface MunicipalitySearchResponse {
@@ -711,6 +726,9 @@ export interface ThematicRasterProductRead {
 
 export interface ThematicRasterSelectionResponse {
   dataset_id: string
+  /** Every partition the result combines; one entry for a single raster. */
+  dataset_ids?: string[]
+  partition_count?: number
   product_key: string
   theme: ThematicRasterProductRead['theme']
   metric_kind: ThematicRasterProductRead['metric_kind']
@@ -1190,12 +1208,15 @@ export interface LandCoverHistoryResponse {
   limitation: string
 }
 
+export type SelectionCoverageStatus = 'full' | 'partial' | 'unknown'
+
 export interface CoverageResolveResponse {
   project_id: string
   bbox: CoverageBBox
   requested_themes: string[]
   intersected_zones: string[]
   outside_supported_scope: boolean
+  selection_coverage?: Record<string, SelectionCoverageStatus>
   items: CoverageResolutionItem[]
   warnings: string[]
 }
@@ -1213,6 +1234,38 @@ export interface SystemCapabilitiesResponse {
   grb: string
   sentinel: string
   providers: ProviderCapability[]
+}
+
+export interface SourceStockProductStatus {
+  provider: string
+  product_key: string
+  zone: string
+  enabled: boolean
+  max_age_days: number
+  cell_count: number
+  ready: number
+  stale: number
+  failed: number
+  missing: number
+  feature_count: number
+  stored_bytes: number
+  oldest_fetched_at: string | null
+  newest_fetched_at: string | null
+}
+
+export interface SourceStockStatus {
+  enabled: boolean
+  fill_enabled: boolean
+  cell_size_m: number
+  window: { start_hour: number; end_hour: number; timezone: string; open: boolean }
+  products: SourceStockProductStatus[]
+  disk_free_gb: number | null
+  min_free_gb: number
+  active: boolean
+  paused_reason: string | null
+  last_tile: string | null
+  last_tile_at: string | null
+  last_error: string | null
 }
 
 export interface AssistantModelRead {

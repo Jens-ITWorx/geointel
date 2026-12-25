@@ -1,27 +1,29 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { formatError } from '../lib/formatError'
+import { temporalEvidenceMatches, type TemporalRequestContext } from '../lib/temporalEvidence'
 import { temporalApi } from '../services/api/temporal'
 import type { TemporalComparisonResponse, VectorSelectionBBox } from '../types'
 
+type ComparisonState = {
+  projectId: string | null
+  result?: TemporalComparisonResponse
+  error?: string
+  loading?: boolean
+  request?: TemporalRequestContext
+}
+
 export function useTemporalComparison(selectedProjectId: string | null) {
-  const [temporalComparison, setTemporalComparison] = useState<TemporalComparisonResponse | null>(null)
-  const [temporalComparisonLoading, setTemporalComparisonLoading] = useState(false)
-  const [temporalComparisonError, setTemporalComparisonError] = useState<string | null>(null)
+  const [state, setState] = useState<ComparisonState | null>(null)
   const requestSequence = useRef(0)
 
   useEffect(() => {
-    requestSequence.current += 1
-    setTemporalComparison(null)
-    setTemporalComparisonError(null)
-    setTemporalComparisonLoading(false)
+    setState(null)
+    return () => { requestSequence.current += 1 }
   }, [selectedProjectId])
-
-  const clearTemporalComparison = () => {
+  const clearTemporalComparison = useCallback(() => {
     requestSequence.current += 1
-    setTemporalComparison(null)
-    setTemporalComparisonError(null)
-    setTemporalComparisonLoading(false)
-  }
+    setState(null)
+  }, [])
 
   const compareTemporalSnapshots = async (
     earlierDatasetId: string,
@@ -29,48 +31,52 @@ export function useTemporalComparison(selectedProjectId: string | null) {
     bbox: VectorSelectionBBox,
     areaId?: string,
   ): Promise<TemporalComparisonResponse | null> => {
-    const sequence = requestSequence.current + 1
-    requestSequence.current = sequence
-    if (!selectedProjectId) {
-      setTemporalComparisonError('Open eerst een project om evoluties te vergelijken.')
+    const sequence = ++requestSequence.current
+    const projectId = selectedProjectId
+    if (!projectId) {
+      setState({ projectId, error: 'Open eerst een project om evoluties te vergelijken.' })
       return null
     }
-    if (!earlierDatasetId || !laterDatasetId) {
-      setTemporalComparisonError('Kies twee meetmomenten uit dezelfde tijdreeks.')
+    if (!earlierDatasetId || !laterDatasetId || earlierDatasetId === laterDatasetId) {
+      setState({ projectId, error: 'Kies twee meetmomenten uit dezelfde tijdreeks.' })
       return null
     }
 
-    setTemporalComparisonLoading(true)
-    setTemporalComparisonError(null)
+    // Replacing the result at request start also disables copying or exporting
+    // old evidence while the new selection is pending.
+    const request = { earlier: earlierDatasetId, later: laterDatasetId, bbox, areaId: areaId || null }
+    setState({ projectId, request, loading: true })
     try {
-      const result = await temporalApi.compare(selectedProjectId, {
+      const result = await temporalApi.compare(projectId, {
         earlier_dataset_id: earlierDatasetId,
         later_dataset_id: laterDatasetId,
         bbox,
         area_id: areaId || null,
         preview_limit: 500,
       })
-      if (requestSequence.current === sequence) {
-        setTemporalComparison(result)
+      if (requestSequence.current !== sequence) return null
+      if (!temporalEvidenceMatches(result, earlierDatasetId, laterDatasetId, bbox, areaId)) {
+        setState({ projectId, request, error: 'De vergelijking komt niet overeen met de aangevraagde selectie of meetmomenten.' })
+        return null
       }
+      setState({ projectId, request, result })
       return result
     } catch (error) {
       if (requestSequence.current === sequence) {
-        setTemporalComparison(null)
-        setTemporalComparisonError(formatError(error, 'De evolutieanalyse is mislukt.'))
+        setState({ projectId, request, error: formatError(error, 'De evolutieanalyse is mislukt.') })
       }
       return null
-    } finally {
-      if (requestSequence.current === sequence) {
-        setTemporalComparisonLoading(false)
-      }
     }
   }
 
+  // Effects run after rendering; do not show evidence from another project
+  // even in the first render after changing it.
+  const current = state?.projectId === selectedProjectId ? state : null
   return {
-    temporalComparison,
-    temporalComparisonLoading,
-    temporalComparisonError,
+    temporalComparison: current?.result ?? null,
+    temporalRequest: current?.request ?? null,
+    temporalComparisonLoading: current?.loading ?? false,
+    temporalComparisonError: current?.error ?? null,
     compareTemporalSnapshots,
     clearTemporalComparison,
   }

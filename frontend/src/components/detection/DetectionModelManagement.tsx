@@ -1,3 +1,4 @@
+import { formatScore } from '../../lib/formatScore'
 import type {
   DetectionModelCapability,
   ModelAssetRead,
@@ -71,7 +72,7 @@ export function DetectionModelManagement({
     (profile) => profile.modelAssetId === selectedModelAssetId,
   ) ?? null
   const yoloRuntimeReady = Boolean(
-    yoloPreflight?.checks.enabled
+    yoloPreflight?.checks?.enabled
       && yoloPreflight.checks.dependencies_available
       && yoloPreflight.checks.accelerator_ready === true
       && yoloPreflight.checks.model_file_exists,
@@ -169,10 +170,10 @@ export function DetectionModelManagement({
                     </div>
                     <p>{profile.description}</p>
                     <div className="operator-profile-metrics">
-                      <span>drempel {profile.confidenceThreshold.toFixed(2)}</span>
-                      <span>historische precisie {profile.precision.toFixed(3)}</span>
-                      <span>historische herkenningsgraad {profile.recall.toFixed(3)}</span>
-                      <span>historische F1 {profile.f1.toFixed(3)}</span>
+                      <span>drempel {formatScore(profile.confidenceThreshold, 2)}</span>
+                      <span>historische precisie {formatScore(profile.precision, 3)}</span>
+                      <span>historische herkenningsgraad {formatScore(profile.recall, 3)}</span>
+                      <span>historische F1 {formatScore(profile.f1, 3)}</span>
                       <span>positieve controles {profile.positiveSampleCount}</span>
                       <span>
                         ergste achtergrondmonster {profile.maxBackgroundDetections} van{' '}
@@ -276,7 +277,7 @@ export function DetectionModelManagement({
               </div>
             ) : null}
           </div>
-          {yoloPreflight ? (
+          {yoloPreflight?.checks && yoloPreflight.runtime ? (
             <div className={yoloPreflight.status === 'ready' ? 'lab-readiness-panel lab-readiness-panel-ready' : 'lab-readiness-panel'}>
               <div className="lab-readiness-grid">
                 <div className={yoloPreflight.checks.enabled ? 'lab-readiness-item lab-readiness-item-ready' : 'lab-readiness-item'}>

@@ -5,13 +5,14 @@
  * same shape without importing the component that renders them.
  */
 
-import type { AreaRead, CoverageResolveResponse, DatasetCreateResponse, DetectionQaResult, MapResultExportRequest, MapViewportState, OrthophotoAcquisitionResult, OrthophotoProductRead, ProjectRead, QaComparisonResult, VectorSelectionBBox, VectorSelectionResponse } from '../../types'
+import type { AdminUnitKind, AreaRead, CoverageResolveResponse, DatasetCreateResponse, DetectionQaResult, MapResultExportRequest, MapViewportState, OrthophotoAcquisitionResult, OrthophotoProductRead, ProjectRead, QaComparisonResult, VectorSelectionBBox, VectorSelectionResponse } from '../../types'
 
 export interface MapWorkspaceProps {
   readOnly?: boolean
   managementLocked?: boolean
   sourceAcquisitionEnabled?: boolean
   derivedDatasetWritesEnabled?: boolean
+  queryConcurrency?: number
   secondaryResultsContainer?: HTMLElement | null
   selectedProjectId: string | null
   projects: ProjectRead[]
@@ -79,10 +80,16 @@ export interface MapWorkspaceProps {
   availableMapDatasets: DatasetCreateResponse[]
   selectedMapDatasetId: string
   onSelectMapArea: (areaId: string) => void
-  onActivateMunicipality: (niscode: string) => Promise<AreaRead | null>
+  onActivateMunicipality: (niscode: string, kind?: AdminUnitKind) => Promise<AreaRead | null>
   onSetContextSourceLabel: (label: string | null) => void
+  onSelectionPreview?: (result: VectorSelectionResponse | null) => void
   onSetContextLayerLabel: (label: string | null) => void
-  onOpenDatasetInMap: (dataset: DatasetCreateResponse) => void
+  /**
+   * Shows a dataset as the map layer. By default this also opens the map
+   * view; automatic layer choices pass `{ navigate: false }` so they never
+   * move the user away from the view they opened.
+   */
+  onOpenDatasetInMap: (dataset: DatasetCreateResponse, options?: { navigate?: boolean }) => void
   onSetAreaLayerVisible: (visible: boolean) => void
   onSetAreaLayerOpacity: (opacity: number) => void
   onSetMapLayerVisible: (visible: boolean) => void

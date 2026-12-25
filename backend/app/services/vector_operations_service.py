@@ -154,7 +154,7 @@ class VectorOperationsService:
     def inspect(db: Session, dataset_id: uuid.UUID) -> VectorOperationResult:
         dataset = db.get(Dataset, dataset_id)
         if not dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         VectorOperationsService._require_vector_dataset(dataset)
 
         payload, features = VectorOperationsService._load_dataset_payload(dataset)
@@ -199,12 +199,12 @@ class VectorOperationsService:
     def clip_by_area(db: Session, dataset_id: uuid.UUID, area_id: uuid.UUID, output_name: str | None) -> uuid.UUID:
         source_dataset = db.get(Dataset, dataset_id)
         if not source_dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         VectorOperationsService._require_vector_dataset(source_dataset)
 
         area = db.get(Area, area_id)
         if not area:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         if area.project_id != source_dataset.project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to dataset project", status_code=400)
 
@@ -256,7 +256,7 @@ class VectorOperationsService:
     def buffer(db: Session, dataset_id: uuid.UUID, distance_m: float, dissolve: bool, output_name: str | None) -> uuid.UUID:
         source_dataset = db.get(Dataset, dataset_id)
         if not source_dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         VectorOperationsService._require_vector_dataset(source_dataset)
         if distance_m <= 0:
             raise AppError(code="INVALID_PARAMETERS", message="distance_m must be greater than 0", status_code=400)
@@ -316,12 +316,12 @@ class VectorOperationsService:
 
         source_dataset = db.get(Dataset, source_dataset_id)
         if not source_dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message="Source dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Brondataset niet gevonden.", status_code=404)
         VectorOperationsService._require_vector_dataset(source_dataset)
 
         target_dataset = db.get(Dataset, target_dataset_id)
         if not target_dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message="Target dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Doeldataset niet gevonden.", status_code=404)
         VectorOperationsService._require_vector_dataset(target_dataset)
         if target_dataset.project_id != source_dataset.project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Datasets must belong to same project", status_code=400)
@@ -372,7 +372,7 @@ class VectorOperationsService:
     ) -> DatasetCreateResponse:
         source_dataset = db.get(Dataset, dataset_id)
         if not source_dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         VectorOperationsService._require_vector_dataset(source_dataset)
 
         selection = VectorFeatureService.select_features_by_bbox(

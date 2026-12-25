@@ -17,6 +17,8 @@ from .entities import (
     Segmentation,
     SourceRegistry,
     SourceSnapshot,
+    SourceStockFeature,
+    SourceStockTile,
     VectorFeature,
 )
 
@@ -39,5 +41,7 @@ __all__ = [
     "Segmentation",
     "SourceRegistry",
     "SourceSnapshot",
+    "SourceStockFeature",
+    "SourceStockTile",
     "VectorFeature",
 ]

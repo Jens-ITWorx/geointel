@@ -235,7 +235,7 @@ def test_regional_timeseries_operator_is_packaged_and_release_checked() -> None:
     dockerfile = (ROOT / "deploy/unraid/Dockerfile.all-in-one").read_text(encoding="utf-8")
     readiness = (ROOT / "scripts/run_readiness_check.sh").read_text(encoding="utf-8")
 
-    assert "COPY scripts/provision_regional_timeseries.py" in dockerfile
+    assert " scripts/provision_regional_timeseries.py \\\n" in dockerfile
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
 
 
@@ -251,8 +251,8 @@ def test_end_user_dataset_sources_are_human_readable() -> None:
     assert "statbel: 'Statbel'" in display
     assert "getDatasetSourceDisplayName(activeThemeDataset)" in workspace
     assert "getDatasetSourceDisplayName(resultDataset)" in workspace
-    assert 'aria-label="Optioneel een gemeente zoeken"' in workspace
-    assert 'placeholder="Gemeentenaam of NIS-code"' in workspace
+    assert 'aria-label="Optioneel een gemeente, provincie of gewest zoeken"' in workspace
+    assert 'placeholder="Gemeente, provincie, gewest of NIS-code"' in workspace
     assert "latestDatasetBySeries" in catalog
     assert "Historische meetmomenten" in catalog
     assert "getDatasetSourceDisplayName(dataset)" in catalog

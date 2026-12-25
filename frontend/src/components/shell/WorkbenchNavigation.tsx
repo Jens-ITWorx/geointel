@@ -49,7 +49,7 @@ export function WorkbenchNavigation({
   onSelect,
 }: WorkbenchNavigationProps): JSX.Element {
   return (
-    <aside className="workbench-sidebar" aria-label="Navigatie van de werkruimte">
+    <div className="workbench-sidebar">
       <div className="sidebar-brand" aria-label="GeoIntel">
         <GeoIntelMark className="brand-mark" />
         <span className="sidebar-brand-copy">
@@ -78,7 +78,7 @@ export function WorkbenchNavigation({
                   title={item.description}
                   data-testid={`workspace-nav-${item.key}`}
                 >
-                  <Icon className="nav-item-icon" aria-hidden="true" strokeWidth={1.8} />
+                  <Icon className="nav-item-icon" aria-hidden="true" strokeWidth={1.7} />
                   <span>{item.navigationLabel ?? item.label}</span>
                 </button>
               )
@@ -86,6 +86,6 @@ export function WorkbenchNavigation({
           </div>
         ))}
       </nav>
-    </aside>
+    </div>
   )
 }

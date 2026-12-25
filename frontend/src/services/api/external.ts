@@ -8,6 +8,7 @@ import type {
   ProviderImportResponse,
   ProviderLayersResponse,
   ProviderStatusResponse,
+  SourceStockStatus,
   SystemCapabilitiesResponse,
 } from '../../types'
 
@@ -16,6 +17,8 @@ const normalize = (layers: string[] = []) => layers.filter((value) => value.trim
 export const externalApi = {
   listSystemCapabilities: (): Promise<SystemCapabilitiesResponse> =>
     apiGet<SystemCapabilitiesResponse>('/api/v1/system/capabilities'),
+  getSourceStockStatus: (): Promise<SourceStockStatus> =>
+    apiGet<SourceStockStatus>('/api/v1/system/source-stock'),
   getCoverageCatalog: (): Promise<CoverageCatalogResponse> =>
     apiGet<CoverageCatalogResponse>('/api/v1/external/coverage/catalog'),
   resolveCoverage: (payload: {

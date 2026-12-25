@@ -40,13 +40,23 @@ EMODNET_ZONES = ("belgian_north_sea", "territorial_sea", "exclusive_economic_zon
 _EDITION = "cf51df64-56f9-4a99-b1aa-36b8d7b743a1"
 EMODNET_CATALOG = f"https://doi.org/10.12770/{_EDITION}"
 _SERVICE = "https://ows.emodnet-bathymetry.eu/wcs"
-_COVERAGE = "emodnet:mean"
+_COVERAGE = "emodnet__mean"
+_WCS = "{http://www.opengis.net/wcs/2.0}"
 _GRID_FACTOR = 960
 _NODATA = -99999.0
 
 
 def _url(operation: str, **params) -> str:
-    return f"{_SERVICE}?{urlencode(dict(service='WCS', version='1.0.0', request=operation, coverage=_COVERAGE, **params))}"
+    query = dict(service="WCS", version="2.0.1", request=operation, coverageId=_COVERAGE, **params)
+    return f"{_SERVICE}?{urlencode(query, doseq=True)}"
+
+
+def _coverage_url(bounds: tuple[float, ...]) -> str:
+    # Trim the native WCS grid by its advertised axes, without resampling.
+    return _url(
+        "GetCoverage", format="image/tiff",
+        subset=[f"Lat({bounds[1]:.12f},{bounds[3]:.12f})", f"Long({bounds[0]:.12f},{bounds[2]:.12f})"],
+    )
 
 
 def _fetch(url: str, limit: int, opener=None) -> bytes:
@@ -72,13 +82,21 @@ def _validate_edition(content: bytes) -> None:
         document = ElementTree.fromstring(content)
     except ElementTree.ParseError as exc:
         raise AppError(code="EMODNET_INVALID_DESCRIPTION", message="Ongeldige beschrijving van het EMODnet-model.", status_code=502) from exc
-    metadata = document.findall(".//{http://www.opengis.net/wcs}metadataLink")
-    records = [
-        parse_qs(urlsplit(node.get("{http://www.w3.org/1999/xlink}href", "")).query).get("id", [])
-        for node in metadata
-    ]
-    if [_EDITION] not in records:
-        raise AppError(code="EMODNET_EDITION_UNVERIFIED", message="De WCS bevestigt de verwachte EMODnet-editie 2024 niet.", status_code=502)
+    descriptions = document.findall(f"{_WCS}CoverageDescription")
+    if (
+        document.tag == f"{_WCS}CoverageDescriptions"
+        and len(descriptions) == 1
+        and descriptions[0].findtext(f"{_WCS}CoverageId") == _COVERAGE
+    ):
+        for node in descriptions[0].iter("{http://www.opengis.net/ows/2.0}Metadata"):
+            record = urlsplit(node.get("{http://www.w3.org/1999/xlink}href", ""))
+            if (
+                record.scheme == "https"
+                and record.netloc == "sextant.ifremer.fr"
+                and parse_qs(record.query).get("id") == [_EDITION]
+            ):
+                return
+    raise AppError(code="EMODNET_EDITION_UNVERIFIED", message="De WCS bevestigt de verwachte EMODnet-editie 2024 niet.", status_code=502)
 
 
 def _bounded_grid(scope) -> tuple[tuple[float, ...], int, int]:
@@ -126,7 +144,7 @@ class EmodnetBathymetryAcquisitionService:
     @staticmethod
     def acquire(db, project_id: UUID, payload: MarineBathymetryAcquireRequest, *, opener=None) -> dict:
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found.", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         bbox = payload.bbox
         requested = (bbox.min_x, bbox.min_y, bbox.max_x, bbox.max_y)
         west, south, east, north = requested
@@ -151,11 +169,7 @@ class EmodnetBathymetryAcquisitionService:
         scope = normalize(scope)
         bounds, width, height = _bounded_grid(scope)
         description_url = _url("DescribeCoverage")
-        request_url = _url(
-            "GetCoverage", crs=EMODNET_CRS, response_crs=EMODNET_CRS, format="GeoTIFF",
-            bbox=",".join(f"{value:.12f}" for value in bounds), width=width, height=height,
-            interpolation="nearest",
-        )
+        request_url = _coverage_url(bounds)
         signature = EMODNET_PRODUCT.encode() + str(payload.area_id).encode() + scope.wkb
         request_hash = hashlib.sha256(signature).hexdigest()
         filename = f"emodnet_bathymetry_{request_hash}.tif"

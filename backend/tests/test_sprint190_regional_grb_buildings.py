@@ -205,18 +205,26 @@ def test_partition_persistence_batches_rows_and_guards_source_identity(tmp_path:
     first.write_text(json.dumps({"type": "FeatureCollection", "features": [feature("GBG.1", Polygon([(4, 51), (4.01, 51), (4.01, 51.01), (4, 51.01)]))]}), encoding="utf-8")
     second.write_text(json.dumps({"type": "FeatureCollection", "features": [feature("GBG.2", Polygon([(4.1, 51), (4.11, 51), (4.11, 51.01), (4.1, 51.01)]))]}), encoding="utf-8")
     db = FakeDb()
+    inserted_batches: list[int] = []
+    insert_rows = VectorFeatureService._insert_rows
 
-    persisted = VectorFeatureService.persist_geojson_partitions(
-        db,
-        uuid4(),
-        [first, second],
-        feature_class="buildings",
-        batch_size=1,
-    )
+    def record(session, rows):
+        inserted_batches.append(len(rows))
+        insert_rows(session, rows)
 
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(VectorFeatureService, "_insert_rows", staticmethod(record))
+        persisted = VectorFeatureService.persist_geojson_partitions(
+            db,
+            uuid4(),
+            [first, second],
+            feature_class="buildings",
+            batch_size=1,
+        )
+
+    # Rows go to the database one bounded batch at a time.
     assert persisted == 2
-    assert db.flush_count == 2
-    assert db.expunge_count == 2
+    assert inserted_batches == [1, 1]
     assert {row.source_feature_id for row in db.rows} == {"GBG.1", "GBG.2"}
 
     second.write_text(first.read_text(encoding="utf-8"), encoding="utf-8")

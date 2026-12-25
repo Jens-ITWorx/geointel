@@ -67,6 +67,26 @@ describe('useCoverageResolver', () => {
     })
   })
 
+  it('never renders the previous saved polygon result for a free rectangle with the same bbox', async () => {
+    const seen: Array<CoverageResolveResponse | null> = []
+    const { rerender } = renderHook(
+      ({ areaId }) => {
+        const value = useCoverageResolver({ projectId: 'project-1', bbox, areaId })
+        seen.push(value.coverage)
+        return value
+      },
+      { initialProps: { areaId: 'saved-area' as string | undefined } },
+    )
+    await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+    expect(seen.at(-1)).toBe(coverageResult)
+    seen.length = 0
+
+    rerender({ areaId: undefined })
+
+    expect(seen.length).toBeGreaterThan(0)
+    expect(seen.every((result) => result === null)).toBe(true)
+  })
+
   it('clears stale coverage when the selection is removed', async () => {
     const { result, rerender } = renderHook(
       ({ selection }) => useCoverageResolver({ projectId: 'project-1', bbox: selection }),

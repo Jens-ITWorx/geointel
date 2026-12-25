@@ -13,7 +13,7 @@ from app.core.errors import AppError
 from app.db.session import get_db
 from app.schemas.auth import AuthLoginRequest, AuthSession, AuthSessionEnvelope
 from app.services.auth_service import AuthPrincipal, AuthService
-from app.services.authentik_oidc_service import AuthentikOidcService
+from app.services.authentik_oidc_service import AuthentikOidcService, OidcRejection
 from app.services.demo_quota_service import DemoQuotaService
 from app.services.demo_workflow_service import DemoWorkflowService
 
@@ -229,7 +229,8 @@ def authentik_callback(
             settings,
         )
     except Exception as exc:
-        logger.warning("Authentik callback rejected: %s", type(exc).__name__)
+        reason = exc.category if isinstance(exc, OidcRejection) else type(exc).__name__
+        logger.warning("Authentik callback rejected: %s", reason)
         response = RedirectResponse(
             f"{base_url}/?authentik=error",
             status_code=status.HTTP_302_FOUND,
@@ -277,7 +278,7 @@ def guest_login(
     if retry_after:
         raise AppError(
             code="GUEST_LOGIN_RATE_LIMITED",
-            message="Too many guest sessions were requested. Try again later.",
+            message="Er zijn te veel gastsessies aangevraagd. Probeer het later opnieuw.",
             details={"retry_after_seconds": retry_after},
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         )

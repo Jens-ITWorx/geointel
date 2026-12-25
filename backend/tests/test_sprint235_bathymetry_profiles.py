@@ -362,7 +362,7 @@ def test_bathymetry_contract_and_expansion_roadmap_are_documented() -> None:
     readiness = (ROOT / "scripts" / "run_readiness_check.sh").read_text(encoding="utf-8")
     dockerfile = (ROOT / "deploy" / "unraid" / "Dockerfile.all-in-one").read_text(encoding="utf-8")
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
-    assert "COPY scripts/provision_mol_bathymetry_profiles.py" in dockerfile
+    assert " scripts/provision_mol_bathymetry_profiles.py \\\n" in dockerfile
     operator = (ROOT / "scripts" / "provision_mol_bathymetry_profiles.py").read_text(encoding="utf-8")
     map_workspace = read_map_workspace()
     assert 'DEFAULT_PROJECT_NAME = "Kempen Regional Workbench"' in operator

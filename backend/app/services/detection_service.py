@@ -99,7 +99,7 @@ class DetectionService:
             yolo_adapter_class=yolo_adapter_class,
         )
         if model is None:
-            raise AppError(code="DETECTION_MODEL_NOT_FOUND", message="Detection model not found", status_code=404)
+            raise AppError(code="DETECTION_MODEL_NOT_FOUND", message="Detectiemodel niet gevonden.", status_code=404)
         if model.model_id == "manual-fixture-detector" and parameters.get("fixture_mode") is not True:
             raise AppError(
                 code="FIXTURE_MODE_REQUIRED",
@@ -296,7 +296,7 @@ class DetectionService:
     def get_run(db, analysis_run_id: uuid.UUID) -> DetectionRunRead:
         run = db.get(AnalysisRun, analysis_run_id)
         if not run or run.analysis_type != "detection":
-            raise AppError(code="DETECTION_RUN_NOT_FOUND", message="Detection run not found", status_code=404)
+            raise AppError(code="DETECTION_RUN_NOT_FOUND", message="Detectierun niet gevonden.", status_code=404)
         return DetectionRunRead.model_validate(run)
 
     @staticmethod
@@ -339,7 +339,7 @@ class DetectionService:
         if analysis_run_id is not None:
             run = db.get(AnalysisRun, analysis_run_id)
             if not run or run.analysis_type != "detection":
-                raise AppError(code="DETECTION_RUN_NOT_FOUND", message="Detection run not found", status_code=404)
+                raise AppError(code="DETECTION_RUN_NOT_FOUND", message="Detectierun niet gevonden.", status_code=404)
         rows = DetectionService._query_detection_rows(
             db,
             analysis_run_id=analysis_run_id,
@@ -361,7 +361,7 @@ class DetectionService:
     def get_detection(db, detection_id: uuid.UUID) -> DetectionRead:
         detection = db.get(Detection, detection_id)
         if not detection:
-            raise AppError(code="DETECTION_NOT_FOUND", message="Detection not found", status_code=404)
+            raise AppError(code="DETECTION_NOT_FOUND", message="Detectie niet gevonden.", status_code=404)
         return DetectionRead.model_validate(detection)
 
     @staticmethod
@@ -416,17 +416,17 @@ class DetectionService:
     ) -> dict[str, Any]:
         run = db.get(AnalysisRun, analysis_run_id)
         if not run or run.analysis_type != "detection":
-            raise AppError(code="DETECTION_RUN_NOT_FOUND", message="Detection run not found", status_code=404)
+            raise AppError(code="DETECTION_RUN_NOT_FOUND", message="Detectierun niet gevonden.", status_code=404)
         reference_dataset = db.get(Dataset, reference_dataset_id)
         if not reference_dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message="Reference dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Referentiedataset niet gevonden.", status_code=404)
         if reference_dataset.project_id != run.project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Reference dataset does not belong to detection project", status_code=400)
         if reference_dataset.dataset_type not in {"vector", "geojson"}:
             raise AppError(code="INVALID_DATASET_TYPE", message="Reference dataset must be vector data", status_code=400)
         candidate_dataset = db.get(Dataset, run.dataset_id)
         if not candidate_dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message="Detection source dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Brondataset van de detectie niet gevonden.", status_code=404)
         temporal_compatibility = TemporalCompatibilityService.assess_detection_qa(
             candidate_dataset,
             reference_dataset,
@@ -803,10 +803,10 @@ class DetectionService:
     def _validate_run_request(db, *, project_id: uuid.UUID, dataset_id: uuid.UUID) -> Dataset:
         project = db.get(Project, project_id)
         if not project:
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         dataset = db.get(Dataset, dataset_id)
         if not dataset or dataset.project_id != project_id:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         if dataset.dataset_type != "raster":
             raise AppError(
                 code="INVALID_DATASET_TYPE",
@@ -1004,7 +1004,7 @@ class DetectionService:
         manifest = DetectionService._load_tile_manifest(tile_manifest_path, settings.yolo_max_tiles, settings)
         dataset = db.get(Dataset, dataset_id)
         if dataset is None:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         manifest_binding = TileManifestService.validate_for_inference(
             db,
             dataset,

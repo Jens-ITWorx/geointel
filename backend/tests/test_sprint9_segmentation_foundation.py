@@ -164,7 +164,7 @@ def test_model_registry_returns_segmentation_states() -> None:
     assert models["segmentation-placeholder"].task_type == "segmentation"
     assert models["segmentation-placeholder"].status == "not_configured"
     assert models["fixture-segmenter"].configured is True
-    assert "fixture" in models["fixture-segmenter"].limitation_message.lower()
+    assert "alleen voor uitdrukkelijke test- en demogegevens" in models["fixture-segmenter"].limitation_message.lower()
     assert models["yolo-seg-configured"].status == "not_configured"
     assert models["sam-configured"].status == "not_configured"
 

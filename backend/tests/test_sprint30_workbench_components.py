@@ -42,7 +42,7 @@ def test_quality_results_panel_owns_persisted_quality_check_markup() -> None:
     assert "QualityCheckRead" in quality_panel
     assert "Kwaliteitsresultaten vernieuwen" in quality_panel
     assert "Nog geen bewaarde kwaliteitsresultaten" in quality_panel
-    assert "check.metrics.map" in quality_panel
+    assert "check.metrics.filter((metric) => !CORE_METRIC_ORDER.includes(metric.metric_key)).map" in quality_panel
     assert "fetch(" not in quality_panel
     assert "api" not in quality_panel.lower()
 

@@ -42,7 +42,7 @@ export function useChangeDetectionWorkflow({
       return
     }
     if (sourceDatasetId === targetDatasetId) {
-      setChangeDetectionError('Source and target datasets must differ')
+      setChangeDetectionError('Kies twee verschillende vectorbronnen.')
       return
     }
     if (changeIouThreshold < 0 || changeIouThreshold > 1) {
@@ -75,7 +75,7 @@ export function useChangeDetectionWorkflow({
         await loadDatasetJobs(selectedProjectId, sourceDatasetId)
       }
     } catch (error) {
-      setChangeDetectionError(formatError(error, 'Change detection failed'))
+      setChangeDetectionError(formatError(error, 'De wijzigingsanalyse is mislukt.'))
     } finally {
       setRunningChangeDetection(false)
     }

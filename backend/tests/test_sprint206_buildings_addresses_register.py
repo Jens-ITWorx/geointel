@@ -362,7 +362,7 @@ def test_operator_is_canonical_packaged_and_mol_scoped_in_explorer() -> None:
     assert "INSERT INTO vector_features" not in operator
     assert "VolledigAdres" in operator and '"VolledigAdres", "Straatnaam"' in operator
     assert '"provision_buildings_addresses_register.py"' in service
-    assert "COPY scripts/provision_buildings_addresses_register.py" in dockerfile
+    assert " scripts/provision_buildings_addresses_register.py \\\n" in dockerfile
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "datasetCoversSelectedArea" in workspace
     assert "digitaal_vlaanderen_buildings_addresses_register' ? 5_000_000" in workspace

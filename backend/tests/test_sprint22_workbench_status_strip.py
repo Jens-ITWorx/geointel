@@ -22,7 +22,7 @@ def test_frontend_wires_v1_workbench_status_strip() -> None:
     assert "Status werkruimte:" in component
     assert "Kaartwerkruimte is gebruiksklaar" in component
     assert "workbench-status-strip" in css
-    assert "status-tile-ready" in css
+    assert "status-tile-warning" in css
 
 
 def test_workbench_status_strip_summarizes_existing_v1_loop_only() -> None:

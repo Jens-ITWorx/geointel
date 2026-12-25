@@ -5,8 +5,9 @@ from numbers import Real
 from typing import Any
 
 from pyproj import CRS, Transformer
-from shapely import force_2d, get_coordinates
+from shapely import force_2d, get_coordinates, segmentize
 from shapely.geometry import MultiPolygon, box, shape
+from shapely.geometry.base import BaseGeometry
 from shapely.ops import transform
 
 
@@ -118,3 +119,21 @@ def area_m2(geom: MultiPolygon) -> float:
 
 def geometry_bbox_polygon(geom: MultiPolygon):
     return box(*geom.bounds)
+
+
+# About 350 by 550 m in Belgium. A straight line in degrees is curved in a
+# metric grid: 4 m off its chord over 13 km, 20 m over 30 km and more than
+# 200 m over 100 km. Within one segment the difference is a few millimetres.
+SELECTION_SEGMENT_DEGREES = 0.005
+
+
+def project_selection(project, geometry_4326: BaseGeometry) -> BaseGeometry:
+    """Project a WGS84 selection so that its edges stay where they are.
+
+    Projecting only the corners replaces every edge by its chord. A large
+    rectangle then loses a strip along its southern edge and gains one along
+    its northern edge, and two neighbouring parts with different corners on
+    their common edge no longer meet.
+    """
+
+    return transform(project, segmentize(geometry_4326, SELECTION_SEGMENT_DEGREES))

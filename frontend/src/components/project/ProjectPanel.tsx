@@ -17,7 +17,7 @@ function isAdvancedProject(project: ProjectRead): boolean {
 
 function projectDisplayName(project: ProjectRead): string {
   if (project.name === NATIONAL_PROJECT_NAME) {
-    return 'België en Belgische Noordzee'
+    return 'België'
   }
   if (project.name === REGIONAL_PROJECT_NAME) {
     return 'Kempen · volledige regionale werkruimte'

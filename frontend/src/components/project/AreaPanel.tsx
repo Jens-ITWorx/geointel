@@ -5,7 +5,7 @@ const AREA_CATALOG_PAGE_SIZE = 12
 
 function projectDisplayName(project: ProjectRead | null): string {
   if (project?.name === 'Belgium and North Sea Workbench') {
-    return 'België en Belgische Noordzee'
+    return 'België'
   }
   if (project?.name === 'Kempen Regional Workbench') {
     return 'Kempen · volledige regio'
@@ -139,7 +139,7 @@ export function AreaPanel({
                     setSearchQuery(event.target.value)
                     setPage(1)
                   }}
-                  placeholder="Bijvoorbeeld Brussel, Namen of Noordzee"
+                  placeholder="Bijvoorbeeld Brussel, Namen of Oostende"
                 />
               </label>
               <div className="catalog-pagination" aria-label="Paginering van gebieden">

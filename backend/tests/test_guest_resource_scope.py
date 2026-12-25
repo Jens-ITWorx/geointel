@@ -214,6 +214,10 @@ def test_matching_guest_query_cannot_authorize_another_projects_resource(
             {"reference_dataset_id": str(DATASET_ID)},
         ),
         (
+            "/api/v1/qa/detections-vs-reference",
+            {"candidate_dataset_id": str(DATASET_ID), "reference_dataset_id": str(DETECTION_ID)},
+        ),
+        (
             "/api/v1/exports/geojson",
             {"export_kind": "dataset", "dataset_id": str(DATASET_ID)},
         ),

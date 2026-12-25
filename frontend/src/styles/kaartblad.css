@@ -1,0 +1,904 @@
+/* ============================================================================
+   Werkbank: kaart centraal, vaste zijpanelen
+   ----------------------------------------------------------------------------
+   De kaart vult het werkblad tussen twee vaste panelen: themakeuze links,
+   inzichten rechts. Beide staan tegen de schermrand en klappen in tot een lip
+   aan de rand van de kaart. De andere werkbladen zijn witte kaarten op
+   een koelgrijs canvas. Eén petrol accent (--gi-mark) markeert de selectie, de
+   hoofdactie en de focus; al de rest blijft neutraal.
+
+   Laadt na geointel-system.css, dat de tokens levert.
+   ========================================================================== */
+
+body[data-contrast=on] :is(.workbench-shell, .secondary-display-content) {
+  --gi-ink-950: CanvasText;
+  --gi-ink-800: CanvasText;
+  --gi-ink-600: CanvasText;
+  --gi-ink-500: CanvasText;
+  --gi-ink-400: CanvasText;
+  --gi-ink-300: CanvasText;
+  --gi-surface: Canvas;
+  --gi-canvas: Canvas;
+  --gi-surface-soft: Canvas;
+  --gi-surface-sunken: Canvas;
+  --gi-sea: Canvas;
+  --gi-land: Canvas;
+  --gi-on-land: CanvasText;
+  --gi-line: GrayText;
+  --gi-line-strong: CanvasText;
+  --text: CanvasText;
+  --muted: CanvasText;
+  --line: GrayText;
+  --atlas-muted: CanvasText;
+  --gi-text-muted: CanvasText;
+}
+
+body[data-theme=dark] .workbench-shell { color-scheme: dark; }
+body[data-theme=light] .workbench-shell { color-scheme: light; }
+
+/* ------------------------------------------------------------ typografie -- */
+
+body .workbench-shell {
+  --sheet-left: 304px;
+  --sheet-right: 340px;
+  --sheet-bar: 56px;
+  --gi-topbar-h: var(--sheet-bar);
+  color: var(--gi-ink-950);
+  background: var(--gi-canvas);
+  font-size: 14px;
+  /* Vaste cijferbreedte alleen voor meetwaarden: Inter zet anders ook het
+     koppelteken op cijferbreedte. */
+  font-variant-numeric: normal;
+  scrollbar-color: var(--gi-line-strong) transparent;
+  scrollbar-width: thin;
+}
+
+@media (max-width: 1360px), (max-height: 780px) {
+  body .workbench-shell {
+    --sheet-left: 264px;
+    --sheet-right: 320px;
+    --sheet-bar: 50px;
+  }
+}
+
+.workbench-shell :is(h2, h3, .metric, .workspace-heading h2, .panel-title-row h2, .geo-panel-heading h3) {
+  font-family: var(--gi-font-display);
+  font-weight: 600;
+  letter-spacing: -.015em;
+  line-height: 1.25;
+}
+
+.workbench-shell :is(h4, h5) { font-weight: 600; letter-spacing: 0; text-transform: none; }
+
+/* Labels staan in gewone letters. Kapitalen met spatiëring lazen als decor. */
+.workbench-shell :is(.eyebrow, .geo-loaded-scope > span, .geo-source-summary > span, .nav-section-label, .atlas-lens h4, .data-section-label, .section-label, dt, label, th) {
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.workbench-shell :is(.eyebrow, .geo-loaded-scope > span, .geo-source-summary > span, .data-section-label) {
+  color: var(--gi-ink-600);
+  font: 500 12.5px/1.35 var(--gi-font-display);
+}
+
+.workbench-shell :is(button, input, select, textarea, summary) { font-weight: 500; box-shadow: none; }
+.workbench-shell :is(input, select, textarea) { font-weight: 450; }
+.workbench-shell :is(button, input, select, textarea) { border-radius: var(--gi-radius-sm); }
+.workbench-shell :is(input, select, textarea) { border-color: var(--gi-line-strong); background: var(--gi-surface); color: var(--gi-ink-950); }
+
+/* ---------------------------------------------------------------- knoppen -- */
+
+.workbench-shell .workbench-main .primary-action {
+  border: 1px solid transparent;
+  border-radius: var(--gi-radius-md);
+  background: var(--gi-mark);
+  color: var(--gi-on-mark);
+  font-weight: 600;
+}
+.workbench-shell .workbench-main .primary-action:hover:enabled { border-color: transparent; background: var(--gi-mark-strong); color: var(--gi-on-mark); }
+.workbench-shell .workbench-main .secondary-action {
+  border: 1px solid var(--gi-line-strong);
+  border-radius: var(--gi-radius-md);
+  background: var(--gi-surface);
+  color: var(--gi-ink-950);
+}
+.workbench-shell .workbench-main .secondary-action:hover:enabled { border-color: var(--gi-ink-300); background: var(--gi-surface-soft); }
+.workbench-shell .workbench-main button:disabled { opacity: 1; color: var(--gi-ink-400); }
+.workbench-shell .workbench-main .primary-action:disabled { background: var(--gi-surface-sunken); color: var(--gi-ink-400); box-shadow: none; }
+.workbench-shell .workbench-main .secondary-action:disabled { border-color: var(--gi-line-strong); }
+
+/* --------------------------------------------------------------- bovenbalk -- */
+
+.workbench-shell .workbench-layout { display: flex; flex-direction: column; min-height: 100dvh; background: none; }
+
+.workbench-shell .workbench-topbar {
+  position: relative;
+  z-index: 60;
+  display: flex;
+  flex: none;
+  gap: 4px;
+  align-items: stretch;
+  min-height: var(--sheet-bar);
+  padding: 0 16px 0 20px;
+  border: 0;
+  border-bottom: 1px solid var(--gi-line);
+  background: var(--gi-surface);
+  color: var(--gi-ink-950);
+  box-shadow: none;
+  /* Een filter zou de vaste tabbalk op mobiel aan deze balk binden. */
+  backdrop-filter: none;
+}
+
+.workbench-shell .workbench-topbar .workbench-sidebar {
+  position: static;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: row;
+  gap: 28px;
+  align-items: stretch;
+  width: auto;
+  min-width: 0;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: none;
+  color: inherit;
+  box-shadow: none;
+}
+
+.workbench-shell .workbench-topbar .sidebar-brand { display: flex; flex: none; gap: 10px; align-items: center; min-height: 0; margin: 0; padding: 0; border: 0; overflow: visible; }
+.workbench-shell .workbench-topbar .sidebar-brand .brand-mark { flex: none; width: 28px; height: 28px; border: 0; border-radius: 0; background: none; box-shadow: none; }
+.workbench-shell .sidebar-brand .sidebar-brand-copy { display: block; }
+.workbench-shell .sidebar-brand strong { color: var(--gi-ink-950); font-size: 16px; font-weight: 650; letter-spacing: -.02em; }
+
+.workbench-shell .workbench-topbar .workbench-sidebar nav {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: row;
+  gap: 2px;
+  align-items: center;
+  min-width: 0;
+  padding: 0;
+  overflow: visible;
+}
+.workbench-shell .workbench-sidebar .nav-group { display: contents; }
+.workbench-shell .nav-section-label { display: none; }
+
+/* Tabbladen als rustige knoppen; het actieve blad staat donker. */
+.workbench-shell .workbench-topbar .workbench-sidebar .nav-item {
+  display: flex;
+  flex: none;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  height: 34px;
+  min-height: 0;
+  margin: 0;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--gi-radius-md);
+  background: none;
+  color: var(--gi-ink-600);
+  box-shadow: none;
+}
+.workbench-shell .workbench-sidebar .nav-item .nav-item-icon { display: none; }
+.workbench-shell .workbench-sidebar .nav-item::before,
+.workbench-shell .workbench-sidebar .nav-item::after { display: none; }
+.workbench-shell .workbench-topbar .workbench-sidebar .nav-item span {
+  width: auto;
+  overflow: visible;
+  color: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: -.005em;
+  line-height: 1.2;
+  text-transform: none;
+}
+.workbench-shell .workbench-topbar .workbench-sidebar .nav-item:hover { background: var(--gi-surface-sunken); color: var(--gi-ink-950); }
+.workbench-shell .workbench-topbar .workbench-sidebar .nav-item.nav-item-active { background: var(--gi-ink-950); color: var(--gi-surface); }
+.workbench-shell .workbench-topbar .workbench-sidebar .nav-item.nav-item-active span { font-weight: 550; }
+
+.workbench-shell .workbench-topbar .context-health { display: flex; flex: none; gap: 7px; align-items: center; margin: 0 8px 0 auto; padding: 0; border: 0; background: none; color: var(--gi-ink-800); }
+.workbench-shell .context-health > span { width: 8px; height: 8px; border-radius: 50%; background: var(--gi-ok); box-shadow: none; }
+.workbench-shell .context-health strong { color: inherit; font-size: 13px; font-weight: 500; }
+.workbench-shell .context-health[data-state=busy] > span { background: var(--gi-warn); }
+.workbench-shell .workbench-topbar .context-health[data-state=error] { color: var(--gi-danger); }
+.workbench-shell .context-health[data-state=error] > span { border-radius: 1px; background: var(--gi-danger); }
+
+.workbench-shell :is(.workbench-view-menu, .context-account) { position: relative; display: flex; flex: none; align-items: center; padding: 0; border: 0; background: none; font-size: 13.5px; }
+.workbench-shell :is(.workbench-view-menu, .context-account) > summary {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: var(--gi-radius-sm);
+  color: var(--gi-ink-800);
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+}
+.workbench-shell :is(.workbench-view-menu, .context-account) > summary::-webkit-details-marker { display: none; }
+.workbench-shell :is(.workbench-view-menu, .context-account) > summary:hover,
+.workbench-shell :is(.workbench-view-menu, .context-account)[open] > summary { background: var(--gi-surface-sunken); color: var(--gi-ink-950); }
+.workbench-shell :is(.workbench-view-menu, .context-account) > summary svg { width: 16px; height: 16px; color: inherit; }
+.workbench-shell .context-account > summary span { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.workbench-shell :is(.workbench-view-menu-body, .context-account-body) {
+  position: absolute;
+  z-index: 70;
+  top: calc(100% - 6px);
+  right: 0;
+  display: grid;
+  gap: 2px;
+  width: 248px;
+  padding: 8px;
+  border: 1px solid var(--gi-line);
+  border-radius: var(--gi-radius-lg);
+  background: var(--gi-surface);
+  box-shadow: var(--gi-shadow-lg);
+}
+.workbench-shell .workbench-view-menu-body .atlas-display { display: contents; }
+.workbench-shell .workbench-view-menu .workbench-view-menu-body button {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  height: auto;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--gi-radius-sm);
+  background: none;
+  color: var(--gi-ink-950);
+  font: 500 14px/1.2 var(--gi-font-display);
+}
+.workbench-shell .workbench-view-menu .workbench-view-menu-body button:hover { background: var(--gi-brand-50); }
+.workbench-shell .workbench-view-menu .workbench-view-menu-body button span { position: static; display: inline; width: auto; height: auto; overflow: visible; clip-path: none; }
+.workbench-shell .workbench-view-menu .workbench-view-menu-body button svg { width: 17px; height: 17px; }
+.workbench-shell .context-account .context-account-body { gap: 8px; width: 296px; padding: 16px; }
+.workbench-shell .context-account-body p { margin: 0; color: var(--gi-ink-600); line-height: 1.45; }
+.workbench-shell .context-account .context-account-body button {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: auto;
+  min-height: 40px;
+  margin-top: 4px;
+  border: 1px solid var(--gi-line-strong);
+  background: var(--gi-surface);
+  color: var(--gi-ink-950);
+  font-size: 14px;
+}
+.workbench-shell .context-account .context-account-body button svg { width: 16px; height: 16px; }
+
+/* ------------------------------------------------------------- werkbladen -- */
+
+/* Een blad wisselt meteen, zonder invliegen. Een blijvende transform zou ook
+   vaste onderdelen aan het blad binden in plaats van aan het scherm. */
+.workbench-shell .workbench-main { animation: none; transform: none; }
+
+.workbench-shell .workbench-main:not(.workbench-main-map) { padding: 0 clamp(20px, 3vw, 56px) 48px; background: var(--gi-canvas); }
+
+.workbench-shell .workbench-main:not(.workbench-main-map) > .workspace-heading {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 16px 40px;
+  align-items: flex-end;
+  justify-content: space-between;
+  height: auto;
+  min-height: 0;
+  margin: 0 0 24px;
+  padding: 32px 0 4px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.workbench-shell .workspace-heading .workspace-heading-copy h2 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; }
+.workbench-shell .workspace-heading .workspace-heading-copy p { margin: 8px 0 0; color: var(--gi-ink-600); font-size: 15px; }
+.workbench-shell .workspace-heading .workspace-heading-actions { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: center; margin: 0; }
+.workbench-shell .workspace-heading .context-bar { display: flex; gap: 28px; max-width: none; margin: 0; }
+.workbench-shell .workspace-heading .context-bar > div::before { display: none; }
+.workbench-shell .workspace-heading .context-bar > div { display: block; min-width: 0; max-width: 220px; padding: 0; border: 0; }
+.workbench-shell .workspace-heading .context-bar dt { color: var(--gi-ink-600); font-size: 12.5px; }
+.workbench-shell .workspace-heading .context-bar dd { margin: 1px 0 0; overflow: hidden; font-size: 14px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.workbench-shell .workspace-heading .inspector-toggle { min-height: 38px; border: 1px solid var(--gi-line-strong); border-radius: var(--gi-radius-md); background: var(--gi-surface); color: var(--gi-ink-950); }
+.workbench-shell .workspace-heading .inspector-toggle-active { background: var(--gi-ink-950); color: var(--gi-surface); }
+
+.workbench-shell .workbench-main:not(.workbench-main-map) :is(.workspace-panel, .export-center, .workspace-grid > section, .overview-actions) {
+  border: 1px solid var(--gi-line);
+  border-radius: var(--gi-radius-lg);
+  background: var(--gi-surface);
+  box-shadow: var(--gi-shadow-xs);
+}
+.workbench-shell .workbench-main :is(.dataset-list, .entity-list, .quality-check-list, .export-list, .model-list, .metric-list) { gap: 0; }
+
+/* Rijen in een lijst, geen losse kaartjes. */
+.workbench-shell .workbench-main :is(.entity-card, .dataset-card, .model-card, .model-option-card, .quality-check-card, .export-card, .latest-artifact-card, .handoff-action-card, .provider-provenance-card, .metric-list li, .operator-profile-card, .ai-lab-model-surface, .ai-lab-run-surface, .ai-lab-results-surface, .ai-lab-qa-surface, .source-domain-grid article, .system-provider-card, .status-tile, .overview-command-card) {
+  margin: 0;
+  padding-block: 14px;
+  border: 0;
+  border-top: 1px solid var(--gi-line);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.workbench-shell .workbench-main :is(.entity-card, .dataset-card, .quality-check-card, .export-card, .model-option-card, .geo-theme-result-row):is(:hover, :focus-within) { background: var(--gi-surface-soft); }
+.workbench-shell .workbench-main :is(.entity-card-active, .dataset-card-active, .operator-profile-card-selected, .model-option-card-selected),
+.workbench-shell .quality-history-surface .quality-check-list .quality-check-card[data-selected=true] { background: var(--gi-brand-50); box-shadow: none; }
+.workbench-shell :is(.export-summary-surface, .quality-summary-surface, .quality-drilldown-surface, .export-handoff-surface, .latest-artifact-surface, .export-actions-surface, .quality-history-surface, .export-history-surface, .quality-control-surface) {
+  padding: 16px 0;
+  border: 0;
+  border-top: 1px solid var(--gi-line);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+/* Meetwaarden: groot, breed en zonder kader. */
+.workbench-shell :is(.quality-summary-grid, .quality-metric-grid, .quality-score-row, .geo-primary-metrics, .geo-image-quality-metrics, .handoff-readiness-grid, .summary-grid) > div {
+  padding: 4px 16px 4px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.workbench-shell :is(.quality-summary-grid, .quality-metric-grid, .quality-score-row, .geo-primary-metrics, .geo-image-quality-metrics, .summary-grid) > div span { color: var(--gi-ink-600); font-size: 13px; letter-spacing: 0; text-transform: none; }
+.workbench-shell :is(.quality-summary-grid, .quality-metric-grid, .quality-score-row, .geo-primary-metrics, .geo-image-quality-metrics, .summary-grid) > div strong {
+  color: var(--gi-ink-950);
+  font: 600 24px/1.2 var(--gi-font-display);
+  letter-spacing: -.02em;
+}
+.workbench-shell .quality-metric-section .quality-metric-grid { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+
+.workbench-shell :is(.workspace-panel, .geo-results-panel, .export-center) details > summary { padding-block: 10px; color: var(--gi-ink-950); cursor: pointer; }
+.workbench-shell :is(.workspace-panel, .geo-results-panel, .export-center) details > summary:is(:hover, :focus-visible) { color: var(--gi-brand-600); }
+.workbench-shell .workbench-main :is(.empty-state, .result-state-empty, .result-state-error, .quality-user-empty-state) {
+  gap: 8px;
+  min-height: auto;
+  padding: 18px 20px;
+  border: 1px dashed var(--gi-line-strong);
+  border-radius: var(--gi-radius-md);
+  background: var(--gi-surface-soft);
+}
+.workbench-shell .workbench-main :is(.result-state-empty, .empty-state, .quality-user-empty-state)::after { display: none; }
+.workbench-shell .workbench-main .result-state-error { background: var(--gi-danger-soft); }
+.workbench-shell .workbench-main :is(.quality-empty-context, .quality-empty-inspector, .assistant-composer, .assistant-suggestions, .system-command-surface, .data-selection-summary, .dataset-role-summary, .handoff-summary-card) {
+  border-color: var(--gi-line);
+  border-radius: var(--gi-radius-md);
+  background: var(--gi-surface-soft);
+  box-shadow: none;
+}
+.workbench-shell .workbench-main .system-provider-panel { padding: 0; background: none; }
+.workbench-shell .workbench-main :is(.system-command-actions, .button-row) button { margin: 0; }
+.workbench-shell .quality-check-actions button[aria-pressed=true] { border-color: var(--gi-ink-950); background: var(--gi-ink-950); color: var(--gi-surface); }
+.workbench-shell .export-card details :is(code, p, summary) { overflow-wrap: anywhere; white-space: normal; }
+
+/* ------------------------------------------------------------- kaartblad -- */
+
+.map-sheet { position: relative; width: 100%; height: 100%; min-height: inherit; }
+.workbench-shell .map-sheet > .map-container { position: absolute; inset: 0; width: auto; height: auto; min-height: 0; max-height: none; border: 0; border-radius: 0; }
+
+.workbench-shell .geo-explorer .geo-explorer-header {
+  z-index: 6;
+  display: flex;
+  flex: none;
+  flex-flow: column nowrap;
+  gap: 14px;
+  align-items: stretch;
+  justify-content: flex-start;
+  min-height: 0;
+  padding: 22px 20px 12px;
+  overflow: visible;
+  border: 0;
+  background: var(--gi-surface);
+}
+.workbench-shell .geo-explorer-header .geo-atlas-title { display: flex; flex: none; gap: 8px; align-items: center; width: 100%; }
+.workbench-shell .geo-explorer-header .geo-atlas-title > div { flex: 1; min-width: 0; }
+.workbench-shell .geo-explorer-header .geo-atlas-title h2 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -.02em; line-height: 1.12; overflow-wrap: anywhere; white-space: normal; }
+.workbench-shell .geo-explorer-header .geo-atlas-title p { display: block; margin: 6px 0 0; color: var(--gi-ink-600); font-size: 14px; }
+.workbench-shell .geo-explorer-header .municipality-search { display: block; width: 100%; min-width: 0; margin: 0; padding: 0; overflow: visible; border: 0; background: none; box-shadow: none; }
+.workbench-shell .geo-explorer .geo-explorer-header .municipality-search > :is(.municipality-search-copy, .municipality-search-status) { display: none; }
+.workbench-shell .geo-explorer .municipality-search-control label { margin: 0; }
+.workbench-shell .municipality-search input { height: 40px; min-height: 40px; font-size: 14px; }
+.workbench-shell .geo-explorer-header .geo-explorer-header-tools { display: block; width: 100%; margin: 0; padding: 0; border: 0; background: none; }
+
+.workbench-shell .geo-explorer .geo-analysis-mode {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0;
+  width: 100%;
+  margin: 0;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--gi-radius-md);
+  background: var(--gi-brand-50);
+}
+.workbench-shell .geo-explorer .geo-analysis-mode button {
+  width: auto;
+  min-width: 0;
+  min-height: 36px;
+  margin: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--gi-ink-600);
+  font: 500 13.5px/1.2 var(--gi-font-display);
+  white-space: nowrap;
+  box-shadow: none;
+}
+.workbench-shell .geo-explorer .geo-analysis-mode button.active { background: var(--gi-surface); color: var(--gi-ink-950); box-shadow: 0 1px 2px rgb(15 23 42 / 12%); }
+body[data-theme=dark] .workbench-shell .geo-explorer .geo-analysis-mode button.active { background: var(--gi-ink-950); color: var(--gi-surface); }
+
+.workbench-shell .geo-explorer .geo-theme-panel .geo-panel-heading { display: flex; flex: none; align-items: center; height: auto; min-height: 0; padding: 8px 20px 4px; border: 0; background: none; }
+.workbench-shell .geo-explorer .geo-panel-heading h3 { margin: 0; font-size: 15px; }
+.workbench-shell .geo-explorer .geo-theme-panel .geo-loaded-scope { display: none; }
+.workbench-shell .geo-explorer .geo-theme-panel .geo-theme-search { display: flex; flex: none; align-items: center; height: 38px; min-height: 38px; margin: 6px 20px; padding: 0 10px; border: 1px solid var(--gi-line-strong); border-radius: var(--gi-radius-sm); background: var(--gi-surface); }
+.workbench-shell .geo-explorer .geo-theme-panel .geo-theme-search input { height: 30px; min-height: 30px; padding: 2px 4px; border: 0; background: none; font-size: 14px; }
+.workbench-shell .geo-explorer .geo-theme-panel .geo-select-all-themes { display: flex; flex: none; gap: 11px; align-items: center; justify-content: flex-start; width: auto; min-height: 36px; margin: 0 20px; padding: 0; border: 0; border-bottom: 1px solid var(--gi-line); border-radius: 0; background: none; color: var(--gi-brand-600); font-size: 14px; }
+.workbench-shell .geo-explorer .geo-theme-panel .geo-select-all-themes svg { width: 17px; height: 17px; }
+
+.workbench-shell .geo-explorer .geo-theme-panel .geo-theme-list { display: block; flex: 1 1 160px; gap: 0; min-height: 120px; max-height: none; margin: 0; padding: 2px 20px 8px; overflow-y: auto; scrollbar-gutter: auto; }
+.workbench-shell .geo-explorer .geo-theme-panel .geo-theme-option {
+  position: relative;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 22px;
+  gap: 11px;
+  align-items: center;
+  width: 100%;
+  min-height: 37px;
+  margin: 0;
+  padding: 4px 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--gi-ink-950);
+  text-align: left;
+  box-shadow: none;
+}
+.workbench-shell .geo-theme-option .geo-theme-check { display: grid; place-items: center; width: 18px; height: 18px; border: 1.5px solid var(--gi-line-strong); border-radius: var(--gi-radius-xs); }
+.workbench-shell .geo-theme-option .geo-theme-check svg { width: 13px; height: 13px; stroke-width: 3.4; }
+.workbench-shell .geo-theme-option:enabled:hover .geo-theme-check { border-color: var(--gi-mark); }
+.workbench-shell .geo-theme-option-active .geo-theme-check { border-color: var(--gi-mark); background: var(--gi-mark); color: var(--gi-on-mark); }
+.workbench-shell .geo-theme-option > span:nth-child(2) { align-self: center; }
+.workbench-shell .geo-theme-option span strong { color: inherit; font: 500 14px/1.3 var(--gi-font-display); }
+.workbench-shell .geo-theme-option-active span strong { font-weight: 600; }
+.workbench-shell .geo-theme-option .geo-theme-swatch { width: 22px; height: 12px; border: 1.5px solid var(--theme-line); border-radius: 2px; background: color-mix(in srgb, var(--theme-fill) 62%, var(--gi-surface)); }
+/* De toestand staat al in het selectievakje; de tekst blijft voor schermlezers. */
+.workbench-shell .geo-theme-option > i,
+.workbench-shell .geo-theme-panel .geo-theme-option small { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.workbench-shell .workbench-main .geo-explorer .geo-theme-option:disabled { color: var(--gi-ink-400); opacity: 1; }
+.workbench-shell .geo-theme-option:disabled .geo-theme-check { border-style: dotted; }
+.workbench-shell .geo-theme-option:disabled .geo-theme-swatch { opacity: .35; }
+.workbench-shell .geo-theme-unavailable { margin-top: 6px; border-top: 1px solid var(--gi-line); }
+.workbench-shell .geo-theme-unavailable > summary { padding: 10px 0; color: var(--gi-ink-600); font-size: 13.5px; font-weight: 500; cursor: pointer; }
+
+.workbench-shell .geo-explorer .geo-theme-panel .geo-theme-actions { position: static; display: grid; flex: none; gap: 6px; margin: 0; padding: 12px 20px 16px; border: 0; border-top: 1px solid var(--gi-line); background: var(--gi-surface); box-shadow: none; }
+.workbench-shell .geo-explorer .geo-theme-panel .geo-theme-actions > span { display: none; }
+.workbench-shell .geo-explorer .geo-theme-panel .geo-theme-actions button { width: 100%; min-width: 0; min-height: 46px; margin: 0; font-size: 15px; white-space: normal; }
+.workbench-shell .geo-explorer .geo-theme-panel .geo-theme-actions small { display: block; margin: 0; color: var(--gi-ink-600); font-size: 13px; line-height: 1.4; }
+.workbench-shell .geo-explorer .geo-theme-panel .geo-source-summary { display: none; }
+.workbench-shell .geo-explorer .geo-theme-panel > :is(.geo-scope-select, .geo-time-controls, .geo-data-notice, .error) { flex: none; margin: 8px 20px; }
+
+/* Kaartgereedschap drijft op de kaart, binnen de rand. */
+.workbench-shell .geo-explorer .geo-map-stage > .geo-map-toolbar { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; margin: 0; border: 0; box-shadow: none; backdrop-filter: none; }
+.workbench-shell .geo-map-toolbar .geo-map-step { display: none; }
+.workbench-shell .geo-explorer .geo-map-toolbar :is(.geo-map-actions, .geo-map-tools, .atlas-lenses) { display: flex; gap: 0; align-items: stretch; margin: 0; padding: 0; border: 0; background: none; }
+.workbench-shell .geo-explorer .geo-map-toolbar :is(.geo-map-actions, .geo-map-tools) { border-radius: var(--gi-radius-md); background: var(--gi-surface); box-shadow: var(--gi-shadow-md); }
+.workbench-shell .workbench-main .geo-explorer .geo-map-toolbar :is(button, summary) {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  width: auto;
+  min-width: 0;
+  min-height: 42px;
+  margin: 0;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--gi-ink-950);
+  font: 500 13.5px/1.2 var(--gi-font-display);
+  white-space: nowrap;
+  box-shadow: none;
+}
+.workbench-shell .workbench-main .geo-explorer .geo-map-toolbar :is(button, summary):hover { background: var(--gi-brand-50); color: var(--gi-ink-950); }
+.workbench-shell .workbench-main .geo-explorer .geo-map-toolbar button:disabled { background: none; color: var(--gi-ink-300); }
+.workbench-shell .geo-explorer .geo-map-toolbar svg { width: 17px; height: 17px; }
+.workbench-shell .workbench-main .geo-explorer .geo-map-actions > button + button,
+.workbench-shell .workbench-main .geo-explorer .geo-map-tools :is(.atlas-lenses button, .geo-explorer-advanced) { border-left: 1px solid var(--gi-line); }
+.workbench-shell .workbench-main .geo-explorer .geo-map-actions > button:first-child,
+.workbench-shell .workbench-main .geo-explorer .geo-map-tools summary { border-radius: var(--gi-radius-md) 0 0 7px; }
+.workbench-shell .workbench-main .geo-explorer :is(.geo-map-actions, .geo-map-tools, .geo-map-tools > .atlas-lenses:last-child) > button:last-child { border-radius: 0 var(--gi-radius-md) var(--gi-radius-md) 0; }
+.workbench-shell .workbench-main .geo-explorer .geo-map-toolbar .geo-map-actions .geo-draw-active { background: var(--gi-mark); color: var(--gi-on-mark); }
+.workbench-shell .workbench-main .geo-explorer .geo-map-toolbar .atlas-lenses button[aria-pressed=true] { background: var(--gi-ink-950); color: var(--gi-surface); }
+.workbench-shell .geo-explorer .geo-explorer-advanced span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.workbench-shell .geo-explorer .geo-coordinate-selection { position: static; min-width: 0; margin: 0; }
+.workbench-shell .geo-explorer .geo-coordinate-selection > summary { list-style: none; }
+.workbench-shell .geo-explorer .geo-coordinate-selection > summary::-webkit-details-marker { display: none; }
+.workbench-shell .geo-explorer .geo-coordinate-selection .geo-coordinate-selection-body { position: absolute; z-index: 30; inset: calc(100% + 8px) 0 auto auto; width: min(380px, 100%); max-height: 60dvh; padding: 16px; overflow: auto; border: 0; border-radius: var(--gi-radius-lg); background: var(--gi-surface); box-shadow: var(--gi-shadow-lg); }
+.workbench-shell .geo-explorer .geo-coordinate-selection-grid label,
+.workbench-shell .geo-explorer .geo-coordinate-selection-body small { font-size: 13px; }
+.workbench-shell .workbench-main .geo-explorer .geo-map-toolbar .geo-coordinate-selection-body button { justify-content: center; border: 1px solid var(--gi-line-strong); border-radius: var(--gi-radius-sm); }
+
+.workbench-shell .geo-explorer .geo-map-stage .geo-map-canvas { border: 0; background: var(--gi-surface); }
+.workbench-shell .geo-map-stage .map-container .maplibregl-ctrl-top-right { top: auto; right: 0; bottom: 34px; }
+.workbench-shell .geo-map-stage .map-container .maplibregl-ctrl-group { overflow: hidden; border: 0; border-radius: var(--gi-radius-md); background: var(--gi-surface); box-shadow: var(--gi-shadow-md); }
+.workbench-shell .geo-map-stage .map-container .maplibregl-ctrl-group button { width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 0; }
+.workbench-shell .geo-map-stage .geo-map-canvas .maplibregl-ctrl-attrib { background: var(--gi-surface); color: var(--gi-ink-600); }
+.workbench-shell .geo-map-stage .geo-map-canvas .maplibregl-ctrl-attrib a { color: var(--gi-ink-800); }
+.workbench-shell .geo-explorer .geo-map-canvas > .geo-map-legend { right: auto; bottom: 38px; left: 38px; display: flex; flex-wrap: wrap; gap: 6px 14px; max-width: calc(100% - 300px); padding: 9px 13px; border: 0; border-radius: var(--gi-radius-md); background: var(--gi-surface); color: var(--gi-ink-950); font-size: 13px; box-shadow: var(--gi-shadow-md); }
+.workbench-shell .geo-explorer .geo-map-canvas > .geo-map-legend:empty { display: none; }
+.workbench-shell .geo-explorer .geo-map-canvas > .geo-viewport-status { bottom: 86px; left: 38px; max-width: 44%; }
+.workbench-shell .geo-explorer .geo-map-canvas > .geo-draw-instruction { top: 76px; bottom: auto; left: 50%; width: max-content; max-width: calc(100% - 80px); padding: 10px 16px; transform: translateX(-50%); font-size: 14px; pointer-events: none; border: 0; border-radius: var(--gi-radius-md); background: var(--gi-mark); color: var(--gi-on-mark); }
+.workbench-shell .geo-map-canvas-drawing .map-container { box-shadow: none; }
+.workbench-shell .geo-explorer .geo-draw-instruction :is(strong, span) { color: inherit; }
+.workbench-shell .geo-explorer .geo-explorer-footer { display: none; }
+
+/* ------------------------------------------------------------- inzichten -- */
+
+.workbench-shell .geo-explorer .geo-results-panel { padding: 22px 20px; border: 0; background: var(--gi-surface); box-shadow: none; }
+.workbench-shell .geo-explorer .geo-results-panel[aria-hidden=true] { display: none; }
+.workbench-shell .geo-explorer .geo-results-panel > .geo-panel-heading { position: static; display: flex; align-items: center; justify-content: space-between; min-height: 0; margin: 0 0 12px; padding: 0; border: 0; background: var(--gi-surface); }
+.workbench-shell .geo-explorer .geo-results-panel > .geo-panel-heading h3 { font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+.workbench-shell .geo-explorer .geo-results-panel :is(p, small, dt, dd, li, td, th) { font-size: 13.5px; }
+.workbench-shell .geo-explorer .geo-results-panel :is(.geo-results-empty, .geo-results-loading) { padding: 16px; border: 0; border-radius: var(--gi-radius-md); background: var(--gi-brand-50); text-align: left; }
+.workbench-shell .geo-explorer .geo-results-panel .geo-results-empty :is(strong, p) { display: block; max-width: none; margin: 0; text-align: left; }
+.workbench-shell .geo-explorer .geo-results-panel .geo-results-empty p { margin-top: 4px; }
+.workbench-shell .geo-explorer .geo-results-panel .geo-results-error { padding: 16px; border: 0; border-radius: var(--gi-radius-md); background: var(--gi-danger-soft); text-align: left; }
+.workbench-shell .geo-explorer .geo-results-panel .geo-results-error :is(strong, p) { text-align: left; }
+.workbench-shell .geo-explorer .geo-results-panel .geo-results-error button { margin-top: 10px; }
+.workbench-shell .geo-explorer .geo-results-panel .geo-data-notice { padding: 12px 14px; border: 0; border-radius: var(--gi-radius-sm); background: var(--gi-land); color: var(--gi-on-land); line-height: 1.42; }
+/* De meting zelf opent het paneel. Al de rest staat er als regel onder. */
+.geo-results-panel .geo-primary-metrics { display: block; margin: 0; padding: 0; border: 0; }
+.workbench-shell .geo-results-panel .geo-primary-metrics > div { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; padding: 9px 0; border: 0; border-bottom: 1px solid var(--gi-line); }
+.workbench-shell .geo-results-panel .geo-primary-metrics > div span { color: var(--gi-ink-600); font-size: 14px; font-weight: 450; }
+.workbench-shell .geo-results-panel .geo-primary-metrics > div strong { font: 600 14px/1.35 var(--gi-font-display); letter-spacing: 0; text-align: right; }
+.workbench-shell .geo-results-panel .geo-primary-metrics > div.geo-lead-metric { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; justify-content: stretch; justify-items: start; padding: 0 0 18px; }
+.workbench-shell .geo-results-panel .geo-primary-metrics > .geo-lead-metric strong { font: 600 38px/1.05 var(--gi-font-display); letter-spacing: -.03em; overflow-wrap: anywhere; text-align: left; }
+.workbench-shell .geo-results-panel .geo-primary-metrics > .geo-lead-metric .geo-coverage-share { display: block; width: 100%; height: 6px; margin-top: 14px; border-radius: 3px; background: linear-gradient(90deg, var(--gi-mark) var(--share), var(--gi-surface-sunken) 0); }
+.workbench-shell .geo-results-panel .geo-temporal-metrics > div { align-items: baseline; }
+.workbench-shell .geo-results-panel .geo-temporal-metrics > :is(.positive, .negative) { flex-wrap: wrap; border-bottom: 0; }
+.workbench-shell .geo-results-panel .geo-temporal-metrics > :is(.positive, .negative) span { width: 100%; }
+.workbench-shell .geo-results-panel .geo-temporal-metrics > :is(.positive, .negative) strong { font: 600 34px/1.05 var(--gi-font-display); letter-spacing: -.03em; }
+
+.workbench-shell .geo-results-panel > :is(.geo-selected-feature, .geo-image-analysis, .geo-theme-results, .geo-supporting-metrics, .geo-temporal-summary, .geo-result-details, .geo-result-next-actions, .geo-optional-analysis) {
+  display: block;
+  margin: 18px 0 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--gi-ink-950);
+}
+.workbench-shell .geo-results-panel > .geo-panel-heading + .geo-selected-feature { margin: 0 0 18px; }
+.workbench-shell .geo-results-panel .geo-selected-feature > span,
+.workbench-shell .geo-results-panel .geo-image-analysis > div > span { display: block; color: var(--gi-ink-600); font: 450 13.5px/1.35 var(--gi-font-display); }
+.workbench-shell .geo-results-panel :is(.geo-selected-feature, .geo-image-analysis) strong { display: block; color: var(--gi-ink-950); font-size: 15px; font-weight: 600; }
+.workbench-shell .geo-results-panel .geo-selected-feature summary { color: var(--gi-brand-600); font-size: 13.5px; }
+.workbench-shell .geo-results-panel > .geo-image-analysis { display: grid; gap: 12px; padding: 16px; border-radius: var(--gi-radius-md); background: var(--gi-brand-50); }
+.workbench-shell .geo-results-panel .geo-image-analysis :is(small, p, label, label span) { color: var(--gi-ink-600); font-size: 13.5px; font-weight: 450; line-height: 1.45; }
+.workbench-shell .geo-results-panel .geo-image-analysis select { min-height: 40px; font-size: 14px; }
+.workbench-shell .geo-results-panel > :is(.geo-image-analysis-acquiring, .geo-image-analysis-detecting, .geo-image-analysis-validating) { background: var(--gi-land); color: var(--gi-on-land); }
+.workbench-shell .geo-results-panel > .geo-image-analysis-failed { background: var(--gi-danger-soft); }
+
+.workbench-shell .geo-results-panel :is(.geo-supporting-metrics, .geo-temporal-summary) > div { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; padding: 8px 0; border: 0; border-bottom: 1px solid var(--gi-line); background: none; }
+.workbench-shell .geo-results-panel :is(.geo-supporting-metrics, .geo-temporal-summary) > div span { color: var(--gi-ink-600); font-size: 13.5px; font-weight: 450; }
+.workbench-shell .geo-results-panel :is(.geo-supporting-metrics, .geo-temporal-summary) > div strong { color: var(--gi-ink-950); font-size: 14px; font-weight: 600; text-align: right; }
+.workbench-shell .geo-results-panel > .geo-supporting-metrics { margin-top: 0; }
+.workbench-shell .geo-results-panel .geo-theme-results > .geo-data-notice { margin-top: 12px; }
+
+.workbench-shell .geo-results-panel .geo-results-title-row { display: flex; align-items: baseline; justify-content: space-between; padding: 0 0 6px; border: 0; background: none; }
+.workbench-shell .geo-results-panel :is(.geo-results-title-row, .geo-theme-results) h4 { margin: 0; color: var(--gi-ink-950); font-size: 15px; }
+.workbench-shell .geo-results-panel .geo-results-title-row span { color: var(--gi-ink-600); font-size: 13px; }
+.workbench-shell .geo-results-panel .geo-theme-result-row { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 2px 10px; align-items: start; min-height: 0; margin: 0; padding: 10px 0; border: 0; border-top: 1px solid var(--gi-line); border-radius: 0; background: none; }
+.workbench-shell .geo-results-panel .geo-theme-result-row > .geo-theme-symbol { width: 12px; height: 12px; margin-top: 4px; border-radius: 2px; }
+.workbench-shell .geo-results-panel .geo-theme-result-row > span:nth-child(2) { display: grid; }
+.workbench-shell .geo-results-panel .geo-theme-result-row :is(strong, b) { color: var(--gi-ink-950); font-size: 14px; font-weight: 600; }
+.workbench-shell .geo-results-panel .geo-theme-result-row small { color: var(--gi-ink-600); font-size: 13px; line-height: 1.4; white-space: normal; }
+.workbench-shell .geo-results-panel .geo-theme-result-value { min-width: 0; max-width: 9.5rem; }
+.workbench-shell .geo-results-panel .geo-theme-result-row > details { grid-column: 2 / -1; margin: 2px 0 0; padding: 0; border: 0; background: none; }
+.workbench-shell .geo-results-panel .geo-theme-result-row > details > summary { display: inline-block; padding: 2px 0; border: 0; background: none; color: var(--gi-brand-600); font-size: 13.5px; }
+.workbench-shell .geo-results-panel > .geo-data-notice { margin: 16px 0 0; }
+.workbench-shell .geo-results-panel .geo-result-details > summary { padding: 10px 0; border-top: 1px solid var(--gi-line); font-size: 14px; }
+.workbench-shell .geo-results-panel .geo-result-details dl > div { padding: 6px 0; border-top: 1px solid var(--gi-line); }
+.workbench-shell .geo-results-panel .geo-result-details :is(dt, dd) { font-size: 13.5px; }
+.workbench-shell .geo-results-panel .geo-result-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 18px 0 0; padding: 0; border: 0; }
+.workbench-shell .geo-results-panel .geo-result-actions button { min-height: 42px; margin: 0; padding: 0 8px; font-size: 13.5px; }
+.workbench-shell .geo-results-panel > .geo-result-next-actions { display: grid; grid-template-columns: 1fr; gap: 8px; padding-top: 16px; border-top: 1px solid var(--gi-line); }
+.workbench-shell .geo-results-panel .geo-result-next-actions strong { display: block; font-size: 15px; }
+.workbench-shell .geo-results-panel .geo-result-next-actions small { color: var(--gi-ink-600); }
+.workbench-shell .geo-results-panel .geo-result-next-actions button { min-height: 44px; margin: 0; }
+.workbench-shell .geo-results-panel .geo-performance-status { margin: 14px 0 0; padding: 0; border: 0; background: none; color: var(--gi-ink-600); font-size: 13px; }
+.workbench-shell .geo-results-panel .geo-performance-status-warning { color: var(--gi-warn); }
+.workbench-shell .geo-selected-feature { overflow-wrap: anywhere; }
+.workbench-shell .geo-selected-feature dl > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--gi-line); }
+.workbench-shell .geo-selected-feature dd { margin: 0; }
+.workbench-shell .geo-explorer .atlas-back { display: inline-flex; width: auto; min-height: 36px; margin: 0 0 12px; padding: 0 12px; border: 1px solid var(--gi-line-strong); background: none; color: var(--gi-ink-950); }
+
+.atlas-lens { color: var(--gi-ink-800); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.atlas-lens section { padding: 0; border: 0; }
+.atlas-lens h4 { margin: 20px 0 8px; color: var(--gi-ink-950); font-size: 14px; }
+.atlas-lens details { padding: 10px 0; border-top: 1px solid var(--gi-line); background: none; }
+.atlas-lens summary { color: var(--gi-ink-950); font-weight: 600; cursor: pointer; }
+.atlas-lens small { display: block; margin-top: 4px; color: var(--gi-warn); font-size: 13px; }
+.atlas-lens small[data-coverage=operational] { color: var(--gi-ok); }
+.atlas-lens dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; padding: 12px; border-radius: var(--gi-radius-sm); background: var(--gi-surface-soft); }
+.atlas-lens dt { color: var(--gi-ink-600); }
+.atlas-lens dd { margin: 0; text-align: right; }
+.atlas-lens button { width: 100%; margin-top: 10px; }
+
+/* Voortgang: alleen in beeld terwijl er iets gebeurt of fout gaat. */
+.workbench-shell .workspace-persistent-map .geo-explorer > .live-analysis-journey {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  display: flex;
+  flex: none;
+  gap: 24px;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  margin: 0;
+  padding: 6px 20px;
+  overflow: hidden;
+  border: 1px solid var(--gi-line);
+  border-radius: var(--gi-radius-lg);
+  background: var(--gi-surface);
+  color: var(--gi-ink-950);
+  box-shadow: var(--gi-shadow-md);
+  backdrop-filter: none;
+}
+.workbench-shell .workspace-persistent-map .geo-explorer > .live-analysis-journey:is(.live-analysis-journey-idle, .live-analysis-journey-complete) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  clip-path: inset(50%);
+}
+.workbench-shell .workspace-persistent-map .geo-explorer > .live-analysis-journey-error { background: var(--gi-danger-soft); color: var(--gi-danger); }
+.workbench-shell .live-analysis-journey .live-analysis-status-card { display: flex; flex: 1; gap: 10px; align-items: baseline; min-width: 0; padding: 0; border: 0; background: none; }
+.workbench-shell .live-analysis-journey .live-analysis-status-card strong { color: inherit; font-size: 14px; white-space: nowrap; }
+.workbench-shell .live-analysis-journey .live-analysis-status-card small { color: inherit; font-size: 13.5px; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
+.workbench-shell .live-analysis-journey :is(.live-analysis-kicker, .live-analysis-proof) { display: none; }
+.workbench-shell .live-analysis-journey .live-analysis-steps { display: flex; flex: none; gap: 16px; align-items: center; width: auto; margin: 0; }
+.workbench-shell .live-analysis-journey .live-analysis-step { display: flex; flex-direction: row; gap: 5px; align-items: center; margin: 0; color: inherit; }
+.workbench-shell .live-analysis-journey .live-analysis-step span { width: 20px; height: 20px; border: 0; background: none; color: inherit; }
+.workbench-shell .live-analysis-journey .live-analysis-step small { color: inherit; font: 450 13px var(--gi-font-display); }
+.workbench-shell .live-analysis-journey .live-analysis-step::after { display: none; }
+.workbench-shell .live-analysis-journey .live-analysis-step-active small { font-weight: 600; }
+.workbench-shell .live-analysis-journey-running::before { content: ''; position: absolute; inset: 0 auto auto 0; width: 28%; height: 3px; background: var(--gi-mark); animation: sheet-progress 2.4s ease-in-out infinite alternate; }
+@keyframes sheet-progress { from { transform: translateX(0); } to { transform: translateX(257%); } }
+.workbench-shell .live-analysis-journey .live-analysis-status-card strong { flex: none; }
+/* Smalle kaart (beide panelen open op een laptop): de huidige stap staat al
+   vet links, dus de stappen tonen alleen hun icoon. Schermlezers houden het
+   label. */
+@container (max-width: 40rem) {
+  .workbench-shell .live-analysis-journey .live-analysis-steps { gap: 10px; }
+  .workbench-shell .live-analysis-journey .live-analysis-step small { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .workbench-shell .live-analysis-journey .live-analysis-status-card small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+
+/* ----------------------------------------------------------- desktopblad -- */
+
+@media (min-width: 961px) {
+  body.workbench-body .workbench-shell { display: flex; flex-direction: column; height: 100dvh; min-height: 0; overflow: hidden; }
+  .workbench-shell .workbench-layout { flex: 1; min-height: 0; height: auto; overflow: hidden; }
+  .workbench-shell .workbench-stage { display: flex; flex: 1; flex-direction: column; gap: 0; min-height: 0; }
+  .workbench-shell .workbench-content { flex: 1; min-height: 0; padding: 0; overflow: auto; }
+  .workbench-shell .workbench-main-map,
+  .workbench-shell .workspace-persistent-map:not([hidden]) { display: flex; flex: 1; flex-direction: column; gap: 0; width: 100%; height: 100%; min-height: 0; max-height: none; margin: 0; padding: 0; overflow: hidden; border: 0; border-radius: 0; }
+  .workbench-shell .workspace-persistent-map[hidden] { display: none; }
+  /* Het kaartblad scrolt niet zelf; een gereserveerde schuifbalkgoot zou
+     een lege strook naast het rechterpaneel laten. */
+  .workbench-shell .workbench-main-map { scrollbar-gutter: auto; }
+
+  /* De panelen staan vast tegen de schermrand en lopen over de volle hoogte;
+     de kaart vult de kolom ertussen. Elk paneel klapt in tot een lip aan de
+     rand van de kaart. */
+  .workbench-shell .workspace-persistent-map .geo-explorer {
+    --float-gap: 12px;
+    --dock-tab: 28px;
+    --dock-left: var(--sheet-left);
+    --dock-right: 0px;
+    /* Kaartgereedschap houdt afstand van de lip van het linkerpaneel. */
+    --float-left: calc(var(--float-gap) + var(--dock-tab) + 4px);
+    --float-right: var(--float-gap);
+    position: relative;
+    display: grid;
+    flex: 1;
+    grid-template:
+      'head stage insights' auto
+      'themes stage insights' minmax(0, 1fr)
+      'themes progress insights' auto
+      / var(--dock-left) minmax(0, 1fr) var(--dock-right);
+    gap: 0;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    border-radius: 0;
+    background: var(--gi-canvas);
+  }
+  .workbench-shell .workspace-persistent-map .geo-explorer:has(.geo-results-panel-open:not(.geo-results-panel-secondary)) {
+    --dock-right: var(--sheet-right);
+    --float-right: calc(var(--float-gap) + var(--dock-tab) + 4px);
+  }
+  .workbench-shell .workspace-persistent-map .geo-explorer[data-map-only=true] { --dock-left: 0px; }
+  .workbench-shell .workspace-persistent-map .geo-explorer[data-map-only=true] :is(.geo-theme-panel, .geo-explorer-header) { display: none; }
+  .workbench-shell .geo-explorer .geo-explorer-layout { display: contents; }
+  .workbench-shell .geo-explorer-layout > .geo-map-stage { position: relative; z-index: 0; display: flex; grid-area: 1 / 2 / -1 / 3; flex-direction: column; height: 100%; min-height: 0; max-height: none; overflow: hidden; background: var(--gi-canvas); }
+  .workbench-shell .geo-explorer-layout .geo-map-stage > .geo-map-canvas { position: relative; flex: 1; width: 100%; height: auto; min-height: 0; inset: auto; overflow: hidden; background: none; }
+
+  /* Linker paneel: gebied en thema's als één kolom met een lijn naar de kaart. */
+  .workbench-shell .geo-explorer .geo-explorer-header { position: relative; z-index: 4; grid-area: head; padding: 18px 18px 12px; border: 0; border-right: 1px solid var(--gi-line); border-radius: 0; box-shadow: none; clip-path: none; }
+  .workbench-shell .geo-explorer-layout > .geo-theme-panel { position: relative; z-index: 4; display: flex; grid-area: themes; flex-direction: column; gap: 0; height: 100%; min-height: 0; max-height: none; padding: 0; overflow: auto; border: 0; border-right: 1px solid var(--gi-line); border-radius: 0; background: var(--gi-surface); box-shadow: none; clip-path: none; scrollbar-gutter: auto; }
+  .workbench-shell .geo-explorer .geo-theme-panel :is(.geo-panel-heading, .geo-theme-list, .geo-theme-actions) { padding-inline: 18px; }
+  .workbench-shell .geo-explorer .geo-theme-panel :is(.geo-theme-search, .geo-select-all-themes) { margin-inline: 18px; }
+  .workbench-shell .geo-explorer .geo-theme-panel .geo-theme-actions { border-radius: 0; }
+
+  /* Lippen om een paneel in of uit te klappen, vast aan de rand van de kaart. */
+  .workbench-shell .geo-explorer > .theme-switch,
+  .workbench-shell .geo-explorer-layout > .geo-results-toggle {
+    position: absolute;
+    z-index: 7;
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    justify-content: center;
+    width: var(--dock-tab);
+    height: 40px;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--gi-line);
+    background: var(--gi-surface);
+    color: var(--gi-ink-600);
+    box-shadow: 0 1px 3px rgb(15 23 42 / 8%);
+    transform: none;
+    writing-mode: horizontal-tb;
+  }
+  .workbench-shell .geo-explorer > .theme-switch { top: var(--float-gap); left: var(--dock-left); border-left: 0; border-radius: 0 var(--gi-radius-md) var(--gi-radius-md) 0; }
+  .workbench-shell .geo-explorer > .theme-switch svg,
+  .workbench-shell .geo-explorer-layout > .geo-results-toggle svg { flex: none; width: 17px; height: 17px; }
+  .workbench-shell .geo-explorer > .theme-switch:hover,
+  .workbench-shell .geo-explorer-layout > .geo-results-toggle:hover { background: var(--gi-surface-soft); color: var(--gi-ink-950); }
+  /* Gesloten Inzichten: een lip met label aan de rechterrand, onder de werkbalk. */
+  .workbench-shell .geo-explorer-layout > .geo-results-toggle { top: calc(var(--float-gap) + 52px); right: 0; width: auto; padding: 0 12px 0 8px; border-right: 0; border-radius: var(--gi-radius-md) 0 0 var(--gi-radius-md); color: var(--gi-ink-950); }
+  .workbench-shell .geo-explorer-layout > .geo-results-toggle span { font-size: 13.5px; font-weight: 500; letter-spacing: 0; transform: none; }
+  /* Open: dezelfde lip als links, tegen het paneel. */
+  .workbench-shell .geo-explorer-layout > .geo-results-toggle.geo-results-toggle-open { top: var(--float-gap); right: var(--dock-right); width: var(--dock-tab); padding: 0; color: var(--gi-ink-600); }
+  .workbench-shell .geo-explorer-layout > .geo-results-toggle.geo-results-toggle-open span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+  /* Gereedschap en kaartbediening blijven binnen de kaart. */
+  .workbench-shell .geo-explorer .geo-map-stage > .geo-map-toolbar { position: absolute; z-index: 5; inset: var(--float-gap) var(--float-right) auto var(--float-left); width: auto; min-width: 0; max-width: none; padding: 0; background: none; pointer-events: none; transform: none; }
+  .workbench-shell .geo-explorer .geo-map-toolbar > * { pointer-events: auto; }
+  /* Werkbalkgroepen houden hun maat; knoppen worden niet samengedrukt. */
+  .workbench-shell .geo-explorer .geo-map-toolbar :is(.geo-map-actions, .geo-map-tools) { flex: none; }
+  /* Zoomknoppen rechtsboven, onder de werkbalk en de lip van Inzichten. */
+  .workbench-shell .geo-map-stage .map-container .maplibregl-ctrl-top-right { top: 106px; right: 2px; bottom: auto; }
+  .workbench-shell .geo-explorer:has(.geo-results-panel-open:not(.geo-results-panel-secondary)) .geo-map-stage .map-container .maplibregl-ctrl-top-right { top: 54px; }
+  .workbench-shell .geo-map-stage .map-container .maplibregl-ctrl-bottom-right { right: 0; }
+  .workbench-shell .geo-explorer .geo-map-canvas > .geo-map-legend { bottom: var(--float-gap); left: var(--float-gap); max-width: calc(100% - 2 * var(--float-gap) - 240px); }
+  .workbench-shell .geo-explorer .geo-map-canvas > .geo-viewport-status { bottom: 64px; left: var(--float-gap); }
+  .workbench-shell .geo-explorer .geo-map-canvas > .geo-draw-instruction { left: 50%; }
+
+  .workbench-shell .geo-explorer-layout > .geo-results-panel.geo-results-panel-open { position: relative; z-index: 6; display: block; grid-area: insights; width: 100%; min-width: 0; height: 100%; min-height: 0; max-height: none; padding: 20px; overflow: hidden auto; border: 0; border-left: 1px solid var(--gi-line); border-radius: 0; box-shadow: none; scrollbar-gutter: auto; visibility: visible; opacity: 1; pointer-events: auto; transform: none; animation: none; }
+  .workbench-shell .geo-explorer-layout > .geo-results-panel::before { display: none; }
+
+  .workbench-shell .workspace-persistent-map .geo-explorer > .live-analysis-journey { position: relative; z-index: 6; grid-area: progress; width: auto; margin: 0 var(--float-gap) var(--float-gap); container-type: inline-size; }
+  /* De kaart loopt onder de voortgangsbalk door. Zolang die zichtbaar is,
+     schuiven legenda, schaal en positie erboven in plaats van eronder. */
+  .workbench-shell .workspace-persistent-map .geo-explorer:has(> .live-analysis-journey:is(.live-analysis-journey-running, .live-analysis-journey-error)) { --journey-clearance: 56px; }
+  .workbench-shell .geo-explorer .geo-map-canvas > .geo-map-legend { bottom: calc(var(--float-gap) + var(--journey-clearance, 0px)); }
+  .workbench-shell .geo-explorer .geo-map-canvas > .geo-viewport-status { bottom: calc(64px + var(--journey-clearance, 0px)); }
+  .workbench-shell .geo-map-stage .map-container .maplibregl-ctrl-bottom-right { bottom: var(--journey-clearance, 0px); }
+  .workbench-shell .geo-explorer .geo-bootstrap-status { position: absolute; z-index: 8; bottom: var(--float-gap); left: calc(var(--dock-left) + var(--float-gap)); width: auto; max-width: 420px; min-height: 0; margin: 0; padding: 12px 16px; border: 0; border-radius: var(--gi-radius-md); background: var(--gi-surface); box-shadow: var(--gi-shadow-md); }
+  .workbench-shell .geo-explorer .geo-bootstrap-status-error { background: var(--gi-danger-soft); color: var(--gi-danger); }
+}
+
+/* Smallere vensters of een open paneel: knoppen houden alleen hun pictogram. */
+@media (min-width: 961px) and (max-width: 1500px) {
+  .workbench-shell .geo-explorer:has(.geo-results-panel-open) :is(.geo-map-actions button:not(:first-child), .geo-coordinate-selection > summary) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@media (min-width: 961px) and (max-width: 1240px) {
+  .workbench-shell .workbench-topbar .workbench-sidebar { gap: 12px; }
+  .workbench-shell .workbench-topbar .workbench-sidebar .nav-item { padding: 0 9px; }
+  .workbench-shell .workbench-topbar .workbench-sidebar .nav-item span { font-size: 13px; }
+  .workbench-shell :is(.sidebar-brand .sidebar-brand-copy, .workbench-view-menu > summary span, .context-health strong, .geo-map-actions button:not(:first-child) span) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+
+/* ------------------------------------------------------------ mobiel blad -- */
+
+@media (max-width: 960px) {
+  .workbench-shell .workbench-topbar { padding: 0 8px 0 14px; }
+  .workbench-shell .workbench-topbar .workbench-sidebar nav { position: fixed; z-index: 90; inset: auto 0 0; display: flex; justify-content: flex-start; width: auto; padding: 0 0 env(safe-area-inset-bottom); overflow: auto hidden; border-top: 1px solid var(--gi-line); background: var(--gi-surface); scrollbar-width: none; }
+  .workbench-shell .workbench-topbar .workbench-sidebar .nav-item { flex: 1 0 auto; height: 56px; min-height: 56px; padding: 0 13px; border-radius: 0; }
+  .workbench-shell .workbench-topbar .workbench-sidebar .nav-item.nav-item-active { background: none; color: var(--gi-mark); box-shadow: inset 0 2px 0 var(--gi-mark); }
+  .workbench-shell .workbench-topbar .workbench-sidebar .nav-item span { font-size: 13.5px; }
+  .workbench-shell :is(.workbench-view-menu > summary span, .context-health strong) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .workbench-shell :is(.workbench-view-menu, .context-account) > summary { min-width: 44px; min-height: 44px; justify-content: center; }
+  .workbench-shell .workbench-main:not(.workbench-main-map) { padding: 0 16px 88px; }
+  .workbench-shell .workbench-main:not(.workbench-main-map) > .workspace-heading { padding: 24px 0 16px; }
+  .workbench-shell .workspace-heading .workspace-heading-copy h2 { font-size: 23px; }
+  .workbench-shell .workspace-heading .context-bar > div:first-child { display: none; }
+  .workbench-shell .workspace-heading .context-bar > div { max-width: 42vw; }
+
+  .workbench-shell .workspace-persistent-map .geo-explorer { display: flex; flex-direction: column; min-height: 0; margin: 0; padding: 0 0 72px; border: 0; border-radius: 0; }
+  .workbench-shell .geo-explorer .geo-explorer-header { padding: 16px 16px 12px; background: var(--gi-surface); }
+  .workbench-shell .geo-explorer .geo-explorer-layout { display: flex; flex-direction: column; height: auto; min-height: 0; overflow: visible; }
+  .workbench-shell .geo-explorer-layout > .geo-map-stage { display: flex; order: 1; flex-direction: column; height: auto; min-height: 0; margin: 0; overflow: visible; background: var(--gi-surface); }
+  .workbench-shell .geo-explorer-layout > .geo-theme-panel { order: 2; height: auto; max-height: none; margin: 0; overflow: visible; border: 0; }
+  .workbench-shell .geo-explorer-layout .geo-map-stage > .geo-map-canvas { position: relative; flex: none; width: 100%; min-height: 360px; }
+  .workbench-shell .geo-explorer .geo-map-stage > .geo-map-toolbar { position: relative; z-index: 5; inset: auto; flex-wrap: wrap; width: 100%; padding: 0 16px 10px; background: var(--gi-surface); }
+  .workbench-shell .geo-explorer .geo-map-toolbar :is(.geo-map-actions, .geo-map-tools) { flex: 1 1 100%; box-shadow: inset 0 0 0 1px var(--gi-line-strong); }
+  .workbench-shell .workbench-main .geo-explorer .geo-map-toolbar :is(.geo-map-actions, .geo-map-tools) :is(button, summary) { flex: 1 1 auto; justify-content: center; min-height: 44px; padding: 0 8px; }
+  .workbench-shell .geo-explorer .geo-map-tools > :is(.atlas-lenses, .geo-coordinate-selection) { flex: 1 1 auto; }
+  .workbench-shell .geo-map-actions button:last-child span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .workbench-shell .geo-explorer .geo-coordinate-selection .geo-coordinate-selection-body { right: 16px; left: 16px; width: auto; }
+  .workbench-shell .geo-explorer .geo-map-stage > .geo-map-toolbar { border-radius: 0; }
+  /* Op een smal scherm staat de legende onder de kaart, zodat de bronvermelding vrij blijft. */
+  .workbench-shell .geo-explorer-layout .geo-map-stage > .geo-map-canvas { display: flex; flex-direction: column; height: auto; }
+  .workbench-shell .geo-map-canvas > .map-sheet { flex: none; height: min(60dvh, 560px); min-height: 360px; }
+  .workbench-shell .geo-explorer .geo-map-canvas > .geo-map-legend { position: static; max-width: none; padding: 10px 16px 4px; border-radius: 0; background: none; box-shadow: none; }
+  .workbench-shell .geo-explorer .geo-map-canvas > .geo-draw-instruction { top: 34px; width: calc(100% - 68px); max-width: none; padding: 8px 12px; font-size: 13.5px; }
+  .workbench-shell .geo-explorer .geo-map-canvas > .geo-viewport-status { position: static; max-width: none; margin: 6px 16px 0; }
+  .workbench-shell .geo-explorer .geo-theme-panel .geo-theme-list { flex: none; height: auto; max-height: none; overflow: visible; }
+  .workbench-shell .geo-explorer .geo-theme-panel .geo-theme-option { min-height: 44px; }
+  .workbench-shell .geo-explorer .geo-theme-panel .geo-theme-actions { position: sticky; z-index: 4; bottom: calc(56px + env(safe-area-inset-bottom)); }
+  .workbench-shell .geo-explorer .geo-theme-panel .geo-theme-actions small { font-size: 13px; }
+  .workbench-shell .geo-explorer .geo-theme-panel :is(.geo-panel-heading, .geo-theme-actions, .geo-theme-list) { padding-inline: 16px; }
+  .workbench-shell .geo-explorer .geo-theme-panel :is(.geo-theme-search, .geo-select-all-themes) { margin-inline: 16px; }
+  .workbench-shell .geo-explorer .geo-mobile-jump { display: inline-flex; flex: none; gap: 6px; align-items: center; min-height: 44px; margin: 0 0 0 auto; padding: 0 12px; border: 1px solid var(--gi-line-strong); background: none; color: var(--gi-ink-950); font-size: 13.5px; }
+  .workbench-shell .workspace-persistent-map .geo-explorer > .live-analysis-journey { position: sticky; bottom: 64px; flex-wrap: wrap; width: auto; margin: 0 12px; padding: 10px 16px; }
+  .workbench-shell .live-analysis-journey .live-analysis-steps { display: none; }
+
+  /* Inzichten vullen op mobiel het blad boven de tabbalk. */
+  .workbench-shell .geo-explorer .geo-explorer-layout > .geo-results-panel { position: fixed; z-index: 80; inset: 0 0 calc(56px + env(safe-area-inset-bottom)); width: 100%; height: auto; padding: 18px 16px 24px; overflow: hidden auto; }
+  .workbench-shell .geo-explorer .geo-results-toggle { position: fixed; z-index: 70; top: auto; right: 12px; bottom: calc(68px + env(safe-area-inset-bottom)); display: inline-flex; gap: 6px; align-items: center; width: auto; min-height: 44px; padding: 0 16px 0 12px; border: 0; border-radius: 22px; background: var(--gi-ink-950); color: var(--gi-surface); box-shadow: var(--gi-shadow-lg); }
+  .workbench-shell .geo-explorer .geo-results-toggle span { position: static; display: inline; width: auto; height: auto; clip-path: none; font-size: 14px; writing-mode: horizontal-tb; transform: none; }
+  /* Open blijft de knop boven het blad liggen, zodat sluiten altijd binnen duimbereik is. */
+  .workbench-shell .geo-explorer .geo-results-toggle.geo-results-toggle-open { z-index: 85; }
+  .workbench-shell .geo-explorer .geo-explorer-layout > .geo-results-panel.geo-results-panel-open { padding-bottom: 84px; }
+}
+
+/* Meetwaarden houden een vaste cijferbreedte, zodat ze niet verspringen bij verversen. */
+.workbench-shell :is(.geo-primary-metrics, .geo-supporting-metrics, .geo-temporal-summary, .geo-theme-result-value, .project-atlas-metrics, .overview-command-card, .status-tile, .count-pill, table) { font-variant-numeric: tabular-nums; }
+
+/* ------------------------------------------------------------- afwerking -- */
+/* Eén accentkleur voor 'gekozen': het actieve tabblad en ingedrukte knoppen
+   gebruiken lichtpetrol, zodat alleen de hoofdactie vol petrol is. */
+.workbench-shell .workbench-topbar .workbench-sidebar .nav-item.nav-item-active { background: var(--gi-mark-soft); color: var(--gi-mark-strong); font-weight: 600; }
+.workbench-shell .workbench-topbar .workbench-sidebar .nav-item { font-size: 14px; }
+.workbench-shell :is(.quality-check-actions button[aria-pressed=true], .workspace-heading .inspector-toggle-active) { border-color: color-mix(in srgb, var(--gi-mark) 45%, transparent); background: var(--gi-mark-soft); color: var(--gi-mark-strong); }
+.workbench-shell .workbench-main .geo-explorer .geo-map-toolbar .atlas-lenses button[aria-pressed=true] { background: var(--gi-mark-soft); color: var(--gi-mark-strong); }
+
+/* Inzichtenpaneel: toelichtingen zijn voetnoten bij het cijfer, geen alarm. */
+.workbench-shell .geo-explorer .geo-results-panel .geo-data-notice { padding: 10px 12px; border-left: 3px solid color-mix(in srgb, var(--gi-warn) 55%, transparent); border-radius: var(--gi-radius-xs); font-size: 13px; line-height: 1.45; }
+.workbench-shell .geo-explorer .geo-results-panel .geo-data-notice + .geo-data-notice { margin-top: 8px; border-left-color: var(--gi-line-strong); background: var(--gi-surface-soft); color: var(--gi-ink-600); }
+.workbench-shell .geo-results-panel .geo-result-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.workbench-shell .geo-results-panel .geo-result-actions button { flex: 1 1 auto; min-width: 0; min-height: 38px; padding: 0 12px; font-size: 13.5px; white-space: nowrap; }
+
+.workbench-shell .geo-results-panel .geo-primary-metrics > .geo-lead-metric.geo-zone-names strong {
+  max-width: 100%;
+  white-space: normal;
+  font-size: 20px;
+  line-height: 1.25;
+  letter-spacing: normal;
+}

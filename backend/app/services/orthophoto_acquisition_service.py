@@ -321,13 +321,13 @@ class OrthophotoAcquisitionService:
         if width_m < settings.orthophoto_min_side_m or height_m < settings.orthophoto_min_side_m:
             raise AppError(
                 code="ORTHOPHOTO_SELECTION_TOO_SMALL",
-                message=f"Select an area of at least {settings.orthophoto_min_side_m:.0f} by {settings.orthophoto_min_side_m:.0f} metres",
+                message=f"Kies voor deze bron een gebied van minstens {settings.orthophoto_min_side_m:.0f} bij {settings.orthophoto_min_side_m:.0f} meter.",
                 status_code=422,
             )
         if width_m > settings.orthophoto_max_side_m or height_m > settings.orthophoto_max_side_m:
             raise AppError(
                 code="ORTHOPHOTO_SELECTION_TOO_LARGE",
-                message=f"Select an area no larger than {settings.orthophoto_max_side_m:.0f} by {settings.orthophoto_max_side_m:.0f} metres",
+                message=f"Kies voor deze bron een gebied van hoogstens {settings.orthophoto_max_side_m:.0f} bij {settings.orthophoto_max_side_m:.0f} meter.",
                 details={"width_m": width_m, "height_m": height_m},
                 status_code=422,
             )
@@ -396,7 +396,7 @@ class OrthophotoAcquisitionService:
         clip_to_coverage_zone: bool = False,
     ) -> BaseGeometry | None:
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         selection = box(*bbox_epsg4326)
         transformer = Transformer.from_crs("EPSG:4326", "EPSG:31370", always_xy=True)
         selection_metric = shapely_transform(transformer.transform, selection)
@@ -440,7 +440,7 @@ class OrthophotoAcquisitionService:
             return footprint
         area = db.get(Area, area_id)
         if not area:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         if area.project_id != project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
         require_contains(
@@ -557,9 +557,9 @@ class OrthophotoAcquisitionService:
                                 profile["transform"], invert=True,
                             )
                             valid[~inside] = 0
-                            if not valid.any():
-                                raise AppError(code="ORTHOPHOTO_NO_VALID_PIXELS", message="No source pixels in the selected region", status_code=422)
                             image[:, valid == 0] = 0
+                        if not valid.any():
+                            raise AppError(code="ORTHOPHOTO_NO_VALID_PIXELS", message="No source pixels in the selected region", status_code=422)
                     with Env(GDAL_TIFF_INTERNAL_MASK=True), MemoryFile() as output_memory:
                         with output_memory.open(**profile) as output:
                             output.write(image)
@@ -729,7 +729,7 @@ class OrthophotoAcquisitionService:
             or not dataset.storage_path
             or not Path(dataset.storage_path).is_file()
         ):
-            raise AppError(code="ORTHOPHOTO_NOT_FOUND", message="Orthophoto dataset not found", status_code=404)
+            raise AppError(code="ORTHOPHOTO_NOT_FOUND", message="Orthofotodataset niet gevonden.", status_code=404)
         try:
             import numpy as np
             import rasterio

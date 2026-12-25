@@ -212,7 +212,7 @@ export function useDatasetWorkflow({
             return
           }
           setSelectedRasterMetadata(null)
-          setDatasetDetailError(formatError(error, 'Raster metadata unavailable'))
+          setDatasetDetailError(formatError(error, 'De rastergegevens zijn niet beschikbaar.'))
         }
       }
       await loadDatasetJobs(projectId, dataset.id, detailRequestId)
@@ -311,7 +311,7 @@ export function useDatasetWorkflow({
       })
       await refreshSelectedDatasetAfterJob()
     } catch (error) {
-      setDatasetDetailError(formatError(error, 'Vector clip failed'))
+      setDatasetDetailError(formatError(error, 'Het uitsnijden van de vectorlaag is mislukt.'))
     }
   }
 
@@ -327,7 +327,7 @@ export function useDatasetWorkflow({
       })
       await refreshSelectedDatasetAfterJob()
     } catch (error) {
-      setDatasetDetailError(formatError(error, 'Vector buffer failed'))
+      setDatasetDetailError(formatError(error, 'De bufferzone kon niet worden berekend.'))
     }
   }
 
@@ -347,7 +347,7 @@ export function useDatasetWorkflow({
       })
       await refreshSelectedDatasetAfterJob()
     } catch (error) {
-      setDatasetDetailError(formatError(error, 'Vector intersect failed'))
+      setDatasetDetailError(formatError(error, 'De overlap tussen de vectorlagen kon niet worden berekend.'))
     }
   }
 
@@ -360,7 +360,7 @@ export function useDatasetWorkflow({
       setSelectedRasterMetadata(toRasterMetadata(response.metadata))
       setDatasetDetailError(null)
     } catch (error) {
-      setDatasetDetailError(formatError(error, 'Raster inspect unavailable'))
+      setDatasetDetailError(formatError(error, 'Het raster kon niet worden ingelezen.'))
     }
   }
 
@@ -376,7 +376,7 @@ export function useDatasetWorkflow({
       }
       setDatasetDetailError(null)
     } catch (error) {
-      setDatasetDetailError(formatError(error, 'Raster preview unavailable'))
+      setDatasetDetailError(formatError(error, 'De voorvertoning van het raster is niet beschikbaar.'))
       setRasterPreview(null)
     }
   }
@@ -390,7 +390,7 @@ export function useDatasetWorkflow({
       setSelectedRasterStats(response)
       setDatasetDetailError(null)
     } catch (error) {
-      setDatasetDetailError(formatError(error, 'Raster stats unavailable'))
+      setDatasetDetailError(formatError(error, 'De rasterstatistieken zijn niet beschikbaar.'))
       setSelectedRasterStats(null)
     }
   }
@@ -412,7 +412,7 @@ export function useDatasetWorkflow({
       await refreshSelectedDatasetAfterJob()
       setDatasetDetailError(null)
     } catch (error) {
-      setDatasetDetailError(formatError(error, 'Raster reproject failed'))
+      setDatasetDetailError(formatError(error, 'Het omzetten naar een ander coördinatenstelsel is mislukt.'))
     }
   }
 
@@ -432,7 +432,7 @@ export function useDatasetWorkflow({
       await refreshSelectedDatasetAfterJob()
       setDatasetDetailError(null)
     } catch (error) {
-      setDatasetDetailError(formatError(error, 'Raster clip failed'))
+      setDatasetDetailError(formatError(error, 'Het uitsnijden van het raster is mislukt.'))
     }
   }
 
@@ -457,7 +457,7 @@ export function useDatasetWorkflow({
       }
       setDatasetDetailError(null)
     } catch (error) {
-      setDatasetDetailError(formatError(error, 'Raster tile failed'))
+      setDatasetDetailError(formatError(error, 'Het opdelen van het raster in tegels is mislukt.'))
     }
   }
 
@@ -473,7 +473,7 @@ export function useDatasetWorkflow({
       await refreshSelectedDatasetAfterJob()
       setDatasetDetailError(null)
     } catch (error) {
-      setDatasetDetailError(formatError(error, 'Raster NDVI failed'))
+      setDatasetDetailError(formatError(error, 'De vegetatie-index (NDVI) kon niet worden berekend.'))
     }
   }
 
@@ -489,7 +489,7 @@ export function useDatasetWorkflow({
       await refreshSelectedDatasetAfterJob()
       setDatasetDetailError(null)
     } catch (error) {
-      setDatasetDetailError(formatError(error, 'Raster NDWI failed'))
+      setDatasetDetailError(formatError(error, 'De waterindex (NDWI) kon niet worden berekend.'))
     }
   }
 
@@ -505,7 +505,7 @@ export function useDatasetWorkflow({
       await refreshSelectedDatasetAfterJob()
       setDatasetDetailError(null)
     } catch (error) {
-      setDatasetDetailError(formatError(error, 'Raster NDBI failed'))
+      setDatasetDetailError(formatError(error, 'De bebouwingsindex (NDBI) kon niet worden berekend.'))
     }
   }
 

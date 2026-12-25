@@ -283,7 +283,7 @@ def test_coverage_registry_ignores_explicitly_incomplete_materialization() -> No
         quarantine_status="not_quarantined",
     )
 
-    matches, fully_covered = CoverageRegistryService._matching_datasets(
+    matches, fully_covered, has_footprint = CoverageRegistryService._matching_datasets(
         [unsafe_materialization],
         definition,
         "buildings",
@@ -293,6 +293,7 @@ def test_coverage_registry_ignores_explicitly_incomplete_materialization() -> No
 
     assert matches == []
     assert fully_covered is False
+    assert has_footprint is False
 
 
 def test_vector_export_is_fail_closed_before_selection(monkeypatch) -> None:

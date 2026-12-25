@@ -1,5 +1,5 @@
 import { apiGet, apiPost, apiPatch } from './client'
-import type { AreaCreate, AreaListResponse, AreaRead, MunicipalitySearchResponse } from '../../types'
+import type { AdminUnitKind, AdminUnitSearchResponse, AreaCreate, AreaListResponse, AreaRead, MunicipalitySearchResponse } from '../../types'
 
 const AREA_PAGE_SIZE = 200
 
@@ -9,7 +9,9 @@ async function listProjectAreas(projectId: string): Promise<AreaListResponse> {
   let total: number | null = null
   do {
     const page = await apiGet<AreaListResponse>(
-      `/api/v1/projects/${projectId}/areas?limit=${AREA_PAGE_SIZE}&offset=${offset}`,
+      // The workspace only draws the outlines; analyses use the stored geometry
+      // and the exact `bbox`. See docs/API_CONTRACTS.md.
+      `/api/v1/projects/${projectId}/areas?limit=${AREA_PAGE_SIZE}&offset=${offset}&geometry=display`,
     )
     if (total === null) {
       total = page.total
@@ -30,6 +32,10 @@ async function listProjectAreas(projectId: string): Promise<AreaListResponse> {
 
 export const areasApi = {
   list: listProjectAreas,
+  searchLocations: (projectId: string, query: string, region: 'flanders_brussels' | 'wallonia') =>
+    apiPost<Array<{ label: string, center: [number, number], zoom: number }>>(
+      `/api/v1/projects/${projectId}/areas/locations`, {query, region},
+    ),
   create: (projectId: string, payload: AreaCreate): Promise<AreaRead> =>
     apiPost<AreaRead>(`/api/v1/projects/${projectId}/areas`, payload),
   get: (projectId: string, areaId: string): Promise<AreaRead> =>
@@ -40,4 +46,8 @@ export const areasApi = {
     apiGet<MunicipalitySearchResponse>(`/api/v1/projects/${projectId}/areas/municipalities?query=${encodeURIComponent(query)}&limit=12`),
   activateMunicipality: (projectId: string, niscode: string): Promise<AreaRead> =>
     apiPost<AreaRead>(`/api/v1/projects/${projectId}/areas/municipalities/${encodeURIComponent(niscode)}/activate`, {}),
+  searchAdminUnits: (projectId: string, query: string): Promise<AdminUnitSearchResponse> =>
+    apiGet<AdminUnitSearchResponse>(`/api/v1/projects/${projectId}/areas/admin-units?query=${encodeURIComponent(query)}&limit=12`),
+  activateAdminUnit: (projectId: string, kind: AdminUnitKind, niscode: string): Promise<AreaRead> =>
+    apiPost<AreaRead>(`/api/v1/projects/${projectId}/areas/admin-units/${kind}/${encodeURIComponent(niscode)}/activate`, {}),
 }

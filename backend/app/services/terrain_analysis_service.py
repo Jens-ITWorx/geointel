@@ -9,7 +9,6 @@ from uuid import UUID
 from geoalchemy2.shape import to_shape
 from pyproj import Transformer
 from shapely.geometry import box, mapping
-from shapely.ops import transform as shapely_transform
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
@@ -27,6 +26,14 @@ from app.services.brussels_terrain_service import BrusselsTerrainService
 from app.services.raster_partition_analysis_service import (
     RasterPartitionAnalysisService,
 )
+from app.services.raster_partition_stream import (
+    MAX_STREAMED_PARTITIONS,
+    RasterPartitionStream,
+    StreamingDistribution,
+    load_partition_datasets,
+)
+from app.services.spw_terrain_service import SpwTerrainService
+from app.utils.geometry import project_selection
 
 
 class TerrainAnalysisService:
@@ -42,7 +49,7 @@ class TerrainAnalysisService:
         dataset = db.get(Dataset, dataset_id)
         if not dataset or dataset.project_id != project_id:
             raise AppError(
-                code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404
+                code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404
             )
         if (
             dataset.dataset_type != "raster"
@@ -78,7 +85,7 @@ class TerrainAnalysisService:
         area = db.get(Area, payload.area_id)
         if not area:
             raise AppError(
-                code="AREA_NOT_FOUND", message="Area not found", status_code=404
+                code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404
             )
         if area.project_id != project_id:
             raise AppError(
@@ -150,7 +157,7 @@ class TerrainAnalysisService:
                 transformer = Transformer.from_crs(
                     "EPSG:4326", source.crs, always_xy=True
                 )
-                selection_metric = shapely_transform(
+                selection_metric = project_selection(
                     transformer.transform, selection_4326
                 )
                 source_extent = box(*source.bounds)
@@ -356,6 +363,35 @@ class TerrainAnalysisService:
         return response.model_dump(mode="json")
 
     @staticmethod
+    def _partition_product(product_key: str) -> dict:
+        """The governed source behind a partitioned terrain product key."""
+
+        key = product_key.strip().lower()
+        if key == SpwTerrainService.PRODUCT_KEY:
+            return {
+                "source_name": SpwTerrainService.PROVIDER,
+                "product_key": SpwTerrainService.PRODUCT_KEY,
+                "surface_model": "terrain",
+                "nodata": SpwTerrainService.NODATA,
+                "vertical_reference": SpwTerrainService.VERTICAL_REFERENCE,
+            }
+        product = DhmvAcquisitionService._products().get(key)
+        if product is None:
+            raise AppError(
+                code="DHMV_PRODUCT_NOT_SUPPORTED",
+                message="Select a governed DHMV terrain or surface product",
+                details={"product_key": product_key},
+                status_code=422,
+            )
+        return {
+            "source_name": DhmvAcquisitionService.PROVIDER,
+            "product_key": product.key,
+            "surface_model": product.surface_model,
+            "nodata": DhmvAcquisitionService.NODATA,
+            "vertical_reference": DhmvAcquisitionService.VERTICAL_REFERENCE,
+        }
+
+    @staticmethod
     def analyze_partitions(
         db,
         project_id: UUID,
@@ -364,41 +400,15 @@ class TerrainAnalysisService:
         settings: Settings | None = None,
     ) -> dict:
         resolved_settings = settings or get_settings()
-        product = DhmvAcquisitionService._products().get(
-            payload.product_key.strip().lower()
+        spec = TerrainAnalysisService._partition_product(payload.product_key)
+        max_pixels = (
+            resolved_settings.spw_terrain_max_pixels
+            if spec["source_name"] == SpwTerrainService.PROVIDER
+            else resolved_settings.dhmv_max_pixels
         )
-        if product is None:
-            raise AppError(
-                code="DHMV_PRODUCT_NOT_SUPPORTED",
-                message="Select a governed DHMV terrain or surface product",
-                details={"product_key": payload.product_key},
-                status_code=422,
-            )
         selection_4326 = TerrainAnalysisService._selection_geometry(
             db, project_id, payload
         )
-        partition = RasterPartitionAnalysisService.select(
-            db,
-            project_id,
-            source_name=DhmvAcquisitionService.PROVIDER,
-            product_key=product.key,
-            selection_geometry_4326=selection_4326,
-            nodata=DhmvAcquisitionService.NODATA,
-            max_pixels=resolved_settings.dhmv_max_pixels,
-            dataset_ids=payload.dataset_ids,
-        )
-        surface_models = {
-            str((dataset.source_metadata or {}).get("surface_model") or "")
-            for dataset in partition.datasets
-        }
-        if surface_models != {product.surface_model}:
-            raise AppError(
-                code="INVALID_TERRAIN_METADATA",
-                message="DHMV partition provenance is incomplete",
-                details={"surface_models": sorted(surface_models)},
-                status_code=409,
-            )
-
         try:
             import numpy as np
         except ImportError as exc:
@@ -408,27 +418,154 @@ class TerrainAnalysisService:
                 status_code=503,
             ) from exc
 
-        raw = partition.values
-        invalid = ~np.isfinite(raw) | (raw == DhmvAcquisitionService.NODATA)
-        valid_mask = partition.selected_cells & ~invalid
-        values = raw[valid_mask]
-        if values.size == 0:
+        nodata = float(spec["nodata"])
+        # Percentiles stay exact up to the mosaic budget, as before.
+        elevation = StreamingDistribution(lower=-100.0, upper=1000.0, step=0.01, exact_limit=max_pixels)
+        slope = StreamingDistribution(lower=0.0, upper=90.0, step=0.01, exact_limit=max_pixels)
+
+        def add_cells(raw, valid_mask, resolution_x: float, resolution_y: float) -> None:
+            elevation.add(raw[valid_mask])
+            if raw.shape[0] >= 2 and raw.shape[1] >= 2:
+                surface = np.where(valid_mask, raw, np.nan)
+                gradient_y, gradient_x = np.gradient(surface, resolution_y, resolution_x)
+                cell_slope = np.degrees(np.arctan(np.hypot(gradient_x, gradient_y)))
+                slope.add(cell_slope[np.isfinite(cell_slope) & valid_mask])
+
+        try:
+            # One exact mosaic keeps slopes continuous across partition seams.
+            partition = RasterPartitionAnalysisService.select(
+                db,
+                project_id,
+                source_name=spec["source_name"],
+                product_key=spec["product_key"],
+                selection_geometry_4326=selection_4326,
+                nodata=nodata,
+                max_pixels=max_pixels,
+                dataset_ids=payload.dataset_ids,
+            )
+        except AppError as error:
+            if error.code not in {"RASTER_PARTITION_SELECTION_TOO_LARGE", "RASTER_PARTITION_LIMIT_EXCEEDED"}:
+                raise
+            partition = None
+        if partition is not None:
+            datasets = partition.datasets
+            raw = partition.values
+            invalid = ~np.isfinite(raw) | (raw == nodata)
+            valid_mask = partition.selected_cells & ~invalid
+            add_cells(raw, valid_mask, partition.resolution_x, partition.resolution_y)
+            selected_cell_count = int(partition.selected_cells.sum())
+            coverage_factor = 1.0
+            resolution = max(partition.resolution_x, partition.resolution_y)
+            cell_selection_warning = partition.cell_selection_warning
+            assembly_note = (
+                "De selectie werd exact berekend over "
+                f"{len(datasets)} persistente gemeentelijke rasterpartities."
+            )
+        else:
+            # Past the mosaic budget, walk the partitions one at a time.
+            datasets = (
+                load_partition_datasets(
+                    db,
+                    project_id,
+                    payload.dataset_ids,
+                    source_name=spec["source_name"],
+                    product_key=spec["product_key"],
+                )
+                if payload.dataset_ids
+                else RasterPartitionAnalysisService._candidate_datasets(
+                    db,
+                    project_id,
+                    source_name=spec["source_name"],
+                    product_key=spec["product_key"],
+                    bbox=tuple(float(value) for value in selection_4326.bounds),
+                    max_partitions=MAX_STREAMED_PARTITIONS,
+                )
+            )
+            stream = RasterPartitionStream(
+                datasets, selection_4326, max_pixels_per_partition=max_pixels
+            )
+            selected_cell_count = 0
+            for window in stream:
+                band = np.ma.asarray(window.band, dtype="float64")
+                raw = band.filled(np.nan)
+                valid_mask = window.selected & ~np.ma.getmaskarray(band) & np.isfinite(raw) & (raw != nodata)
+                selected_cell_count += int(window.selected.sum())
+                add_cells(raw, valid_mask, window.resolution_x, window.resolution_y)
+            coverage_factor = stream.coverage_ratio
+            resolution = max(stream.resolution_x, stream.resolution_y)
+            cell_selection_warning = None
+            assembly_note = stream.limitation_note() + (
+                " Hellingen aan de naden tussen partities zijn eenzijdig berekend."
+            )
+        if elevation.count == 0:
             raise AppError(
                 code="TERRAIN_NO_VALID_DATA",
-                message="No valid DHMV height cells occur in this selection",
+                message="No valid terrain height cells occur in this selection",
                 status_code=422,
             )
-        slope_values = np.asarray([], dtype="float64")
-        if raw.shape[0] >= 2 and raw.shape[1] >= 2:
-            surface = np.where(valid_mask, raw, np.nan)
-            gradient_y, gradient_x = np.gradient(
-                surface,
-                partition.resolution_y,
-                partition.resolution_x,
+        surface_models = {
+            str((dataset.source_metadata or {}).get("surface_model") or spec["surface_model"])
+            for dataset in datasets
+        }
+        if surface_models != {spec["surface_model"]}:
+            raise AppError(
+                code="INVALID_TERRAIN_METADATA",
+                message="Terrain partition provenance is incomplete",
+                details={"surface_models": sorted(surface_models)},
+                status_code=409,
             )
-            slope = np.degrees(np.arctan(np.hypot(gradient_x, gradient_y)))
-            slope_values = slope[np.isfinite(slope) & valid_mask]
+        first_metadata = datasets[0].source_metadata or {}
+        is_spw = spec["source_name"] == SpwTerrainService.PROVIDER
+        vertical_unit_label = (
+            str(first_metadata.get("vertical_unit_label") or "m DNG") if is_spw else "m TAW"
+        )
+        limitation = (
+            str(first_metadata.get("limitation_message") or "") if is_spw else ""
+        ) or TerrainAnalysisService.LIMITATION
+        metrics = TerrainAnalysisService._distribution_metrics(
+            spec["surface_model"], vertical_unit_label, elevation, slope
+        )
+        primary = metrics[0]
+        response = TerrainSelectionResponse(
+            dataset_id=datasets[0].id,
+            dataset_ids=[dataset.id for dataset in datasets],
+            partition_count=len(datasets),
+            product_key=spec["product_key"],
+            surface_model=spec["surface_model"],
+            selection_bbox=payload.bbox,
+            selection_area_id=payload.area_id,
+            sample_count=elevation.count,
+            slope_sample_count=slope.count,
+            coverage_ratio=round(
+                float(elevation.count / max(1, selected_cell_count)) * coverage_factor, 6
+            ),
+            cell_selection_warning=cell_selection_warning,
+            resolution_m=round(resolution, 4),
+            vertical_reference=str(
+                (first_metadata.get("vertical_reference") if is_spw else None)
+                or spec["vertical_reference"]
+            ),
+            summary=TerrainSelectionSummary(
+                metric_label=primary.metric_label,
+                metric_value=primary.metric_value,
+                metric_unit=primary.metric_unit,
+                aggregation_method=primary.aggregation_method,
+                primary_metric_key=primary.metric_key,
+                metrics=metrics,
+            ),
+            unsupported_metrics=TerrainAnalysisService.UNSUPPORTED_METRICS,
+            limitation_message=f"{limitation} {assembly_note}",
+            generated_at=datetime.now(UTC).isoformat(),
+        )
+        return response.model_dump(mode="json")
 
+    @staticmethod
+    def _distribution_metrics(
+        surface_model: str,
+        vertical_unit_label: str,
+        elevation: StreamingDistribution,
+        slope: StreamingDistribution,
+    ) -> list[TerrainMetric]:
         def metric(
             key: str, label: str, value: float, unit: str, method: str
         ) -> TerrainMetric:
@@ -440,115 +577,47 @@ class TerrainAnalysisService:
                 aggregation_method=method,
             )
 
-        prefix = "terrain" if product.surface_model == "terrain" else "surface"
+        prefix = "terrain" if surface_model == "terrain" else "surface"
         elevation_label = (
             "Gemiddelde maaiveldhoogte"
-            if product.surface_model == "terrain"
+            if surface_model == "terrain"
             else "Gemiddelde oppervlaktehoogte"
         )
         metrics = [
-            metric(
-                f"{prefix}_elevation_mean_m",
-                elevation_label,
-                values.mean(),
-                "m TAW",
-                "mean_valid_cells",
-            ),
-            metric(
-                f"{prefix}_elevation_min_m",
-                "Laagste hoogte",
-                values.min(),
-                "m TAW",
-                "minimum_valid_cells",
-            ),
-            metric(
-                f"{prefix}_elevation_max_m",
-                "Hoogste hoogte",
-                values.max(),
-                "m TAW",
-                "maximum_valid_cells",
-            ),
+            metric(f"{prefix}_elevation_mean_m", elevation_label, elevation.mean(), vertical_unit_label, "mean_valid_cells"),
+            metric(f"{prefix}_elevation_min_m", "Laagste hoogte", elevation.minimum, vertical_unit_label, "minimum_valid_cells"),
+            metric(f"{prefix}_elevation_max_m", "Hoogste hoogte", elevation.maximum, vertical_unit_label, "maximum_valid_cells"),
             metric(
                 f"{prefix}_elevation_p10_m",
                 "10e percentiel hoogte",
-                np.percentile(values, 10),
-                "m TAW",
-                "percentile_10_valid_cells",
+                elevation.percentile(10),
+                vertical_unit_label,
+                elevation.method("percentile_10_valid_cells"),
             ),
             metric(
                 f"{prefix}_elevation_p90_m",
                 "90e percentiel hoogte",
-                np.percentile(values, 90),
-                "m TAW",
-                "percentile_90_valid_cells",
+                elevation.percentile(90),
+                vertical_unit_label,
+                elevation.method("percentile_90_valid_cells"),
             ),
-            metric(
-                "relief_m",
-                "Reliëfverschil",
-                values.max() - values.min(),
-                "m",
-                "maximum_minus_minimum",
-            ),
+            metric("relief_m", "Reliëfverschil", elevation.maximum - elevation.minimum, "m", "maximum_minus_minimum"),
         ]
-        if slope_values.size:
+        if slope.count:
             metrics.extend(
                 [
-                    metric(
-                        "slope_mean_deg",
-                        "Gemiddelde helling",
-                        slope_values.mean(),
-                        "°",
-                        "mean_finite_gradient",
-                    ),
+                    metric("slope_mean_deg", "Gemiddelde helling", slope.mean(), "°", "mean_finite_gradient"),
                     metric(
                         "slope_p90_deg",
                         "90e percentiel helling",
-                        np.percentile(slope_values, 90),
+                        slope.percentile(90),
                         "°",
-                        "percentile_90_finite_gradient",
+                        slope.method("percentile_90_finite_gradient"),
                     ),
-                    metric(
-                        "slope_max_deg",
-                        "Steilste helling",
-                        slope_values.max(),
-                        "°",
-                        "maximum_finite_gradient",
-                    ),
+                    metric("slope_max_deg", "Steilste helling", slope.maximum, "°", "maximum_finite_gradient"),
                 ]
             )
-        primary = metrics[0]
-        selected_cell_count = int(partition.selected_cells.sum())
-        first_dataset = partition.datasets[0]
-        response = TerrainSelectionResponse(
-            dataset_id=first_dataset.id,
-            dataset_ids=[dataset.id for dataset in partition.datasets],
-            partition_count=len(partition.datasets),
-            product_key=product.key,
-            surface_model=product.surface_model,
-            selection_bbox=payload.bbox,
-            selection_area_id=payload.area_id,
-            sample_count=int(values.size),
-            slope_sample_count=int(slope_values.size),
-            coverage_ratio=round(float(values.size / max(1, selected_cell_count)), 6),
-            cell_selection_warning=partition.cell_selection_warning,
-            resolution_m=round(max(partition.resolution_x, partition.resolution_y), 4),
-            vertical_reference=DhmvAcquisitionService.VERTICAL_REFERENCE,
-            summary=TerrainSelectionSummary(
-                metric_label=primary.metric_label,
-                metric_value=primary.metric_value,
-                metric_unit=primary.metric_unit,
-                aggregation_method=primary.aggregation_method,
-                primary_metric_key=primary.metric_key,
-                metrics=metrics,
-            ),
-            unsupported_metrics=TerrainAnalysisService.UNSUPPORTED_METRICS,
-            limitation_message=(
-                f"{TerrainAnalysisService.LIMITATION} De selectie werd exact berekend over "
-                f"{len(partition.datasets)} persistente gemeentelijke rasterpartities."
-            ),
-            generated_at=datetime.now(UTC).isoformat(),
-        )
-        return response.model_dump(mode="json")
+        return metrics
 
     @staticmethod
     def render_png(

@@ -441,5 +441,5 @@ def test_release_manager_is_packaged_and_release_checked() -> None:
     dockerfile = (ROOT / "deploy/unraid/Dockerfile.all-in-one").read_text(encoding="utf-8")
     readiness = (ROOT / "scripts/run_readiness_check.sh").read_text(encoding="utf-8")
 
-    assert "COPY scripts/manage_statbel_population_release.py" in dockerfile
+    assert " scripts/manage_statbel_population_release.py \\\n" in dockerfile
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness

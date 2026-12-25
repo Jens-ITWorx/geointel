@@ -85,12 +85,40 @@ def test_runtime_refreshes_nginx_to_the_debian_security_floor() -> None:
     refresh = dockerfile.split("# Debian DLA-4918-1.", 1)[1].split("ARG GEOINTEL_BUILD_SHA", 1)[0]
 
     assert "apt-get update" in refresh
+    assert "libexpat1 libexpat1-dev" in refresh.split("&& for pkg", 1)[0]
+    assert 'dpkg --compare-versions "$installed" ge 2.5.0-1+deb12u6' in refresh
     assert "--only-upgrade nginx nginx-common" in refresh
     assert 'dpkg --compare-versions "$installed" ge 1.22.1-9+deb12u11' in refresh
     assert "exit 1" in refresh
     assert refresh.index("COPY --from=frontend-build") > refresh.index("--only-upgrade nginx nginx-common")
     assert "libpam-modules libpam-modules-bin libpam-runtime libpam0g" in refresh
     assert 'dpkg --compare-versions "$installed" ge 1.5.2-6+deb12u3' in refresh
+
+
+def test_runtime_updates_the_installed_util_linux_family_and_checks_the_bsdutils_epoch() -> None:
+    dockerfile = read("deploy/unraid/Dockerfile.all-in-one")
+    refresh = dockerfile.split("--only-upgrade nginx nginx-common", 1)[1].split("COPY --from=frontend-build", 1)[0]
+    packages = "bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra"
+    assert packages in refresh.split("&&", 1)[0]
+    assert f"for pkg in {packages}; do" in refresh
+    assert "floor=2.38.1-5+deb12u4" in refresh
+    assert 'if [ "$pkg" = bsdutils ]; then floor="1:$floor"' in refresh
+    assert 'dpkg --compare-versions "$installed" ge "$floor"' in refresh
+
+
+def test_runtime_updates_login_and_passwd_to_the_shadow_utils_security_floor() -> None:
+    dockerfile = read("deploy/unraid/Dockerfile.all-in-one")
+    refresh = dockerfile.split("--only-upgrade nginx nginx-common", 1)[1].split("COPY --from=frontend-build", 1)[0]
+    assert "login passwd" in refresh.split("&&", 1)[0]
+    assert "for pkg in login passwd; do" in refresh
+    assert 'dpkg --compare-versions "$installed" ge 1:4.13.1+dfsg1-0+deb12u1' in refresh
+
+
+def test_runtime_updates_linux_libc_dev_to_the_kernel_headers_security_floor() -> None:
+    dockerfile = read("deploy/unraid/Dockerfile.all-in-one")
+    refresh = dockerfile.split("--only-upgrade nginx nginx-common", 1)[1].split("COPY --from=frontend-build", 1)[0]
+    assert "linux-libc-dev" in refresh.split("&&", 1)[0]
+    assert 'dpkg --compare-versions "$installed" ge 6.1.195-1' in refresh
 
 
 def test_release_workflows_pin_third_party_actions_to_reviewed_commits() -> None:

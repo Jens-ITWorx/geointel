@@ -18,6 +18,14 @@ from app.core.config import Settings
 MAX_OIDC_JSON_BYTES = 1_048_576
 
 
+class OidcRejection(ValueError):
+    """Only fixed internal categories may appear in operational logs."""
+
+    def __init__(self, category: str, message: str):
+        super().__init__(message)
+        self.category = category
+
+
 class _RejectRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001, ANN201
         return None
@@ -84,7 +92,9 @@ class AuthentikOidcService:
                     raise ValueError("OIDC response exceeds the configured size limit")
                 raw = response.read(MAX_OIDC_JSON_BYTES + 1)
         except HTTPError as exc:
-            raise ValueError("OIDC endpoint returned an HTTP error or redirect") from exc
+            raise OidcRejection(
+                "provider_http", "OIDC endpoint returned an HTTP error or redirect"
+            ) from exc
         if len(raw) > MAX_OIDC_JSON_BYTES:
             raise ValueError("OIDC response exceeds the configured size limit")
         payload = json.loads(raw)
@@ -93,9 +103,7 @@ class AuthentikOidcService:
         return payload
 
     def _discovery(self) -> dict[str, Any]:
-        document = self._fetch_json(
-            f"{self.issuer}/.well-known/openid-configuration"
-        )
+        document = self._fetch_json(f"{self.issuer}/.well-known/openid-configuration")
         if str(document.get("issuer", "")).rstrip("/") != self.issuer:
             raise ValueError("OIDC issuer mismatch")
         for key in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
@@ -136,15 +144,15 @@ class AuthentikOidcService:
 
     def finish(self, *, code: str, state: str, flow_cookie: str) -> dict[str, Any]:
         if not self.enabled or not code:
-            raise ValueError("OIDC flow is incomplete")
+            raise OidcRejection("missing_flow", "OIDC flow is incomplete")
         try:
             flow = self.serializer.loads(flow_cookie, max_age=600)
         except (BadSignature, SignatureExpired) as exc:
-            raise ValueError("Invalid OIDC flow") from exc
+            raise OidcRejection("invalid_flow", "Invalid OIDC flow") from exc
         if not isinstance(flow, dict):
             raise ValueError("Invalid OIDC flow payload")
         if not state or not secrets.compare_digest(state, str(flow.get("state", ""))):
-            raise ValueError("OIDC state mismatch")
+            raise OidcRejection("state", "OIDC state mismatch")
         verifier = str(flow.get("verifier", ""))
         nonce = str(flow.get("nonce", ""))
         if not verifier or not nonce:
@@ -164,10 +172,12 @@ class AuthentikOidcService:
         )
         token = str(token_response.get("id_token", ""))
         if not token:
-            raise ValueError("OIDC token response has no ID token")
+            raise OidcRejection("missing_token", "OIDC token response has no ID token")
         header = jwt.get_unverified_header(token)
         if header.get("alg") != "RS256" or not header.get("kid"):
-            raise ValueError("OIDC ID token uses an unsupported signing header")
+            raise OidcRejection(
+                "signing_header", "OIDC ID token uses an unsupported signing header"
+            )
         jwks = self._fetch_json(str(discovery["jwks_uri"]))
         matching_keys = [
             key
@@ -175,7 +185,9 @@ class AuthentikOidcService:
             if isinstance(key, dict) and key.get("kid") == header["kid"]
         ]
         if len(matching_keys) != 1:
-            raise ValueError("OIDC signing key is missing or ambiguous")
+            raise OidcRejection(
+                "signing_key", "OIDC signing key is missing or ambiguous"
+            )
         signing_key = jwt.PyJWK.from_dict(matching_keys[0]).key
         claims = jwt.decode(
             token,
@@ -197,11 +209,11 @@ class AuthentikOidcService:
             },
         )
         if not secrets.compare_digest(str(claims.get("nonce", "")), nonce):
-            raise ValueError("OIDC nonce mismatch")
+            raise OidcRejection("nonce", "OIDC nonce mismatch")
         email = str(claims.get("email", "")).strip().casefold()
         allowed = str(self.settings.authentik_allowed_email or "").strip().casefold()
-        if claims.get("email_verified") is not True or not secrets.compare_digest(
-            email, allowed
-        ):
-            raise ValueError("OIDC identity is not authorized")
+        if claims.get("email_verified") is not True:
+            raise OidcRejection("unverified_email", "OIDC identity is not authorized")
+        if not secrets.compare_digest(email.encode(), allowed.encode()):
+            raise OidcRejection("operator_mismatch", "OIDC identity is not authorized")
         return claims

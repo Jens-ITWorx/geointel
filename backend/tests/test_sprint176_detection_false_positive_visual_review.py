@@ -264,8 +264,8 @@ def test_false_positive_visual_review_is_stratified_and_requires_manual_decision
     assert validator.exists()
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
-    assert "COPY scripts/render_detection_false_positive_review_contact_sheets.py" in dockerfile
-    assert "COPY scripts/validate_detection_false_positive_review_decisions.py" in dockerfile
+    assert " scripts/render_detection_false_positive_review_contact_sheets.py \\\n" in dockerfile
+    assert " scripts/validate_detection_false_positive_review_decisions.py \\\n" in dockerfile
 
     portfolio_path, storage_root = _write_review_portfolio(tmp_path)
     output_dir = tmp_path / "review"

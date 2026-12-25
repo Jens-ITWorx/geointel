@@ -11,23 +11,47 @@ from app.utils.geometry import (
     normalize_area_to_epsg4326,
 )
 from geoalchemy2.shape import from_shape, to_shape
-from shapely.geometry import mapping
+import shapely
+from shapely.geometry import MultiPolygon, Polygon, mapping
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 
+# Official NGI AdminVector layers an operator can turn into a work area. The
+# NIS codes of a province and a region can coincide (Brussels), so a unit is
+# always addressed by its kind and its code together.
+ADMIN_UNIT_LAYERS: dict[str, str] = {
+    "municipality": "belgium_municipalities",
+    "province": "belgium_provinces",
+    "region": "belgium_regions",
+}
+_ADMIN_UNIT_ORDER = {"region": 0, "province": 1, "municipality": 2}
+_NAME_KEYS = ("namedut", "namefre", "nameger")
+
+
 class AreaService:
     @staticmethod
-    def _municipality_dataset(db: Session, project_id: uuid.UUID) -> Dataset | None:
+    def _admin_unit_dataset(db: Session, project_id: uuid.UUID, kind: str) -> Dataset | None:
         return (
             db.query(Dataset)
             .filter(
                 Dataset.project_id == project_id,
-                Dataset.reference_layer_name == "belgium_municipalities",
+                Dataset.reference_layer_name == ADMIN_UNIT_LAYERS[kind],
                 Dataset.status == "ready",
             )
             .order_by(Dataset.created_at.desc())
             .first()
+        )
+
+    @staticmethod
+    def _municipality_dataset(db: Session, project_id: uuid.UUID) -> Dataset | None:
+        return AreaService._admin_unit_dataset(db, project_id, "municipality")
+
+    @staticmethod
+    def _display_name(properties: dict, fallback: str) -> str:
+        return next(
+            (str(properties.get(key) or "").strip() for key in _NAME_KEYS if str(properties.get(key) or "").strip()),
+            fallback,
         )
 
     @staticmethod
@@ -64,6 +88,82 @@ class AreaService:
         return AreaService._filter_municipality_properties(properties_items, query, limit)
 
     @staticmethod
+    def _require_admin_kind(kind: str) -> str:
+        if kind not in ADMIN_UNIT_LAYERS:
+            raise AppError(
+                code="ADMIN_UNIT_KIND_UNKNOWN",
+                message="Unknown administrative unit kind",
+                details={"kind": kind, "allowed": sorted(ADMIN_UNIT_LAYERS)},
+                status_code=400,
+            )
+        return kind
+
+    @staticmethod
+    def _admin_unit_properties(db: Session, project_id: uuid.UUID, kind: str) -> list[dict]:
+        dataset = AreaService._admin_unit_dataset(db, project_id, kind)
+        if dataset is None:
+            return []
+        rows = db.query(VectorFeature.properties_json).filter(VectorFeature.dataset_id == dataset.id).all()
+        return [row[0] for row in rows if isinstance(row[0], dict)]
+
+    @staticmethod
+    def search_admin_units(
+        db: Session,
+        project_id: uuid.UUID,
+        query: str,
+        kinds: list[str] | None = None,
+        limit: int = 20,
+    ) -> tuple[list[dict], int]:
+        """Search municipalities, provinces and regions of the official NGI layers.
+
+        Regions come first, then provinces, then municipalities, so that a
+        query such as "Namur" offers the province before the municipality.
+        """
+        selected = [AreaService._require_admin_kind(kind) for kind in (kinds or list(ADMIN_UNIT_LAYERS))]
+        matches: list[dict] = []
+        for kind in sorted(set(selected), key=_ADMIN_UNIT_ORDER.__getitem__):
+            properties_items = AreaService._admin_unit_properties(db, project_id, kind)
+            found, _ = AreaService._filter_municipality_properties(properties_items, query, len(properties_items) or 1)
+            matches.extend({**item, "kind": kind} for item in found)
+        return matches[:limit], len(matches)
+
+    @staticmethod
+    def activate_admin_unit(db: Session, project_id: uuid.UUID, kind: str, niscode: str) -> Area:
+        AreaService._require_admin_kind(kind)
+        if kind == "municipality":
+            return AreaService.activate_municipality(db, project_id, niscode)
+        normalized_code = niscode.strip()
+        dataset = AreaService._admin_unit_dataset(db, project_id, kind)
+        feature = None
+        if dataset is not None:
+            feature = (
+                db.query(VectorFeature)
+                .filter(
+                    VectorFeature.dataset_id == dataset.id,
+                    VectorFeature.properties_json["niscode"].as_string() == normalized_code,
+                )
+                .first()
+            )
+        if feature is None:
+            raise AppError(
+                code="ADMIN_UNIT_NOT_FOUND",
+                message="Administrative unit is not available in the official NGI administrative layer",
+                details={"kind": kind, "niscode": normalized_code},
+                status_code=404,
+            )
+        properties = feature.properties_json if isinstance(feature.properties_json, dict) else {}
+        # NGI names already carry the unit ("Provincie Namen", "Waals Gewest").
+        area_name = f"{AreaService._display_name(properties, normalized_code)} - NIS {normalized_code}"
+        existing = db.query(Area).filter(Area.project_id == project_id, Area.name == area_name).first()
+        if existing is not None:
+            return existing
+        return AreaService.create_area(
+            db,
+            project_id,
+            AreaCreate(name=area_name, geometry=mapping(to_shape(feature.geometry)), crs="EPSG:4326"),
+        )
+
+    @staticmethod
     def activate_municipality(db: Session, project_id: uuid.UUID, niscode: str) -> Area:
         normalized_code = niscode.strip()
         dataset = AreaService._municipality_dataset(db, project_id)
@@ -95,9 +195,43 @@ class AreaService:
             )
         raise AppError(code="MUNICIPALITY_NOT_FOUND", message="Municipality is not available in the official NGI administrative layer", status_code=404)
 
+    # The workspace loads the area list each time it opens. Region and
+    # province outlines hold tens of thousands of vertices at full float
+    # precision (about 10 MB for 17 areas), while the workspace only draws
+    # them. With ``geometry=display`` the list returns outlines above this
+    # many vertices simplified to about 2 m and rounded to 1e-6 degrees. The
+    # default list, the detail and every analysis use the stored geometry.
+    LIST_SIMPLIFY_MIN_VERTICES = 1000
+    LIST_SIMPLIFY_TOLERANCE_DEGREES = 0.00002
+    LIST_COORDINATE_GRID_DEGREES = 0.000001
+
     @staticmethod
-    def serialize_area(area: Area) -> dict:
+    def _display_geometry(geometry):
+        """A lighter outline of the same polygonal type, or None to keep the exact one."""
+        if shapely.get_num_coordinates(geometry) <= AreaService.LIST_SIMPLIFY_MIN_VERTICES:
+            return None
+        try:
+            simplified = shapely.set_precision(
+                geometry.simplify(AreaService.LIST_SIMPLIFY_TOLERANCE_DEGREES, preserve_topology=True),
+                AreaService.LIST_COORDINATE_GRID_DEGREES,
+            )
+        except Exception:
+            return None
+        if isinstance(geometry, MultiPolygon) and isinstance(simplified, Polygon):
+            simplified = MultiPolygon([simplified])
+        if (
+            simplified.is_empty
+            or not simplified.is_valid
+            or simplified.geom_type != geometry.geom_type
+            or shapely.get_num_coordinates(simplified) >= shapely.get_num_coordinates(geometry)
+        ):
+            return None
+        return simplified
+
+    @staticmethod
+    def serialize_area(area: Area, *, display: bool = False) -> dict:
         geometry = to_shape(area.geometry) if area.geometry else None
+        shown = AreaService._display_geometry(geometry) if display and geometry is not None else None
         return AreaRead.model_validate(
             {
                 "id": area.id,
@@ -107,7 +241,9 @@ class AreaService:
                 "area_m2": area.area_m2,
                 "created_at": area.created_at,
                 "geometry_type": geometry.geom_type if geometry else None,
-                "geometry": mapping(geometry) if geometry else None,
+                "geometry": mapping(shown if shown is not None else geometry) if geometry else None,
+                "bbox": [float(value) for value in geometry.bounds] if geometry and not geometry.is_empty else None,
+                "geometry_simplified": shown is not None,
             }
         ).model_dump()
 
@@ -127,7 +263,7 @@ class AreaService:
     @staticmethod
     def create_area(db: Session, project_id: uuid.UUID, payload: AreaCreate) -> Area:
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
 
         try:
             multipolygon, original_crs = normalize_area_to_epsg4326(
@@ -155,14 +291,14 @@ class AreaService:
     def get_area(db: Session, area_id: uuid.UUID) -> Area:
         area = db.get(Area, area_id)
         if not area:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         return area
 
     @staticmethod
     def update_area(db: Session, area_id: uuid.UUID, payload: AreaUpdate) -> Area:
         area = db.get(Area, area_id, with_for_update=True, populate_existing=True)
         if not area:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
 
         changed = False
         name_changed = False

@@ -9,6 +9,7 @@ const NON_IMAGERY_RASTER_SOURCES = new Set([
   'spw_bathymetry',
   'emodnet_bathymetry',
   'spw_walous_land_cover',
+  'digitaal_vlaanderen_land_cover',
 ])
 
 const MAP_RASTER_SOURCES = new Set([
@@ -20,6 +21,7 @@ const MAP_RASTER_SOURCES = new Set([
   'spw_bathymetry',
   'emodnet_bathymetry',
   'spw_walous_land_cover',
+  'digitaal_vlaanderen_land_cover',
 ])
 
 export function isProductionInferenceRasterDataset(dataset: DatasetCreateResponse): boolean {
@@ -31,7 +33,7 @@ export function isProductionInferenceRasterDataset(dataset: DatasetCreateRespons
 
 export function datasetInferenceBlockReason(dataset: DatasetCreateResponse): string | null {
   if (dataset.dataset_type !== 'raster') return 'geen rasterdataset'
-  if (dataset.status !== 'ready') return `datasetstatus ${dataset.status}`
+  if (dataset.status !== 'ready') return `datasetstatus ${datasetStatusLabel(dataset.status)}`
   const source = dataset.source.trim().toLowerCase()
   const sourceName = dataset.source_name?.trim().toLowerCase() ?? ''
   if (
@@ -54,6 +56,57 @@ export function datasetInferenceBlockReason(dataset: DatasetCreateResponse): str
     if (!dataset.source_registry_id || !dataset.source_snapshot_id) return 'bronregistratie is onvolledig'
   }
   return null
+}
+
+/**
+ * Waarom een dataset niet als kaartlaag geëxporteerd kan worden, of null.
+ *
+ * Volgt de exportpoort op de server (DatasetConsumptionGate, doel "export"):
+ * testgegevens, datasets zonder volledige bronherkomst of geslaagde
+ * validatie en datasets in quarantaine worden daar geweigerd. De knop gaat
+ * dan vooraf uit met de reden, in plaats van na een klik te falen. De server
+ * blijft de enige autoriteit: null betekent niet dat de export zeker lukt.
+ */
+export function datasetExportBlockReason(dataset: DatasetCreateResponse): string | null {
+  if (dataset.status !== 'ready') return `de dataset is nog niet klaar (${datasetStatusLabel(dataset.status)})`
+  const source = dataset.source.trim().toLowerCase()
+  const sourceName = dataset.source_name?.trim().toLowerCase() ?? ''
+  if (
+    source === 'fixture'
+    || sourceName === 'fixture'
+    || dataset.source_metadata?.['fixture'] === true
+    || dataset.metadata_json?.['fixture'] === true
+  ) return 'testgegevens zijn alleen voor de kwaliteitscontrole'
+  if (dataset.quarantine_status && dataset.quarantine_status !== 'not_quarantined') return 'de dataset staat in quarantaine'
+  if (dataset.provenance_status !== 'complete') return 'de bronherkomst is onvolledig'
+  if (dataset.validation_status !== 'passed') return 'de datavalidatie is niet geslaagd'
+  if (dataset.lineage_status && !['complete', 'not_applicable'].includes(dataset.lineage_status)) {
+    return 'de afleidingslijn is onvolledig'
+  }
+  return null
+}
+
+/** Een Nederlands label voor een dataset-, taak- of controlestatus. */
+export function datasetStatusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    ready: 'klaar',
+    processing: 'in verwerking',
+    pending: 'wacht',
+    queued: 'in de wachtrij',
+    failed: 'mislukt',
+    quarantined: 'in quarantaine',
+    uploaded: 'opgeladen',
+    running: 'bezig',
+    success: 'geslaagd',
+    succeeded: 'geslaagd',
+    completed: 'afgerond',
+    complete: 'volledig',
+    cancelled: 'geannuleerd',
+    passed: 'geslaagd',
+    warning: 'met waarschuwing',
+    ok: 'in orde',
+  }
+  return labels[status] ?? status
 }
 
 export function isMapRasterDataset(dataset: DatasetCreateResponse): boolean {

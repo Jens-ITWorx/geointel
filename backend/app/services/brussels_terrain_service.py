@@ -220,7 +220,7 @@ class BrusselsTerrainService:
     @classmethod
     def acquire(cls, db, project_id: UUID, payload: SpwTerrainAcquireRequest) -> dict[str, Any]:
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         if payload.product_key != cls.PRODUCT_KEY:
             raise AppError(code="BRUSSELS_TERRAIN_PRODUCT_NOT_SUPPORTED", message="Select the governed UrbIS DTM", status_code=422)
         bounds = (payload.bbox.min_x, payload.bbox.min_y, payload.bbox.max_x, payload.bbox.max_y)
@@ -237,7 +237,7 @@ class BrusselsTerrainService:
         if payload.area_id is not None:
             area = db.get(Area, payload.area_id)
             if area is None or area.project_id != project_id:
-                raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+                raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
             scope = scope.intersection(CoverageBoundaryService.geometry(area))
         if scope.geom_type == "GeometryCollection":
             scope = unary_union([part for part in scope.geoms if part.area > 0])

@@ -1,3 +1,4 @@
+import { areaLabel } from './lib/areaLabel'
 /**
  * De werkbank, apart van App.
  *
@@ -10,13 +11,17 @@
  * main.tsx: ook die horen bij deze brok.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CircleAlert, LogOut, MonitorUp, Moon, ShieldCheck, Sun, UserRound } from 'lucide-react'
+import { CircleAlert, LogOut, MonitorUp, Moon, ShieldCheck, SlidersHorizontal, Sun, UserRound } from 'lucide-react'
 import './styles/app.css'
 import './styles/atlas-workbench.css'
 import './styles/professionalization.css'
 // Laatst geladen en leidend: het geconsolideerde designsysteem.
 // Zie de kop van geointel-system.css voor de reden.
 import './styles/geointel-system.css'
+import './styles/kaartblad.css'
+import './styles/kaartblad-werkbladen.css'
+import './styles/werkbank-verfijning.css'
+import { DisplayControls } from './components/shell/DisplayControls'
 import { ChangeDetectionPanel } from './components/analysis/ChangeDetectionPanel'
 import { GeoAssistantPanel } from './components/assistant/GeoAssistantPanel'
 import { DatasetPanel } from './components/datasets/DatasetPanel'
@@ -38,7 +43,6 @@ import {
   type WorkspaceNavigationGroup,
   type WorkspaceNavigationItem,
 } from './components/shell/WorkbenchNavigation'
-import { WorkspaceSignal } from './components/shell/WorkspaceSignal'
 import { WorkspaceErrorBoundary } from './components/shell/WorkspaceErrorBoundary'
 import { useSecondaryDisplay } from './components/shell/SecondaryDisplay'
 import { useChangeDetectionWorkflow } from './hooks/useChangeDetectionWorkflow'
@@ -60,6 +64,7 @@ import { useQualityWorkflow } from './hooks/useQualityWorkflow'
 import { useSegmentationWorkflow } from './hooks/useSegmentationWorkflow'
 import { useSourceFreshness } from './hooks/useSourceFreshness'
 import { useWorkbenchBootstrap } from './hooks/useWorkbenchBootstrap'
+import { useDismissibleDetails } from './hooks/useDismissibleDetails'
 import { useWorkbenchTheme } from './hooks/useWorkbenchTheme'
 import { useHashWorkspace } from './hooks/useHashWorkspace'
 import { useViewportVectorLayer } from './hooks/useViewportVectorLayer'
@@ -83,8 +88,8 @@ const workspaceNavItems: WorkspaceNavigationItem[] = [
   { key: 'map', label: 'Kaart', description: 'Selecteren, uitlezen en vergelijken' },
   { key: 'assistant', label: 'AI-vragen', description: 'Vraag de lokale assistent over het actieve gebied' },
   { key: 'analysis', label: 'Kwaliteit', description: 'Resultaten controleren' },
-  { key: 'ai', label: 'Beeldanalyse', navigationLabel: 'AI-beeld', description: 'Gebouwen herkennen op luchtbeelden' },
-  { key: 'exports', label: 'Downloads', navigationLabel: 'Export', description: 'Resultaten bewaren en delen' },
+  { key: 'ai', label: 'Beeldanalyse', description: 'Gebouwen herkennen op luchtbeelden' },
+  { key: 'exports', label: 'Downloads', description: 'Resultaten bewaren en delen' },
   { key: 'system', label: 'Systeem', description: 'Bronkoppelingen en operationele status' },
 ]
 
@@ -137,6 +142,8 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
   const [guestDemoReady, setGuestDemoReady] = useState(!isGuest)
   const secondaryDisplay = useSecondaryDisplay()
   const { theme, toggleTheme } = useWorkbenchTheme()
+  const viewMenuRef = useDismissibleDetails()
+  const accountMenuRef = useDismissibleDetails()
   // Welke onderdelen niet geladen konden worden. Zonder dit zag de gebruiker
   // een leeg paneel, ongeacht of er niets is of de verbinding wegviel.
   const [laadfouten, setLaadfouten] = useState<string[]>([])
@@ -151,11 +158,10 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
   const visibleWorkspaceGroups = isGuest ? guestWorkspaceGroups : workspaceNavGroups
   const [mapContentMode, setMapContentMode] = useState<'dataset' | 'analysis'>('dataset')
   const [mapContextSourceLabel, setMapContextSourceLabel] = useState<string | null>(null)
+  const [selectionPreview, setSelectionPreview] = useState<import('./types').VectorSelectionResponse | null>(null)
   const [mapContextLayerLabel, setMapContextLayerLabel] = useState<string | null>(null)
   const workbenchMainRef = useRef<HTMLElement | null>(null)
   const previousWorkspaceRef = useRef<WorkspaceKey>(activeWorkspace)
-  // De werkbank draait donker, de landingspagina licht. Zie de sectie
-  // "Operationeel donker" in geointel-system.css.
   useEffect(() => {
     document.body.classList.add('workbench-body')
     return () => document.body.classList.remove('workbench-body')
@@ -483,7 +489,24 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
     loadProjectData,
     loadQualityChecks,
   })
+  const {
+    mapSelectionBbox,
+    mapSelectionAreaId,
+    mapSelectionResult,
+    mapSelectionLoading,
+    mapSelectionError,
+    runMapSelectionExtract,
+    resetMapSelectionExtract,
+    setMapSelectionBbox,
+  } = useMapSelectionExtract({
+    selectedProjectId,
+    selectedDataset,
+    isVectorDatasetType,
+  })
   const viewportVectorLayer = useViewportVectorLayer({
+    // The guest analysis has its own clipped preview. Avoid spending its
+    // limited compute slots on an unrelated viewport while measuring.
+    paused: isGuest && Boolean(mapSelectionBbox),
     selectedProjectId,
     selectedDataset,
     featureCount: selectedDatasetSummary?.feature_count ?? selectedDataset?.feature_count ?? null,
@@ -556,20 +579,6 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
     datasetContent: datasetMapContent,
     selectedDataset,
     datasetLayerActive: Boolean(selectedDataset && isVectorDatasetType(selectedDataset.dataset_type)),
-  })
-  const {
-    mapSelectionBbox,
-    mapSelectionAreaId,
-    mapSelectionResult,
-    mapSelectionLoading,
-    mapSelectionError,
-    runMapSelectionExtract,
-    resetMapSelectionExtract,
-    setMapSelectionBbox,
-  } = useMapSelectionExtract({
-    selectedProjectId,
-    selectedDataset,
-    isVectorDatasetType,
   })
   const {
     coverage: mapCoverage,
@@ -741,13 +750,15 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
     selectedSegmentationRunId,
     viewportVectorLayer.enabled,
   ])
-  const openDatasetInMap = (dataset: DatasetCreateResponse) => {
+  const openDatasetInMap = (dataset: DatasetCreateResponse, options?: { navigate?: boolean }) => {
     if (selectedProjectId) {
       loadDatasetDetails(selectedProjectId, dataset)
     }
     setMapContentMode('dataset')
     setMapLayerVisible(true)
-    setActiveWorkspace('map')
+    if (options?.navigate !== false) {
+      setActiveWorkspace('map')
+    }
   }
   const runGuidedDetection = async () => {
     const completed = await prepareAndRunDetection()
@@ -797,8 +808,10 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
       ? REGIONAL_WORKSPACE_LABEL
       : selectedProject?.name === FLANDERS_WORKSPACE_PROJECT_NAME
         ? FLANDERS_WORKSPACE_LABEL
-        : selectedProject?.name ?? 'Geen werkruimte'
-  const areaContextLabel = selectedArea?.name ?? (areas.length > 0 ? 'Kies een gebied' : 'Geen gebied')
+        : selectedProject?.name === 'GeoIntel Demo - Building QA' ? 'Demo bebouwing' : selectedProject?.name ?? 'Geen werkruimte'
+  const areaContextLabel = mapSelectionBbox
+    ? areaLabel(areas.find(area => area.id === mapSelectionAreaId)?.name) ?? 'Vrije kaartselectie'
+    : areaLabel(selectedArea?.name) ?? (areas.length > 0 ? 'Kies een gebied' : 'Geen gebied')
   const bathymetryProfileContextActive = Boolean(
     activeWorkspace === 'map'
       && selectedDataset?.source_name === 'vmm_vha_bathymetry_profiles',
@@ -840,6 +853,8 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
       : selectedProject
         ? `${projectContextLabel} is geladen met ${datasets.length} databronnen en ${areas.length} gebieden.`
         : 'Geen werkruimte geselecteerd.'
+  const workspaceAttention = Boolean(errorMessage || laadfouten.length || (activeWorkspace === 'map' && mapCoverageError))
+  const workspaceBusy = workspaceDataLoading || (activeWorkspace === 'map' && mapCoverageLoading)
   const datasetContextLabel = activeWorkspace === 'map' && mapContextSourceLabel
     ? mapContextSourceLabel
     : analysisMapLayerActive && mapFeatureCollection
@@ -911,79 +926,71 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
       ) : null}
 
       <div className="workbench-layout">
-        <WorkbenchNavigation
-          activeWorkspace={activeWorkspace}
-          groups={visibleWorkspaceGroups}
-          items={visibleWorkspaceItems}
-          onSelect={setActiveWorkspace}
-        />
-
         <div className="workbench-stage">
           <header className="workbench-topbar">
-            <div className="mobile-brand">
-              <img className="brand-mark geointel-mark" src="/geointel-icon.svg" alt="" aria-hidden="true" />
-              <strong>GeoIntel</strong>
-            </div>
-            <div className="context-bar" aria-label="Actieve werkcontext">
-              <div>
-                <span>Werkruimte</span>
-                <strong title={projectContextLabel}>{projectContextLabel}</strong>
-              </div>
-              <div>
-                <span>Gebied</span>
-                <strong title={areaContextLabel}>{areaContextLabel}</strong>
-              </div>
-              <div>
-                <span>Bron</span>
-                <strong title={datasetContextLabel}>{datasetContextLabel}</strong>
-              </div>
-              <div>
-                <span>Kaartlaag</span>
-                <strong title={layerContextLabel}>{layerContextLabel}</strong>
-              </div>
-            </div>
-            <div className="context-health" aria-label="Systeemstatus">
+            <WorkbenchNavigation
+              activeWorkspace={activeWorkspace}
+              groups={visibleWorkspaceGroups}
+              items={visibleWorkspaceItems}
+              onSelect={setActiveWorkspace}
+            />
+            <div className="context-health" aria-label="Systeemstatus" data-state={workspaceAttention ? 'error' : workspaceBusy ? 'busy' : 'ready'}>
               <span aria-hidden="true" />
-              <strong>{workspaceDataLoading ? 'Laden' : errorMessage ? 'Aandacht' : 'Gereed'}</strong>
+              <strong>{workspaceAttention ? 'Aandacht' : workspaceBusy ? 'Laden' : 'Systeem gereed'}</strong>
             </div>
-            <button
-              type="button"
-              className="workbench-theme-toggle"
-              onClick={toggleTheme}
-              aria-pressed={theme === 'light'}
-              title={theme === 'dark' ? 'Overschakelen naar de lichte werkstand' : 'Overschakelen naar de donkere werkstand'}
-            >
-              {theme === 'dark' ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
-              <span className="sr-only">
-                {theme === 'dark' ? 'Lichte werkstand' : 'Donkere werkstand'}
-              </span>
-            </button>
-            <button
-              type="button"
-              className={secondaryDisplay.isOpen ? 'secondary-display-launch secondary-display-launch-active' : 'secondary-display-launch'}
-              aria-pressed={secondaryDisplay.isOpen}
-              aria-describedby={secondaryDisplay.error ? 'secondary-display-error' : undefined}
-              onClick={() => {
-                setActiveWorkspace('map')
-                if (secondaryDisplay.isOpen) secondaryDisplay.close()
-                else secondaryDisplay.open()
-              }}
-            >
-              <MonitorUp aria-hidden="true" />
-              <span>{secondaryDisplay.isOpen ? 'Sluit tweede scherm' : 'Open tweede scherm'}</span>
-            </button>
-            {username || isGuest ? (
-              <div
-                className={isGuest ? 'context-account context-account-guest' : 'context-account'}
-                aria-label={isGuest ? 'Tijdelijke gastensessie' : 'Aangemelde gebruiker'}
-              >
-                {isGuest ? <ShieldCheck aria-hidden="true" /> : <UserRound aria-hidden="true" />}
-                <span title={username ?? undefined}>{isGuest ? 'Gastmodus' : username}</span>
-                <button type="button" onClick={onLogout} disabled={loggingOut}>
-                  <LogOut aria-hidden="true" />
-                  <span>{loggingOut ? 'Afsluiten…' : isGuest ? 'Demo afsluiten' : 'Uitloggen'}</span>
+            <details className="workbench-view-menu" ref={viewMenuRef}>
+              <summary><SlidersHorizontal aria-hidden="true" /><span>Weergave</span></summary>
+              <div className="workbench-view-menu-body">
+                <DisplayControls />
+                <button
+                  type="button"
+                  className="workbench-theme-toggle"
+                  onClick={toggleTheme}
+                  aria-pressed={theme === 'dark'}
+                  title={theme === 'dark' ? 'Overschakelen naar de lichte werkstand' : 'Overschakelen naar de donkere werkstand'}
+                >
+                  {theme === 'dark' ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
+                  <span>{theme === 'dark' ? 'Lichte kaart' : 'Donkere kaart'}</span>
+                </button>
+                <button
+                  type="button"
+                  className={secondaryDisplay.isOpen ? 'secondary-display-launch secondary-display-launch-active' : 'secondary-display-launch'}
+                  title={secondaryDisplay.isOpen ? 'Sluit tweede scherm' : 'Open tweede scherm'}
+                  aria-pressed={secondaryDisplay.isOpen}
+                  aria-describedby={secondaryDisplay.error ? 'secondary-display-error' : undefined}
+                  onClick={() => {
+                    setActiveWorkspace('map')
+                    if (secondaryDisplay.isOpen) secondaryDisplay.close()
+                    else secondaryDisplay.open()
+                  }}
+                >
+                  <MonitorUp aria-hidden="true" />
+                  <span>{secondaryDisplay.isOpen ? 'Sluit tweede scherm' : 'Open tweede scherm'}</span>
                 </button>
               </div>
+            </details>
+            {username || isGuest ? (
+              <details
+                className={isGuest ? 'context-account context-account-guest' : 'context-account'}
+                ref={accountMenuRef}
+              >
+                <summary aria-label={isGuest ? 'Tijdelijke gastensessie' : `Aangemeld als ${username}`}>
+                  {isGuest ? <ShieldCheck aria-hidden="true" /> : <UserRound aria-hidden="true" />}
+                  <span>{isGuest ? 'Gastdemo' : username}</span>
+                </summary>
+                <div className="context-account-body">
+                  <strong>{isGuest ? 'Tijdelijke demowerkruimte' : username}</strong>
+                  <p>
+                    {isGuest
+                      ? 'De demo gebruikt dezelfde analysemodellen en werkfuncties als een gebruiker. Beheer, instellingen en blijvende wijzigingen zijn afgeschermd.'
+                      : 'Aangemeld met volledige toegang tot deze werkruimte.'}
+                  </p>
+                  <button type="button" onClick={onLogout} disabled={loggingOut}>
+                    <LogOut aria-hidden="true" />
+                    <span>{loggingOut ? 'Afsluiten…' : isGuest ? 'Demo afsluiten' : 'Uitloggen'}</span>
+                  </button>
+                </div>
+              </details>
             ) : null}
           </header>
 
@@ -991,17 +998,6 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
             <div className="secondary-display-error" id="secondary-display-error" role="alert">
               <CircleAlert aria-hidden="true" />
               <span>{secondaryDisplay.error}</span>
-            </div>
-          ) : null}
-
-          {isGuest ? (
-            <div className="guest-mode-banner" role="status">
-              <ShieldCheck aria-hidden="true" />
-              <div>
-                <strong>Tijdelijke demowerkruimte</strong>
-                <span>De demo gebruikt dezelfde geconfigureerde analysemodellen en werkfuncties als een gebruiker. Beheer, instellingen en blijvende gegevenswijzigingen blijven afgeschermd.</span>
-              </div>
-              <span className="guest-mode-badge">Analyse-toegang</span>
             </div>
           ) : null}
 
@@ -1025,12 +1021,24 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
         >
           {activeWorkspace !== 'map' ? <div className="workspace-heading">
             <div className="workspace-heading-copy">
-              <p className="eyebrow">{selectedProject?.region ?? 'België en Belgische Noordzee'}</p>
               <h2>{activeWorkspaceItem.label}</h2>
-            </div>
-            <WorkspaceSignal workspace={activeWorkspace} />
-            <div className="workspace-heading-actions">
               <p>{activeWorkspaceItem.description}</p>
+            </div>
+            <div className="workspace-heading-actions">
+              <dl className="context-bar" aria-label="Actieve werkcontext">
+                <div>
+                  <dt>Werkruimte</dt>
+                  <dd title={projectContextLabel}>{projectContextLabel}</dd>
+                </div>
+                <div>
+                  <dt>Gebied</dt>
+                  <dd title={areaContextLabel}>{areaContextLabel}</dd>
+                </div>
+                <div>
+                  <dt>Bron</dt>
+                  <dd title={`${datasetContextLabel}, ${layerContextLabel}`}>{datasetContextLabel}</dd>
+                </div>
+              </dl>
               {activeWorkspace !== 'overview' ? (
                 <button
                   type="button"
@@ -1128,6 +1136,8 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
               managementLocked={!accessCapabilities.manageWorkspace}
               sourceAcquisitionEnabled={accessCapabilities.acquireSources}
               derivedDatasetWritesEnabled={accessCapabilities.writeDerivedDatasets}
+              // The server runs at most two guest analyses at once and refuses a third.
+              queryConcurrency={isGuest ? 1 : 3}
               secondaryResultsContainer={secondaryDisplay.container}
               selectedProjectId={selectedProjectId}
               projects={projects}
@@ -1195,12 +1205,13 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
               selectedMapDatasetId={selectedDataset && availableMapDatasets.some((dataset) => dataset.id === selectedDataset.id) ? selectedDataset.id : ''}
               selectedFeature={selectedMapFeature}
               onSelectMapArea={setSelectedMapAreaId}
-              onActivateMunicipality={async (niscode) => {
-                const area = await activateMunicipality(niscode)
+              onActivateMunicipality={async (niscode, kind) => {
+                const area = await activateMunicipality(niscode, kind)
                 if (area) setSelectedMapAreaId(area.id)
                 return area
               }}
               onSetContextSourceLabel={setMapContextSourceLabel}
+              onSelectionPreview={setSelectionPreview}
               onSetContextLayerLabel={setMapContextLayerLabel}
               onOpenDatasetInMap={openDatasetInMap}
               onSetAreaLayerVisible={setAreaLayerVisible}
@@ -1273,9 +1284,10 @@ function WorkbenchApp({ username, accessMode, loggingOut, onLogout }: WorkbenchA
           {activeWorkspace === 'assistant' ? (
             <div className="workspace-grid workspace-grid-assistant">
               <GeoAssistantPanel
+                selectionResult={selectionPreview}
                 selectedProjectId={selectedProjectId}
                 selectedAreaId={(mapSelectionBbox ? mapSelectionAreaId : selectedArea?.id) ?? null}
-                selectedAreaName={selectedArea?.name ?? null}
+                selectedAreaName={areaLabel(selectedArea?.name) ?? null}
                 selectionBbox={mapSelectionBbox}
               />
             </div>

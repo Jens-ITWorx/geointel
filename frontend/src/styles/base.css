@@ -8,24 +8,24 @@
  */
 
 :root {
-  --bg: #f4f7f5;
+  --bg: #f4f7fa;
   --panel: #ffffff;
-  --panel-soft: #fafcfb;
+  --panel-soft: #f8fafc;
   --surface-raised: #ffffff;
-  --surface-sunken: #f7faf8;
-  --text: #132018;
-  --muted: #5f6f67;
-  --line: #dbe4de;
-  --line-strong: #b8c8bf;
-  --accent: #0f766e;
-  --accent-strong: #115e59;
-  --accent-soft: #e3f4ef;
-  --focus-ring: #0f766e;
-  --focus-ring-soft: rgba(15, 118, 110, 0.2);
+  --surface-sunken: #f4f7fa;
+  --text: #1c2140;
+  --muted: #4a5170;
+  --line: #d5dce6;
+  --line-strong: #8a91a8;
+  --accent: #b3136c;
+  --accent-strong: #8f0d55;
+  --accent-soft: #cfe4ee;
+  --focus-ring: #b3136c;
+  --focus-ring-soft: rgba(207, 228, 238, 0.9);
   --warning: #b45309;
   --danger: #991b1b;
-  --shadow: 0 10px 26px rgba(33, 48, 41, 0.06);
-  --shadow-soft: 0 6px 18px rgba(33, 48, 41, 0.045);
+  --shadow: 0 10px 26px rgba(28, 33, 64, 0.06);
+  --shadow-soft: 0 6px 18px rgba(28, 33, 64, 0.045);
 
   /* De landing gebruikt dezelfde vormtaal, maar laadt het volledige
      werkbank-designsysteem bewust pas na authenticatie. */
@@ -34,8 +34,8 @@
   --gi-radius-lg: 14px;
   --gi-radius-xl: 20px;
   --gi-radius-pill: 999px;
-  --gi-shadow-md: 0 12px 28px rgba(6, 37, 31, 0.1);
-  --gi-shadow-lg: 0 24px 60px rgba(6, 37, 31, 0.16);
+  --gi-shadow-md: 0 12px 28px rgba(28, 33, 64, 0.1);
+  --gi-shadow-lg: 0 24px 60px rgba(28, 33, 64, 0.16);
 
   color-scheme: light;
 }
@@ -54,7 +54,7 @@ html {
 body {
   overflow-x: hidden;
   margin: 0;
-  font-family: 'Public Sans', 'Segoe UI', Arial, sans-serif;
+  font-family: "Inter Variable", 'Segoe UI', Arial, sans-serif;
   color: var(--text);
   background:
     linear-gradient(180deg, rgba(15, 118, 110, 0.08), rgba(238, 244, 241, 0) 18rem),
@@ -137,3 +137,39 @@ h1 {
 h2 { margin: 0 0 0.9rem; font-size: 1.28rem; letter-spacing: 0; line-height: 1.15; }
 h3 { margin: 1.1rem 0 0.55rem; font-size: 1rem; letter-spacing: 0; line-height: 1.2; }
 p { line-height: 1.45; }
+
+/* Applies on both sides of the authentication boundary, including the second screen. */
+.atlas-display {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+body .atlas-display button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 34px;
+  min-width: 34px;
+  padding: 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  color: inherit;
+  font: 400 12px "Inter Variable", sans-serif;
+  white-space: nowrap;
+}
+body .atlas-display button:is(:hover, :focus-visible) { border-color: currentColor; }
+body .atlas-display button[aria-pressed=true] { color: var(--gi-brand-700, #61d5d0); }
+.atlas-display svg { width: 16px; height: 16px; }
+@media (max-width: 1160px) { .atlas-display span { display: none; } }
+
+body[data-motion=off] *,
+body[data-motion=off] *::before,
+body[data-motion=off] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+html:has(body[data-motion=off]) { scroll-behavior: auto !important; }
+body[data-contrast=on] :focus-visible { outline: 3px solid currentColor !important; outline-offset: 2px; }

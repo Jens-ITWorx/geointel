@@ -237,7 +237,7 @@ class ExportService:
             )
         dataset = db.get(Dataset, run.dataset_id)
         if not dataset or dataset.project_id != run.project_id:
-            raise AppError(code="DATASET_NOT_FOUND", message="Analysis source dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Brondataset van de analyse niet gevonden.", status_code=404)
         DatasetConsumptionGate.assert_eligible(dataset, purpose="export")
         return dataset
 
@@ -255,7 +255,7 @@ class ExportService:
                 or earlier_dataset.project_id != payload.project_id
                 or later_dataset.project_id != payload.project_id
             ):
-                raise AppError(code="DATASET_NOT_FOUND", message="Temporal export dataset not found", status_code=404)
+                raise AppError(code="DATASET_NOT_FOUND", message="Dataset voor de tijdsexport niet gevonden.", status_code=404)
             DatasetConsumptionGate.assert_eligible(earlier_dataset, purpose="export")
             DatasetConsumptionGate.assert_eligible(later_dataset, purpose="export")
             comparison = TemporalAnalysisService.compare(
@@ -303,7 +303,7 @@ class ExportService:
 
         dataset = db.get(Dataset, payload.dataset_id)
         if not dataset or dataset.project_id != payload.project_id:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         DatasetConsumptionGate.assert_eligible(dataset, purpose="export")
         if dataset.dataset_type in DatasetService.VECTOR_TYPES:
             if payload.partitioned:
@@ -455,7 +455,7 @@ class ExportService:
         if area_id is not None:
             area = db.get(Area, area_id)
             if not area or area.project_id != dataset.project_id:
-                raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+                raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
             selection_geometry, _covers_full_area = VectorFeatureService.constrain_bbox_to_area(
                 bbox,
                 area.geometry,
@@ -586,7 +586,7 @@ class ExportService:
     ) -> ExportCreateResponse:
         dataset = db.get(Dataset, dataset_id)
         if not dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         if dataset.dataset_type not in DatasetService.VECTOR_TYPES:
             raise AppError(
                 code="INVALID_DATASET_TYPE",
@@ -604,7 +604,7 @@ class ExportService:
         if area_id is not None:
             area = db.get(Area, area_id)
             if not area or area.project_id != dataset.project_id:
-                raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+                raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
             selection_geometry, covers_full_area = VectorFeatureService.constrain_bbox_to_area(
                 bbox,
                 area.geometry,
@@ -678,7 +678,7 @@ class ExportService:
     def export_dataset_geojson(db: Session, dataset_id: uuid.UUID, name: str | None = None) -> ExportCreateResponse:
         dataset = db.get(Dataset, dataset_id)
         if not dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         if dataset.dataset_type not in DatasetService.VECTOR_TYPES:
             raise AppError(
                 code="INVALID_DATASET_TYPE",
@@ -751,7 +751,7 @@ class ExportService:
     ) -> ExportCreateResponse:
         run = db.get(AnalysisRun, analysis_run_id)
         if not run or run.analysis_type != "detection":
-            raise AppError(code="DETECTION_RUN_NOT_FOUND", message="Detection run not found", status_code=404)
+            raise AppError(code="DETECTION_RUN_NOT_FOUND", message="Detectierun niet gevonden.", status_code=404)
         ExportService._assert_run_source_dataset_exportable(db, run)
 
         trust = ExportService._detection_export_trust(db, run)
@@ -810,7 +810,7 @@ class ExportService:
     def export_segmentation_run_geojson(db: Session, analysis_run_id: uuid.UUID, name: str | None = None) -> ExportCreateResponse:
         run = db.get(AnalysisRun, analysis_run_id)
         if not run or run.analysis_type != "segmentation":
-            raise AppError(code="SEGMENTATION_RUN_NOT_FOUND", message="Segmentation run not found", status_code=404)
+            raise AppError(code="SEGMENTATION_RUN_NOT_FOUND", message="Segmentatierun niet gevonden.", status_code=404)
         ExportService._assert_run_source_dataset_exportable(db, run)
 
         fixture_output = is_fixture_run(run)
@@ -856,7 +856,7 @@ class ExportService:
     def export_project_metadata(db: Session, project_id: uuid.UUID, name: str | None = None) -> ExportCreateResponse:
         project = db.get(Project, project_id)
         if not project:
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
 
         content = ExportService._project_summary(db, project)
         filename = ExportService._filename(name, f"{project.id}-metadata.json", ".json")
@@ -884,7 +884,7 @@ class ExportService:
     def export_project_report(db: Session, project_id: uuid.UUID, name: str | None = None) -> ExportCreateResponse:
         project = db.get(Project, project_id)
         if not project:
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
 
         summary = ExportService._project_summary(db, project)
         html = ExportService._render_project_report_html(summary)
@@ -913,7 +913,7 @@ class ExportService:
     @staticmethod
     def list_project_exports(db: Session, project_id: uuid.UUID, limit: int = 50, offset: int = 0) -> ExportListResponse:
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         query = db.query(Export).filter(Export.project_id == project_id).order_by(Export.created_at.desc())
         rows = query.offset(offset).limit(limit).all()
         total = query.count()
@@ -928,14 +928,14 @@ class ExportService:
     def get_export(db: Session, export_id: uuid.UUID) -> ExportRead:
         export = db.get(Export, export_id)
         if not export:
-            raise AppError(code="EXPORT_NOT_FOUND", message="Export not found", status_code=404)
+            raise AppError(code="EXPORT_NOT_FOUND", message="Export niet gevonden.", status_code=404)
         return ExportRead.model_validate(export)
 
     @staticmethod
     def get_export_content(db: Session, export_id: uuid.UUID) -> ExportContentResponse:
         export = db.get(Export, export_id)
         if not export:
-            raise AppError(code="EXPORT_NOT_FOUND", message="Export not found", status_code=404)
+            raise AppError(code="EXPORT_NOT_FOUND", message="Export niet gevonden.", status_code=404)
         path = ExportService.get_export_download_path(db, export_id)
         if export.export_type == "project_report_html" or path.suffix.lower() in {".html", ".htm"}:
             raise AppError(
@@ -954,7 +954,7 @@ class ExportService:
     def get_export_download_path(db: Session, export_id: uuid.UUID) -> Path:
         export = db.get(Export, export_id)
         if not export:
-            raise AppError(code="EXPORT_NOT_FOUND", message="Export not found", status_code=404)
+            raise AppError(code="EXPORT_NOT_FOUND", message="Export niet gevonden.", status_code=404)
         path = Path(export.storage_path)
         if not path.exists() or not path.is_file():
             raise AppError(

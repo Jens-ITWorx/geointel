@@ -390,9 +390,26 @@ def test_grb_frontend_and_contracts_use_only_the_governed_backend_path() -> None
     assert "datasetsApi.listGrbProducts" in catalog_hook
     assert "officialMapProducts.grb" in workspace
     assert "result[product.key] = null" in workspace
-    assert ": onDemandThemeActive\n        ? null\n        : mapFeatureCollection" in workspace
+    assert "regionalBathymetryThemeActive || onDemandThemeActive\n      ? null\n      : mapFeatureCollection" in workspace
     assert "onSetContextLayerLabel" in workspace
     # GRB is acquired on demand through the governed backend path.
     assert_wired(workspace, "officialMapProducts.grb")
     assert "/datasets/grb/acquire" in contracts
     assert "geo.api.vlaanderen.be" not in workspace
+
+
+def test_direct_grb_empty_query_reports_evidence_without_creating_layer():
+    project_id = uuid4()
+    db = FakeSession({(Project, project_id): Project(id=project_id, name="Vlaanderen")})
+    payload = GrbAcquireRequest(
+        bbox={"min_x": 5.109, "min_y": 51.183, "max_x": 5.112, "max_y": 51.185},
+        product_key="water",
+    )
+    result = GrbAcquisitionService.acquire(
+        db, project_id, payload, settings=Settings(_env_file=None),
+        opener=lambda *args, **kwargs: JsonResponse({"type": "FeatureCollection", "features": [], "numberMatched": 0}),
+    )
+    assert result["verified_empty"] and result["feature_count"] == 0
+    assert result["evidence_kind"] == "grb_exact_intersection"
+    assert len(result["response_sha256"]) == 3
+    assert not db.added

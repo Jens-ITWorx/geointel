@@ -31,7 +31,7 @@ def test_runtime_report_is_read_only_by_default_and_requires_confirmation() -> N
     assert 'IMPORT_ROOT = ROOT if (ROOT / "app").is_dir() else BACKEND' in source
     assert "if args.reconcile and args.confirm != RECONCILE_CONFIRMATION" in source
     assert "RuntimeReconciliationService.reconcile(db)" in source
-    assert "COPY scripts/runtime_state_report.py /app/scripts/runtime_state_report.py" in dockerfile
+    assert " scripts/runtime_state_report.py \\\n" in dockerfile
 
 
 def test_all_in_one_deploy_embeds_immutable_build_identity() -> None:

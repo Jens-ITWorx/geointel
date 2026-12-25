@@ -9,17 +9,19 @@ from app.services.runtime_reconciliation_service import RuntimeReconciliationSer
 
 def test_reconciliation_terminalizes_only_running_work() -> None:
     db = MagicMock()
+    requeued_statistics = MagicMock()
     jobs = MagicMock()
     runs = MagicMock()
     resumable_partitions = MagicMock()
     exhausted_partitions = MagicMock()
     operations = MagicMock()
+    requeued_statistics.filter.return_value.update.return_value = 4
     jobs.filter.return_value.update.return_value = 5
     runs.filter.return_value.update.return_value = 2
     resumable_partitions.filter.return_value.update.return_value = 3
     exhausted_partitions.filter.return_value.update.return_value = 1
     operations.filter.return_value.update.return_value = 2
-    db.query.side_effect = [jobs, runs, resumable_partitions, exhausted_partitions, operations]
+    db.query.side_effect = [requeued_statistics, jobs, runs, resumable_partitions, exhausted_partitions, operations]
     finished_at = datetime(2026, 7, 17, 20, 0, tzinfo=timezone.utc)
 
     result = RuntimeReconciliationService.reconcile(
@@ -28,6 +30,7 @@ def test_reconciliation_terminalizes_only_running_work() -> None:
     )
 
     assert result.interrupted_jobs == 5
+    assert result.requeued_statistics_jobs == 4
     assert result.interrupted_analysis_runs == 2
     assert result.resumed_aoi_partitions == 3
     assert result.exhausted_aoi_partitions == 1
@@ -41,6 +44,8 @@ def test_reconciliation_terminalizes_only_running_work() -> None:
     assert job_values[Job.status] == "failed"
     assert job_values[Job.finished_at] == finished_at
     assert "PROCESS_INTERRUPTED" in job_values[Job.error_message]
+    statistics_values = requeued_statistics.filter.return_value.update.call_args.args[0]
+    assert statistics_values == {Job.status: "queued", Job.started_at: None}
     assert run_values[AnalysisRun.status] == "failed"
     assert run_values[AnalysisRun.finished_at] == finished_at
     assert "PROCESS_INTERRUPTED" in run_values[AnalysisRun.error_message]
@@ -73,7 +78,7 @@ def test_reconciliation_preserves_managed_aoi_attempts_and_linked_jobs() -> None
 
     with Session(create_engine("sqlite://")) as db:
         for statement in (
-            "CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT, finished_at TEXT, error_message TEXT)",
+            "CREATE TABLE jobs (id TEXT PRIMARY KEY, job_type TEXT, status TEXT, started_at TEXT, finished_at TEXT, error_message TEXT)",
             "CREATE TABLE analysis_runs (id TEXT PRIMARY KEY, status TEXT, finished_at TEXT, error_message TEXT)",
             "CREATE TABLE aoi_operations (id TEXT PRIMARY KEY, status TEXT, plan_json JSON, updated_at TEXT)",
             (
@@ -89,7 +94,7 @@ def test_reconciliation_preserves_managed_aoi_attempts_and_linked_jobs() -> None
             {"id": "ordinary", "status": "running", "plan": "{}"},
         ])
         for table, identifiers in (
-            ("jobs", ("managed-job", "replayable-job", "ordinary-job", "independent-job")),
+            ("jobs", ("managed-job", "replayable-job", "ordinary-job", "independent-job", "statistics-job")),
             ("analysis_runs", ("analysis",)),
         ):
             db.execute(text(f"INSERT INTO {table} (id, status) VALUES (:id, 'running')"), [
@@ -105,10 +110,17 @@ def test_reconciliation_preserves_managed_aoi_attempts_and_linked_jobs() -> None
             {"id": "ordinary-running", "operation": "ordinary", "job": "ordinary-job", "status": "running", "attempts": 1},
             {"id": "ordinary-exhausted", "operation": "ordinary", "job": None, "status": "running", "attempts": 2},
         ])
+        db.execute(text(
+            "UPDATE jobs SET job_type = 'selection.statistics', started_at = '2026-12-23' WHERE id = 'statistics-job'"
+        ))
         db.commit()
         result = RuntimeReconciliationService.reconcile(db)
 
         assert result.interrupted_jobs == 2
+        assert result.requeued_statistics_jobs == 1
+        assert db.execute(text(
+            "SELECT status, started_at, finished_at FROM jobs WHERE id = 'statistics-job'"
+        )).one() == ("queued", None, None)
         assert result.interrupted_analysis_runs == 1
         assert result.resumed_aoi_partitions == 1
         assert result.exhausted_aoi_partitions == 1

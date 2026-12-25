@@ -24,7 +24,7 @@ export function useMapWorkspaceState({
   const [mapLayerOpacity, setMapLayerOpacity] = useState(0.4)
   const [selectedMapAreaId, setSelectedMapAreaId] = useState('')
   const [areaLayerVisible, setAreaLayerVisible] = useState(true)
-  const [areaLayerOpacity, setAreaLayerOpacity] = useState(0.18)
+  const [areaLayerOpacity, setAreaLayerOpacity] = useState(0.04)
   const [selectedMapFeature, setSelectedMapFeature] = useState<GeoJSON.Feature | null>(null)
 
   useEffect(() => {

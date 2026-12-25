@@ -169,7 +169,7 @@ def test_regional_product_registry_is_explicit_and_source_specific() -> None:
     ]
     assert products["urbis_street_axes"]["theme"] == "roads"
     assert products["urbis_land_cover_blocks"]["collection"] == "urbisvector:Blocks"
-    assert products["urbis_land_cover_blocks"]["theme"] == "space_occupation"
+    assert products["urbis_land_cover_blocks"]["theme"] == "land_cover"
     assert products["urbis_forest_parks"]["theme"] == "forest"
     assert products["urbis_water_surfaces"]["theme"] == "water"
 
@@ -409,7 +409,8 @@ def test_brussels_wfs_requires_verified_hits_and_retains_source_classes(key, pro
             "OFFICIAL_VECTOR_SELECTION_TOO_LARGE" if case == "too_many"
             else "OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE"
         )
-        assert len(calls) == (1 if case == "too_many" else 2)
+        # Too many: the hits count and four quadrants that do not reduce it.
+        assert len(calls) == (5 if case == "too_many" else 2)
         return
 
     features, transfer = OfficialVectorAcquisitionService._fetch_features(
@@ -520,6 +521,7 @@ def test_spw_arcgis_paging_is_bounded_stable_and_clipped() -> None:
         ]
     )
     offsets = []
+    counts = []
 
     def feature(object_id: int, min_x: float):
         return {
@@ -541,6 +543,9 @@ def test_spw_arcgis_paging_is_bounded_stable_and_clipped() -> None:
     def opener(raw_request, timeout):
         assert timeout == 180
         query = parse_qs(urlparse(raw_request.full_url).query)
+        if query.get("returnCountOnly") == ["true"]:
+            counts.append(1)
+            return JsonResponse({"count": 2})
         assert query["orderByFields"] == ["OBJECTID"]
         assert query["f"] == ["geojson"]
         offset = int(query["resultOffset"][0])
@@ -548,7 +553,7 @@ def test_spw_arcgis_paging_is_bounded_stable_and_clipped() -> None:
         return JsonResponse(
             {
                 "type": "FeatureCollection",
-                "features": [feature(offset + 1, 4.551 + offset * 0.0001)],
+                "features": [feature(offset + 1, 4.551 + offset * 0.0001)] if offset < 2 else [],
                 "exceededTransferLimit": offset == 0,
             }
         )
@@ -562,8 +567,11 @@ def test_spw_arcgis_paging_is_bounded_stable_and_clipped() -> None:
         opener,
     )
 
-    assert offsets == [0, 1]
-    assert transfer["page_count"] == 2
+    # One bounded count precedes the pages and is part of the evidence. The
+    # last page was full, so one empty page proves that nothing follows.
+    assert counts == [1]
+    assert offsets == [0, 1, 2]
+    assert transfer["page_count"] == 4
     assert transfer["reference_truncated"] is False
     assert {item["properties"]["source_feature_id"] for item in features} == {
         "11:wallonia-1",
@@ -571,6 +579,74 @@ def test_spw_arcgis_paging_is_bounded_stable_and_clipped() -> None:
     }
     assert all(item["properties"]["coverage_scope"] == "wallonia" for item in features)
     assert all(item["properties"]["clipped_area_ha"] > 0 for item in features)
+
+
+def _picc_pages(rows, *, count, listed=None, flagged=(), page_size=2):
+    """A PICC layer that serves ``rows`` (OBJECTIDs) by offset; returns the result and the requests."""
+
+    scope = box(4.55, 50.58, 4.56, 50.59)
+    requests = []
+
+    def opener(raw_request, **_kwargs):
+        query = parse_qs(urlparse(raw_request.full_url).query)
+        if query.get("returnCountOnly") == ["true"]:
+            requests.append("count")
+            return JsonResponse({"count": count})
+        if query.get("returnIdsOnly") == ["true"]:
+            requests.append("ids")
+            return JsonResponse({"objectIdFieldName": "OBJECTID", "objectIds": sorted(set(rows if listed is None else listed))})
+        offset = int(query["resultOffset"][0])
+        requests.append(offset)
+        return JsonResponse({
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "id": object_id,
+                "geometry": mapping(box(4.551 + object_id * 0.0001, 50.581, 4.55105 + object_id * 0.0001, 50.582)),
+                "properties": {"OBJECTID": object_id, "GEOREF_ID": f"w-{object_id}"},
+            } for object_id in rows[offset:offset + page_size]],
+            **({"exceededTransferLimit": True} if offset in flagged else {}),
+        })
+
+    features, transfer = OfficialVectorAcquisitionService._fetch_features(
+        OfficialVectorAcquisitionService._product("spw_picc_buildings"),
+        scope, transform(_TO_LAMBERT72.transform, scope), "wallonia",
+        Settings(_env_file=None, OFFICIAL_VECTOR_PAGE_SIZE=page_size), opener,
+    )
+    assert len(transfer["request_urls"]) == len(transfer["response_sha256"]) == transfer["page_count"] == len(requests)
+    return [int(item["id"].split("-")[1]) for item in features], requests
+
+
+@pytest.mark.parametrize(("rows", "count", "listed", "flagged", "requests"), [
+    # The server left the flag out of a full first page: 1,000 of 18,782.
+    ([1, 2, 3, 4, 5], 5, None, (), ["count", 0, 2, 4]),
+    ([1, 2, 3, 4, 5], 5, None, (2,), ["count", 0, 2, 4]),
+    # A full final page needs one more request to know that it was the last.
+    ([1, 2, 3, 4], 4, None, (0,), ["count", 0, 2, 4]),
+    # The count is one too high or one too low; the OBJECTID list decides.
+    ([1, 2, 3], 4, None, (0,), ["count", 0, 2, 3, "ids"]),
+    ([1, 2, 3], 2, [1, 2], (0,), ["count", 0, 2, "ids"]),
+    # Dense pages repeat a feature: nothing is missing.
+    ([1, 2, 2, 3, 4], 5, None, (0, 2), ["count", 0, 2, 4, "ids"]),
+])
+def test_picc_pages_are_complete_without_trusting_the_transfer_flag(rows, count, listed, flagged, requests):
+    received, asked = _picc_pages(rows, count=count, listed=listed, flagged=flagged)
+    assert received == sorted(set(rows))
+    assert asked == requests
+
+
+@pytest.mark.parametrize(("rows", "count", "listed"), [
+    ([1, 2, 3], 4, [1, 2, 3, 4]),
+    # A repeated feature hides a missing one: the rows match the count.
+    ([1, 2, 2, 3], 4, [1, 2, 3, 4]),
+    # A page that brings nothing new ends the paging instead of looping.
+    ([1, 2, 1, 2, 1, 2, 1, 2], 4, [1, 2, 3, 4]),
+])
+def test_picc_pages_that_miss_a_listed_feature_are_refused(rows, count, listed):
+    with pytest.raises(AppError) as exc:
+        _picc_pages(rows, count=count, listed=listed)
+    assert exc.value.code == "OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE"
+    assert exc.value.details["missing"] == len(set(listed) - set(rows))
 
 
 @pytest.mark.parametrize(("returned_id", "local_id", "error"), [
@@ -689,6 +765,8 @@ def test_walloon_thematic_query_preserves_attributes_and_clips(key, path, native
         parsed = urlparse(raw_request.full_url)
         assert parsed.path.endswith(path)
         assert parse_qs(parsed.query)["geometryType"] == ["esriGeometryEnvelope"]
+        if parse_qs(parsed.query).get("returnCountOnly") == ["true"]:
+            return JsonResponse({"count": 1})
         return JsonResponse({
             "type": "FeatureCollection",
             "features": [{
@@ -910,3 +988,110 @@ def test_urbis_wfs_transforms_lambert72_and_persists_through_dataset_service(
     )
     assert 4.34999 <= first_coordinate[0] <= 4.35101
     assert 50.83999 <= first_coordinate[1] <= 50.84101
+
+
+def _coast_selection(monkeypatch):
+    # A selection whose exact geometry is a triangle inside its bounding box,
+    # like a coastal selection where the bounding box reaches the sea.
+    bounds = (2.9163, 51.2405, 2.9193, 51.2425)
+    scope = Polygon([(bounds[0], bounds[1]), (bounds[2], bounds[1]), (bounds[0], bounds[3])])
+    metric_scope = transform(_TO_LAMBERT72.transform, scope)
+    monkeypatch.setattr(
+        OfficialVectorAcquisitionService, "_validate_scope",
+        lambda *_args: (scope, metric_scope, list(bounds), list(metric_scope.bounds)),
+    )
+    monkeypatch.setattr(OfficialVectorAcquisitionService, "_cached_dataset", lambda *_args: None)
+    # Inside the bounding box, beyond the triangle's diagonal.
+    return bounds, mapping(box(2.9188, 51.2420, 2.9192, 51.2424))
+
+
+def _dov_page(geometry):
+    return {
+        "type": "FeatureCollection",
+        "numberMatched": 1,
+        "features": [{"type": "Feature", "id": "bodemtypes.1", "geometry": geometry, "properties": {"id": 1}}],
+    }
+
+
+def test_candidates_outside_the_exact_selection_prove_zero(monkeypatch):
+    engine = create_engine("sqlite://")
+    Job.__table__.create(engine)
+    project_id = uuid4()
+    bounds, outside = _coast_selection(monkeypatch)
+    payload = request("dov_soil_types", bounds)
+    settings = Settings(_env_file=None, official_vector_cache_ttl_hours=0)
+    with Session(engine) as db:
+        job = JobService.run_sync_job(
+            db, project_id, "vector.official.acquire", payload.model_dump(mode="json"),
+            lambda: OfficialVectorAcquisitionService.acquire(
+                db, project_id, payload, settings=settings, opener=lambda *_a, **_k: JsonResponse(_dov_page(outside)),
+            ),
+        )
+    assert job["status"] == "success" and job["output_dataset_id"] is None
+    proof = job["result_json"]
+    assert proof["verified_empty"] is True
+    assert proof["evidence_kind"] == "candidates_outside_selection"
+    assert proof["feature_count"] == 0 and proof["candidate_feature_count"] == 1
+
+
+def test_a_candidate_without_geometry_is_not_proof_of_zero(monkeypatch):
+    bounds, _outside = _coast_selection(monkeypatch)
+
+    with pytest.raises(AppError) as exc:
+        OfficialVectorAcquisitionService.acquire(
+            None, uuid4(), request("dov_soil_types", bounds),
+            settings=Settings(_env_file=None, official_vector_cache_ttl_hours=0),
+            opener=lambda *_a, **_k: JsonResponse(_dov_page(None)),
+        )
+    # Never a verified zero: the provider response itself is refused.
+    assert exc.value.code == "OFFICIAL_VECTOR_PROVIDER_INVALID_GEOMETRY"
+
+
+def test_an_invalid_candidate_whose_envelope_misses_the_selection_proves_zero(monkeypatch):
+    # A self-intersecting polygon beyond the triangle's diagonal: invalid, but
+    # its whole bounding box lies outside the exact selection.
+    bounds, _outside = _coast_selection(monkeypatch)
+    bowtie = {"type": "Polygon", "coordinates": [[
+        [2.9182, 51.2416], [2.9192, 51.2424], [2.9192, 51.2416], [2.9182, 51.2424], [2.9182, 51.2416],
+    ]]}
+    result = OfficialVectorAcquisitionService.acquire(
+        None, uuid4(), request("dov_soil_types", bounds),
+        settings=Settings(_env_file=None, official_vector_cache_ttl_hours=0),
+        opener=lambda *_a, **_k: JsonResponse(_dov_page(bowtie)),
+    )
+    assert result["verified_empty"] is True
+    assert result["evidence_kind"] == "candidates_outside_selection"
+    assert result["candidate_feature_count"] == 1
+
+
+def test_an_invalid_candidate_whose_repaired_area_misses_the_selection_proves_zero(monkeypatch):
+    # Two overlapping parts make an invalid MultiPolygon, as the DOV soil map
+    # returns along the coast. Its bounding box reaches into the triangle, its
+    # repaired area does not.
+    bounds, _outside = _coast_selection(monkeypatch)
+    overlapping = {"type": "MultiPolygon", "coordinates": [
+        [[[2.9180, 51.2421], [2.9190, 51.2421], [2.9190, 51.2424], [2.9180, 51.2424], [2.9180, 51.2421]]],
+        [[[2.9187, 51.2413], [2.9192, 51.2413], [2.9192, 51.2423], [2.9187, 51.2423], [2.9187, 51.2413]]],
+    ]}
+    result = OfficialVectorAcquisitionService.acquire(
+        None, uuid4(), request("dov_soil_types", bounds),
+        settings=Settings(_env_file=None, official_vector_cache_ttl_hours=0),
+        opener=lambda *_a, **_k: JsonResponse(_dov_page(overlapping)),
+    )
+    assert result["verified_empty"] is True
+    assert result["evidence_kind"] == "candidates_outside_selection"
+
+
+def test_an_invalid_candidate_inside_the_selection_is_kept(monkeypatch):
+    bounds, _outside = _coast_selection(monkeypatch)
+    overlapping = {"type": "MultiPolygon", "coordinates": [
+        [[[2.9165, 51.2407], [2.9170, 51.2407], [2.9170, 51.2410], [2.9165, 51.2410], [2.9165, 51.2407]]],
+        [[[2.9168, 51.2406], [2.9172, 51.2406], [2.9172, 51.2409], [2.9168, 51.2409], [2.9168, 51.2406]]],
+    ]}
+    features, transfer = OfficialVectorAcquisitionService._fetch_features(
+        OfficialVectorAcquisitionService._product("dov_soil_types"),
+        *OfficialVectorAcquisitionService._validate_scope(None, None, request("dov_soil_types", bounds), None, None)[:2],
+        "bounded_selection", Settings(_env_file=None), lambda *_a, **_k: JsonResponse(_dov_page(overlapping)),
+    )
+    assert len(features) == 1
+    assert transfer["empty_evidence_kind"] != "candidates_outside_selection"

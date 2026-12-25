@@ -85,9 +85,9 @@ class ModelAssetCatalogService:
             promotion_status="not_verified_by_catalog",
             status="runtime_active" if active_model_path == resolved_path else "runtime_available",
             limitation_message=(
-                "Active local runtime model asset. Runtime selection is not evidence of governed validation or promotion."
+                "Actief lokaal modelbestand. Dat het actief is, bewijst geen gecontroleerde validatie of vrijgave."
                 if active_model_path == resolved_path
-                else "Local runtime model asset. Governed validation and promotion are not established by this catalog."
+                else "Lokaal modelbestand. Deze catalogus stelt geen gecontroleerde validatie of vrijgave vast."
             ),
             will_download_models=False,
         )

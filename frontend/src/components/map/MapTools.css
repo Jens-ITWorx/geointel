@@ -1,0 +1,34 @@
+.gi-locator { position:absolute; z-index:4; left:var(--float-left,10px); top:calc(var(--float-gap,10px) + 52px); display:none; color:var(--gi-ink-950); }
+.geo-map-canvas .gi-locator { display:block }
+.gi-locator form, .gi-locator form > div { background:var(--gi-surface); border-radius:10px; box-shadow:0 4px 16px #0f172a30; }
+.gi-locator form { display:flex; align-items:center; padding:2px }
+.workbench-shell .gi-locator form button,.workbench-shell .gi-locator form input { color:inherit; border:0; background:transparent; min-height:36px; border-radius:7px; padding:8px; font-size:14px; }
+.workbench-shell .gi-locator form button { display:flex; gap:9px; align-items:center; justify-content:center; min-width:36px; text-align:left }
+.workbench-shell .gi-locator form button:is(:hover,[aria-pressed=true]) { background:#14b8a633 }
+.workbench-shell .gi-locator form input { width:195px; min-width:0; padding:0 3px }
+.gi-locator svg { width:18px;height:18px }
+.gi-locator form > div { position:absolute; top:calc(100% + 6px); left:0; padding:12px; max-height:min(40dvh,340px); overflow:auto; width:min(300px,78vw); line-height:1.45; font-size:14px }
+.workbench-shell .gi-locator form > div button { width:100%; justify-content:flex-start; margin-top:4px; white-space:normal }
+.gi-locator i { width:48px; height:30px; border-radius:5px; background:linear-gradient(32deg,transparent 36%,#fff 37% 45%,transparent 46%),linear-gradient(-22deg,#c1d9be 40%,#fff 41% 50%,#c9e2f1 51%) }
+.gi-locator i[data-style=dark] { filter:invert(1) }
+.gi-locator i[data-style=plain] { filter:grayscale(1) }
+.gi-locator i[data-style=auto] { filter:contrast(.75) }
+.workbench-shell .map-container .maplibregl-ctrl-scale { background:#ffffffec; color:#152435; font-size:12px; border-color:#152435; padding:0 5px }
+@media(max-width:1240px) {
+  .gi-locator:not([data-panel=search]) form > input { display:none }
+  .workbench-shell .gi-locator form input {width:min(155px,35vw)}
+}
+@media(max-width:960px) { .gi-locator {top:10px;left:8px} }
+.gi-locator fieldset { padding:10px 0; border:0; border-top:1px solid #8997aa60; margin:10px 0 0 }
+.gi-locator label { display:flex; align-items:center; gap:7px; margin:4px 0 }
+.workbench-shell .gi-locator form fieldset input { min-height:18px; width:18px; accent-color:#17b7a5 }
+.workbench-shell .gi-locator form fieldset input[type=range] { flex:1 }
+.gi-basemaps { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; margin:4px 0 8px }
+.workbench-shell .gi-locator form > div .gi-basemaps button { flex-direction:column; gap:4px; font-size:12px; padding:5px 0; margin:0 }
+.gi-basemaps i { width:92%; background-size:52px 44px }
+.gi-basemaps i[data-style=photo], .gi-basemaps i[data-style=hybrid] { background:repeating-linear-gradient(45deg,transparent 0 11px,#c3b477 12px 13px),repeating-linear-gradient(-40deg,#476843 0 14px,#899245 15px 26px,#28442f 27px 43px) }
+.gi-basemaps i[data-style=hybrid]::after { content:'Geel'; display:block; font:normal 12px/30px sans-serif; text-align:center; color:white; text-shadow:0 1px 3px black }
+.gi-basemaps i[data-style=topo] { background:repeating-radial-gradient(ellipse at 30% 120%,#bbd2a3 0 6px,#7b9461 7px 8px) }
+.gi-basemaps i[data-style=satellite] { background:radial-gradient(ellipse at 90% 100%,#1d4b32 20%,#657847 50%,#5288a1 53%,#15365b 70%) }
+.gi-base-error { display:flex; max-width:260px; gap:8px; padding:10px; white-space:normal; text-align:left; background:#fff3dd; color:#5f3800 }
+.geo-map-canvas .gi-locator[data-panel="layers"] form > div { max-height:min(65dvh,520px) }

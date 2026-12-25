@@ -39,7 +39,7 @@ class DetectionReviewService:
     def _quality_check(db: Session, project_id: UUID, quality_check_id: UUID) -> QualityCheck:
         quality_check = db.get(QualityCheck, quality_check_id)
         if not quality_check or quality_check.project_id != project_id:
-            raise AppError(code="QUALITY_CHECK_NOT_FOUND", message="Quality check not found", status_code=404)
+            raise AppError(code="QUALITY_CHECK_NOT_FOUND", message="Kwaliteitscontrole niet gevonden.", status_code=404)
         if quality_check.check_type != "detections_vs_reference":
             raise AppError(
                 code="DETECTION_REVIEW_UNSUPPORTED",
@@ -252,9 +252,9 @@ class DetectionReviewService:
         detection = db.get(Detection, feature_uuid) if payload.evidence_role == "false_positive" and feature_uuid else None
         reference = db.get(VectorFeature, feature_uuid) if payload.evidence_role == "false_negative" and feature_uuid else None
         if payload.evidence_role == "false_positive" and (not detection or detection.analysis_run_id != quality_check.analysis_run_id):
-            raise AppError(code="DETECTION_REVIEW_EVIDENCE_NOT_FOUND", message="Persisted detection evidence was not found", status_code=404)
+            raise AppError(code="DETECTION_REVIEW_EVIDENCE_NOT_FOUND", message="Bewaarde detectiegegevens niet gevonden.", status_code=404)
         if payload.evidence_role == "false_negative" and (not reference or reference.dataset_id != quality_check.reference_dataset_id):
-            raise AppError(code="DETECTION_REVIEW_EVIDENCE_NOT_FOUND", message="Persisted reference evidence was not found", status_code=404)
+            raise AppError(code="DETECTION_REVIEW_EVIDENCE_NOT_FOUND", message="Bewaarde referentiegegevens niet gevonden.", status_code=404)
 
         review = (
             db.query(DetectionReview)

@@ -166,6 +166,7 @@ def test_flood_hazard_request_is_bounded_and_rejects_arbitrary_products() -> Non
     assert "VERSION=1.1.0" in url
     assert "IDENTIFIER=Overstromingsgevaarkaarten-PLUVIAAL%3Awaterdiepte_PLU_noCC_T100" in url
     assert "GRIDOFFSETS=5%2C-5" in url
+    assert "EPSG%3A%3A3812" in url
     assert prepared["width"] * prepared["height"] <= settings.flood_hazard_max_pixels
 
     with pytest.raises(AppError) as exc_info:
@@ -562,8 +563,25 @@ def test_flood_hazard_runtime_contract_is_packaged() -> None:
     assert "/raster/flood-hazard/select" in operator
     assert "concurrent_flood_volume_m3" in operator
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
-    assert "COPY scripts/provision_mol_flood_hazards.py" in dockerfile
+    assert " scripts/provision_mol_flood_hazards.py \\\n" in dockerfile
     assert "Overstromingsscenario" in frontend
     assert "floodHazardImageUrl" in frontend
     assert "dataset.source_name === 'vmm_flood_hazard'" in frontend
     assert "return theme.id === 'flood_hazard'" in frontend
+
+
+def test_lambert_2008_vmm_cells_are_aligned_to_analysis_grid():
+    bounds = (201755, 208370, 201970, 208595)
+    with MemoryFile() as memory:
+        with memory.open(driver="GTiff", width=46, height=48, count=1, dtype="float32", crs="EPSG:3812",
+                         transform=from_origin(701740, 708610, 5, 5), nodata=0) as src:
+            src.write(np.arange(46 * 48, dtype="float32").reshape(48, 46), 1)
+        raw = memory.read()
+    content = FloodHazardAcquisitionService._analysis_tile(raw, bounds, 5)
+    with MemoryFile(content) as memory, memory.open() as dst:
+        assert dst.crs.to_epsg() == 31370
+        assert tuple(dst.bounds) == bounds
+        x, y = Transformer.from_crs(31370, 3812, always_xy=True).transform(*dst.xy(4, 9))
+        assert dst.read(1)[4, 9] == int((708610 - y) / 5) * 46 + int((x - 701740) / 5)
+    with pytest.raises(AppError, match="VMM"):
+        FloodHazardAcquisitionService._analysis_tile(raw, (0, 0, 50, 50), 5)

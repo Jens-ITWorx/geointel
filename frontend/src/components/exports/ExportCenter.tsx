@@ -1,5 +1,7 @@
+import '../workspace-tools.css'
 import { useMemo, useState } from 'react'
 import type { DatasetCreateResponse, ExportCreateResponse, ExportRead } from '../../types'
+import { datasetExportBlockReason } from '../../lib/datasetCapabilities'
 
 interface ExportCenterProps {
   selectedProjectId: string | null
@@ -109,7 +111,12 @@ export function ExportCenter({
   const [exportTypeFilter, setExportTypeFilter] = useState('all')
   const [exportStatusFilter, setExportStatusFilter] = useState('all')
   const [exportSearchQuery, setExportSearchQuery] = useState('')
-  const canExportDataset = Boolean(selectedDataset && isVectorDatasetType(selectedDataset.dataset_type))
+  const datasetBlockReason = !selectedDataset
+    ? 'kies eerst een bron op de kaart'
+    : !isVectorDatasetType(selectedDataset.dataset_type)
+      ? 'alleen vectorlagen kunnen als GeoJSON worden gedownload'
+      : datasetExportBlockReason(selectedDataset)
+  const canExportDataset = datasetBlockReason === null
   const geojsonExports = exports.filter((item) => item.export_type.includes('geojson')).length
   const reportExports = exports.filter((item) => item.export_type === 'project_report_html').length
   const handoffStatus = selectedProjectId ? 'werkruimte gekozen' : 'kies een werkruimte'
@@ -193,6 +200,10 @@ export function ExportCenter({
           <span className="count-pill">{exports.length} bestanden</span>
         </div>
 
+        <aside className="workspace-guidance">
+          Controleer de bron en de beperkingen van de analyse voordat je een bestand deelt.
+          <a href="#analysis">Kwaliteitscontroles bekijken</a>
+        </aside>
         <div className="export-summary-surface" aria-label="Samenvatting van de downloads">
           <div className="quality-summary-grid">
             <div>
@@ -214,7 +225,7 @@ export function ExportCenter({
           <div className="handoff-summary-card">
             <div className="panel-title-row">
               <div>
-                <h3>Klaar om te delen</h3>
+                <h3>{selectedProjectId && exports.some(item => item.status === 'ready') ? 'Klaar om te delen' : 'Beschikbare uitvoer'}</h3>
                 <p className="muted">Controleer het juiste bestand voordat je gegevens buiten GeoIntel gebruikt.</p>
               </div>
               <span className="status-badge">{handoffStatus}</span>
@@ -222,15 +233,15 @@ export function ExportCenter({
             <div className="handoff-readiness-grid">
               <div>
                 <span>Vectorkaartlaag</span>
-                <strong>{canExportDataset ? selectedDataset?.name : 'geen beschikbaar'}</strong>
+                <strong>{canExportDataset ? selectedDataset?.name : 'niet beschikbaar'}</strong>
               </div>
               <div>
                 <span>Gebouwanalyse</span>
-                <strong>{selectedDetectionRunId || 'geen'}</strong>
+                <strong>{selectedDetectionRunId ? 'gekozen analyse' : 'geen'}</strong>
               </div>
               <div>
                 <span>Segmentatieanalyse</span>
-                <strong>{selectedSegmentationRunId || 'geen'}</strong>
+                <strong>{selectedSegmentationRunId ? 'gekozen analyse' : 'geen'}</strong>
               </div>
               <div>
                 <span>Laatste bestand</span>
@@ -240,7 +251,7 @@ export function ExportCenter({
           </div>
         </div>
 
-        <div className="latest-artifact-surface" aria-label="Latest handoff artifacts">
+        <div className="latest-artifact-surface" aria-label="Laatste downloads">
           <div>
             <h3>Laatste downloads</h3>
             <p className="muted">Open de recentste bestanden zonder in de volledige geschiedenis te zoeken.</p>
@@ -330,7 +341,7 @@ export function ExportCenter({
               <div className="handoff-action-card">
                 <span>Kaartlaag</span>
                 <strong>Geselecteerde bron (GeoJSON)</strong>
-                <p>Download de actieve vector- of referentielaag.</p>
+                <p>{datasetBlockReason ? `Niet beschikbaar: ${datasetBlockReason}.` : 'Download de actieve vector- of referentielaag.'}</p>
                 <button type="button" className="secondary-action" onClick={onExportDataset} disabled={!canExportDataset || exporting}>
                   Kaartlaag downloaden
                 </button>
@@ -375,18 +386,13 @@ export function ExportCenter({
               <p>{latestExport.path}</p>
             </div>
           ) : null}
-          {exports.length === 0 ? (
-            <div className="result-state result-state-empty">
-              <strong>Nog niets bewaard</strong>
-              <p>Maak een leesbaar rapport, een projectoverzicht, of bewaar de actieve kaartlaag.</p>
-            </div>
-          ) : null}
+
         </div>
 
         <details className="export-history-surface export-history-disclosure" aria-label="Downloadgeschiedenis">
           <summary>
             <span>Downloadgeschiedenis</span>
-            <strong>{exports.length} bestanden</strong>
+            <strong>{hasActiveExportFilters ? `${filteredExports.length} van ` : ''}{exports.length} bestanden</strong>
           </summary>
           <div className="export-history-body">
           <div>
@@ -465,14 +471,17 @@ export function ExportCenter({
                   <div>
                     <span className="export-type-badge">{formatExportType(item.export_type)}</span>
                     <div className="entity-meta">
-                      <span>download-id: {item.id}</span>
-                      {item.analysis_run_id ? <span>analyserun: {item.analysis_run_id}</span> : null}
                       {item.created_at ? <span>gemaakt: {formatExportCreated(item.created_at)}</span> : null}
                     </div>
                   </div>
                   <span className={item.status === 'ready' ? 'status-badge status-badge-ready' : 'status-badge'}>{item.status}</span>
                 </div>
-                <p title={item.storage_path}>{compactPath(item.storage_path)}</p>
+                <details>
+                  <summary>{compactPath(item.storage_path)}</summary>
+                  <p>Download-ID {item.id}</p>
+                  {item.analysis_run_id && <p>Analyserun {item.analysis_run_id}</p>}
+                  <code>{item.storage_path}</code>
+                </details>
                 <div className="button-row">
                   {canPreviewJson(item) ? (
                     <button type="button" className="secondary-action" onClick={() => onPreviewContent(item.id)}>

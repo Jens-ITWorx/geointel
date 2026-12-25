@@ -1,26 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-labelledby="title desc">
   <title id="title">GeoIntel</title>
-  <desc id="desc">Een geometrische G als geografische lens met een gemarkeerd coördinaatpunt.</desc>
-  <defs>
-    <linearGradient id="surface" x1="28" y1="20" x2="226" y2="236" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#123F3B"/>
-      <stop offset="1" stop-color="#061F20"/>
-    </linearGradient>
-    <linearGradient id="geo" x1="68" y1="54" x2="190" y2="207" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#B9FFF0"/>
-      <stop offset="1" stop-color="#48C9B1"/>
-    </linearGradient>
-    <filter id="lift" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#001615" flood-opacity=".45"/>
-    </filter>
-  </defs>
-  <rect width="256" height="256" rx="54" fill="url(#surface)"/>
-  <path d="M28 74c36-17 62-9 91-20 32-12 61-27 108-13M20 117c39-17 69-8 100-21 33-13 65-24 116-7M20 163c42-17 72-7 105-19 31-12 59-20 111-5M31 207c37-14 66-5 96-16 31-12 56-17 96-7" fill="none" stroke="#A6E8DC" stroke-opacity=".10" stroke-width="7" stroke-linecap="round"/>
-  <g filter="url(#lift)">
-    <path d="M179 78a72 72 0 1 0 9 83" fill="none" stroke="url(#geo)" stroke-width="27" stroke-linecap="round"/>
-    <path d="M137 128h62v50" fill="none" stroke="url(#geo)" stroke-width="27" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="128" cy="128" r="23" fill="#082927" stroke="#DFFFF8" stroke-width="7"/>
-    <circle cx="128" cy="128" r="10" fill="#F2C864"/>
+  <desc id="desc">Een geometrische G als geografische lens met hoogtelijnen en een turkoois meetpunt.</desc>
+  <defs><clipPath id="frame"><rect width="32" height="32" rx="8"/></clipPath></defs>
+  <g clip-path="url(#frame)">
+    <rect width="32" height="32" fill="#101e34"/>
+    <path d="M-1 14Q6 13 7 6T18-2M-1 10Q3 10 4 4T12-2M13 34Q14 29 22 28T33 17M21 34Q22 31 26 30T33 24" fill="none" stroke="#279b9d" stroke-width="1.5"/>
+    <path d="M22.6 9.9A9 9 0 1 0 25 16H16" fill="none" stroke="#f4fbff" stroke-width="3.3" stroke-linejoin="round"/>
+    <circle cx="16" cy="16" r="3" fill="#3ce3c6"/>
   </g>
-  <path d="M203 52v18M194 61h18" stroke="#DFFFF8" stroke-opacity=".55" stroke-width="4" stroke-linecap="round"/>
 </svg>

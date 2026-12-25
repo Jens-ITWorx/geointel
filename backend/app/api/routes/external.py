@@ -38,7 +38,7 @@ def _validate_area_in_project(db: Session, project_id, area_id: str | None) -> N
         return
     area = db.get(Area, area_id)
     if not area:
-        raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+        raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
     if area.project_id != project_id:
         raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
 
@@ -46,7 +46,7 @@ def _validate_area_in_project(db: Session, project_id, area_id: str | None) -> N
 def _assert_project_exists(db: Session, project_id):
     project = db.get(Project, project_id)
     if not project:
-        raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+        raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
 
 
 def _assert_guest_project_scope(request: Request, project_id) -> None:

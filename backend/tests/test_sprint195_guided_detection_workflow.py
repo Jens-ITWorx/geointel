@@ -68,7 +68,7 @@ def test_detection_qa_remains_persisted_and_primary_not_parallel() -> None:
     assert "await loadQualityChecks(projectId)" in hook
     assert "detectionQaRequestSequence.current" in hook
     assert "Minimale IoU voor een match" in lab
-    assert "detectionQaResult.iou_threshold.toFixed(2)" in lab
+    assert "formatScore(detectionQaResult.iou_threshold, 2)" in lab
 
 
 def test_active_analysis_is_not_presented_as_the_underlying_source_dataset() -> None:

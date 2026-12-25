@@ -60,7 +60,7 @@ def test_model_registry_returns_detection_placeholders() -> None:
     assert models["yolo-configured"].configured is False
     assert models["yolo-configured"].status == "not_configured"
     assert models["manual-fixture-detector"].configured is True
-    assert "fixture" in models["manual-fixture-detector"].limitation_message.lower()
+    assert "alleen voor uitdrukkelijke test- en demogegevens" in models["manual-fixture-detector"].limitation_message.lower()
 
 
 def test_unavailable_detector_creates_failed_run_and_job_without_detections() -> None:

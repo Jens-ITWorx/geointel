@@ -1,0 +1,41 @@
+.workbench-shell .workbench-main :is(.workspace-guidance, .source-browser, .imagery-gallery) {
+  display: flex;
+  gap: 12px 24px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-block: 0 20px;
+  padding: 16px;
+  background: var(--gi-surface);
+  border: 1px solid var(--gi-line);
+  border-radius: 10px;
+}
+.workspace-guidance p { flex: 1 1 360px; margin: 0; }
+.source-browser label { flex: 1 1 260px; }
+.source-browser-list { width: 100%; max-height: 220px; overflow: auto; overflow-wrap: anywhere; }
+.source-browser-list details { padding-block: 8px; border-top: 1px solid var(--gi-line); }
+.workbench-shell .workbench-main .source-domain-grid .source-domain-card { display: flex; flex-direction: column; align-items: start; gap: 6px; }
+.workbench-shell .workbench-main .geo-assistant-panel .assistant-conversation:has(.assistant-empty-state) { align-content: start; justify-content: start; }
+.workbench-shell .workbench-main .geo-assistant-panel .assistant-suggestions button { flex: 1 1 42%; min-width: min(240px, 100%); padding: 12px; }
+.workbench-shell .workbench-main .geo-assistant-panel .assistant-context-strip details :is(span, small) { white-space: normal; overflow-wrap: anywhere; }
+.workbench-shell .workbench-main :is(.export-center-shell,.quality-results-shell) .quality-summary-grid > div { min-height: 0; padding: 14px; }
+.imagery-gallery button[aria-pressed=true] { outline: 2px solid currentColor; }
+.imagery-viewer figure { margin: 0 auto 20px; max-width: 880px; }
+.imagery-viewer figcaption { font-weight: 600; }
+.imagery-viewer input { width: 100%; }
+.imagery-comparison { position: relative; margin: 12px auto; width: fit-content; max-width: 100%; overflow: hidden; }
+.imagery-comparison img { display: block; width: auto; max-width: 100%; max-height: 50vh; object-fit: contain; }
+.imagery-comparison img + img { position: absolute; inset: 0; height: 100%; width: 100%; }
+.workbench-shell .workbench-main:not(.workbench-main-map) .detection-lab-shell :is(.lab-readiness-item span, .guided-raster-input p, .status-notice-error p, .result-state-ready p) {
+  color: var(--gi-ink-800);
+}
+.workbench-shell .workbench-main .imagery-viewer .imagery-gallery button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.workbench-shell .workbench-main .imagery-viewer :focus-visible {
+  outline: 3px solid var(--gi-mark-strong);
+  outline-offset: 4px;
+}
+.imagery-divider { position: absolute; inset-block: 0; width: 2px; background: white; box-shadow: 0 0 0 1px #0009; }
+.imagery-viewer select { max-width: 100%; }

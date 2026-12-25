@@ -205,12 +205,12 @@ async function runViewport(browser, baseUrl, outputDir, viewport) {
       // Theme availability resolves asynchronously after the map shell is
       // visible; wait for it instead of sampling the initial loading state.
       await page
-        .locator('.geo-theme-option:not([disabled])', { hasText: 'Op aanvraag' })
+        .locator('.geo-theme-option:not([disabled])', { hasText: 'Opgehaald bij analyse' })
         .first()
         .waitFor({ state: 'visible', timeout: 30_000 })
         .catch(() => {})
       const exposedAcquisitionActions = await page.locator('.geo-theme-option').evaluateAll((buttons) => buttons
-        .filter((button) => button.textContent?.includes('Op aanvraag') && !button.disabled)
+        .filter((button) => button.textContent?.includes('Opgehaald bij analyse') && !button.disabled)
         .map((button) => button.textContent?.trim() || ''))
       assert(
         exposedAcquisitionActions.length > 0,
@@ -310,13 +310,17 @@ async function runViewport(browser, baseUrl, outputDir, viewport) {
     await insightsToggle.press('Enter')
     await page.getByRole('button', { name: 'Sluit inzichten' }).click()
 
+    // De lichte kaart is de standaard; de nachtkaart staat in het weergavemenu.
+    const viewMenu = page.locator('.workbench-view-menu > summary')
+    await viewMenu.click()
     const themeToggle = page.locator('.workbench-theme-toggle')
+    await themeToggle.click()
     await themeToggle.click()
     const mapControlIcon = page.locator('.maplibregl-ctrl-icon').first()
     if (await mapControlIcon.count()) {
       assert.equal(await mapControlIcon.evaluate((element) => getComputedStyle(element).filter), 'none')
     }
-    await themeToggle.click()
+    await viewMenu.click()
 
     await page.screenshot({
       path: path.join(outputDir, `viewport-${viewport.width}x${viewport.height}.png`),
@@ -511,7 +515,7 @@ async function main() {
   const args = parseArgs(process.argv)
   const outputDir = path.resolve(args.output)
   await mkdir(outputDir, { recursive: true })
-  const browser = await chromium.launch({ headless: true })
+  const browser = await chromium.launch({ headless: true, channel: process.env.GEOINTEL_BROWSER_CHANNEL || undefined })
   const evidence = {
     schema_version: 1,
     base_url: args.baseUrl,

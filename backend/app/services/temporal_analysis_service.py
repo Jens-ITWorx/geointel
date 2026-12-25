@@ -27,6 +27,9 @@ from app.services.vector_feature_service import VectorFeatureService
 from app.services.walous_land_cover_service import WalousLandCoverService
 
 
+TEMPORAL_DATASET_LABELS = {"Earlier": "Vroegere dataset", "Later": "Latere dataset"}
+
+
 class TemporalAnalysisService:
     IDENTITY_COMPARISON_LIMIT = 5_000
     GOVERNED_GRB_IDENTITY_OPERATORS = {
@@ -274,7 +277,7 @@ class TemporalAnalysisService:
             return None
         area = db.get(Area, area_id)
         if area is None or area.project_id != project_id:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         return area
 
     @staticmethod
@@ -366,7 +369,9 @@ class TemporalAnalysisService:
     def _summary_metrics(summary: dict[str, Any]) -> list[dict[str, Any]]:
         configured = summary.get("metrics")
         if isinstance(configured, list) and configured:
-            return [item for item in configured if isinstance(item, dict)]
+            return [item for item in configured if isinstance(item, dict) and item.get("metric_value") is not None]
+        if summary.get("metric_value") is None:
+            return []
         return [
             {
                 "metric_key": summary.get("primary_metric_key") or "primary",
@@ -399,8 +404,8 @@ class TemporalAnalysisService:
                 or earlier_metric.get("metric_unit") != later_metric.get("metric_unit")
             ):
                 continue
-            earlier_value = float(earlier_metric.get("metric_value") or 0.0)
-            later_value = float(later_metric.get("metric_value") or 0.0)
+            earlier_value = float(earlier_metric["metric_value"])
+            later_value = float(later_metric["metric_value"])
             absolute_change = later_value - earlier_value
             warning = later_metric.get("warning") or earlier_metric.get("warning")
             comparisons.append(
@@ -448,7 +453,7 @@ class TemporalAnalysisService:
                 TemporalObservationMetric(
                     metric_key=str(item.get("metric_key") or item.get("aggregation_method") or "primary"),
                     label=str(item.get("metric_label") or "Meting"),
-                    value=float(item.get("metric_value") or 0.0),
+                    value=float(item["metric_value"]),
                     unit=str(item.get("metric_unit") or ""),
                     aggregation_method=str(item.get("aggregation_method") or "feature_count"),
                     is_estimate=bool(item.get("is_estimate")),
@@ -472,7 +477,7 @@ class TemporalAnalysisService:
     def _get_temporal_dataset(db: Session, project_id: UUID, dataset_id: UUID, label: str) -> Dataset:
         dataset = db.get(Dataset, dataset_id)
         if not dataset or dataset.project_id != project_id:
-            raise AppError(code="DATASET_NOT_FOUND", message=f"{label} dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message=f"{TEMPORAL_DATASET_LABELS.get(label, label)} niet gevonden.", status_code=404)
         supported_vector = dataset.dataset_type in {"vector", "geojson"}
         supported_raster = (
             dataset.dataset_type == "raster"
@@ -617,7 +622,8 @@ class TemporalAnalysisService:
         total_changes = len(added_ids) + len(removed_ids) + len(modified_ids)
         if total_changes > preview_limit:
             warnings.append(
-                f"The map shows the first {preview_limit} of {total_changes} changed features; counts remain complete."
+                f"De tellingen gelden voor de volledige selectie; de kaart toont de eerste {preview_limit} van "
+                f"{total_changes} gewijzigde objecten."
             )
         return (
             TemporalObjectChanges(

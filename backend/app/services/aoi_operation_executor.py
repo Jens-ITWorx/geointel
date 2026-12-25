@@ -40,6 +40,7 @@ from app.services.thematic_raster_acquisition_service import (
     ThematicRasterAcquisitionService,
 )
 from app.services.walous_land_cover_service import WalousLandCoverService
+from app.services.flanders_land_cover_service import FlandersLandCoverService
 from geoalchemy2.shape import to_shape
 from sqlalchemy import text as sql_text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
@@ -52,17 +53,27 @@ class AoiOperationExecutor:
     """Execute one bounded partition through an existing governed provider."""
 
     @staticmethod
-    def execute_next(db, project_id: UUID, operation_id: UUID) -> dict:
+    def execute_next(
+        db, project_id: UUID, operation_id: UUID, *, respect_retry_delay: bool = False
+    ) -> dict:
         operation = db.get(AoiOperation, operation_id)
         if operation is not None and operation.project_id == project_id and (
             AoiOperationService.manages_vector_layer(operation) or AoiOperationService.replays_acquisition(operation)
         ):
-            return AoiOperationExecutor._execute_locked(db, project_id, operation_id)
-        return AoiOperationExecutor._execute_unmanaged(db, project_id, operation_id)
+            return AoiOperationExecutor._execute_locked(
+                db, project_id, operation_id, respect_retry_delay=respect_retry_delay
+            )
+        return AoiOperationExecutor._execute_unmanaged(
+            db, project_id, operation_id, respect_retry_delay=respect_retry_delay
+        )
 
     @staticmethod
-    def _execute_unmanaged(db, project_id: UUID, operation_id: UUID) -> dict:
-        partition = AoiOperationService.claim_next(db, project_id, operation_id)
+    def _execute_unmanaged(
+        db, project_id: UUID, operation_id: UUID, *, respect_retry_delay: bool = False
+    ) -> dict:
+        partition = AoiOperationService.claim_next(
+            db, project_id, operation_id, respect_retry_delay=respect_retry_delay
+        )
         if partition is None:
             AoiOperationService._refresh_parent(db, operation_id)
             return AoiOperationService.read(db, project_id, operation_id)
@@ -137,7 +148,9 @@ class AoiOperationExecutor:
             raise
 
     @staticmethod
-    def _execute_locked(db, project_id: UUID, operation_id: UUID) -> dict:
+    def _execute_locked(
+        db, project_id: UUID, operation_id: UUID, *, respect_retry_delay: bool = False
+    ) -> dict:
         key = {"operation_id": f"geointel:aoi-vector:{operation_id}"}
         engine = db.get_bind()
         # The API and worker only read before calling this method. Release
@@ -152,7 +165,9 @@ class AoiOperationExecutor:
                 if acquired:
                     # Keep writes on the connection that owns the lock.
                     with Session(bind=connection, autoflush=False) as managed_db:
-                        return AoiOperationExecutor._execute_managed(managed_db, project_id, operation_id)
+                        return AoiOperationExecutor._execute_managed(
+                            managed_db, project_id, operation_id, respect_retry_delay=respect_retry_delay
+                        )
             finally:
                 if acquired and not connection.invalidated:
                     try:
@@ -168,7 +183,9 @@ class AoiOperationExecutor:
         return AoiOperationService.read(db, project_id, operation_id)
 
     @staticmethod
-    def _execute_managed(db, project_id: UUID, operation_id: UUID) -> dict:
+    def _execute_managed(
+        db, project_id: UUID, operation_id: UUID, *, respect_retry_delay: bool = False
+    ) -> dict:
         operation = db.get(AoiOperation, operation_id)
         if operation is None or operation.project_id != project_id:
             return AoiOperationService.read(db, project_id, operation_id)
@@ -184,7 +201,9 @@ class AoiOperationExecutor:
         except AppError as error:
             return AoiOperationExecutor._publication_failed(db, operation, error)
 
-        partition = AoiOperationService.claim_next(db, project_id, operation_id, managed=True)
+        partition = AoiOperationService.claim_next(
+            db, project_id, operation_id, managed=True, respect_retry_delay=respect_retry_delay
+        )
         if partition is None:
             # Recover a crash between the last partition commit and the parent update.
             AoiOperationService._refresh_parent(db, operation_id)
@@ -254,7 +273,9 @@ class AoiOperationExecutor:
                     message="Unexpected AOI partition error.",
                     status_code=500,
                 )
-                retryable = False
+                # A replayed acquisition retries within its attempt budget, as
+                # an unmanaged partition does; a strict vector layer stops.
+                retryable = not AoiOperationService.manages_vector_layer(operation)
             details = {"code": failure.code, "details": failure.details}
             child.status = "failed"
             child.finished_at = datetime.now(UTC)
@@ -313,11 +334,18 @@ class AoiOperationExecutor:
             not output_id
             and (result.get("empty") is True or result.get("verified_empty") is True)
             and type(result.get("candidate_feature_count")) is int
-            and result["candidate_feature_count"] == 0
-            and evidence in {
-                "arcgis_object_ids", "arcgis_count", "wfs_hits", "wfs_matched_count",
-                "ogc_feature_pages", "gpkg_spatial_index",
-            }
+            and (
+                (
+                    result["candidate_feature_count"] == 0
+                    and evidence in {
+                        "arcgis_object_ids", "arcgis_count", "wfs_hits", "wfs_matched_count",
+                        "ogc_feature_pages", "gpkg_spatial_index", "grb_stock_tiles", "source_stock_tiles",
+                    }
+                )
+                # Every returned candidate was a valid geometry outside the
+                # exact selection: proof of zero with candidates.
+                or (result["candidate_feature_count"] >= 0 and evidence == "candidates_outside_selection")
+            )
             and isinstance(hashes, list)
             and bool(hashes)
             and all(
@@ -567,6 +595,17 @@ class AoiOperationExecutor:
             )
         if partition.provider_key == "walous":
             return WalousLandCoverService.acquire(
+                db,
+                project_id,
+                ThematicRasterAcquireRequest(
+                    bbox=bbox,
+                    area_id=operation.area_id,
+                    product_key=partition.product_key,
+                    force_refresh=force_refresh,
+                ),
+            )
+        if partition.provider_key == "flanders_land_cover":
+            return FlandersLandCoverService.acquire(
                 db,
                 project_id,
                 ThematicRasterAcquireRequest(

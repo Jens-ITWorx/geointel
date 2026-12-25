@@ -1,27 +1,32 @@
+import { useRectangleRetry } from '../../hooks/useRectangleRetry'
+import { getFeatureBBox } from './mapWorkspaceUtils'
+import { areaLabel } from '../../lib/areaLabel'
 /**
  * The map-first explorer: one map, the themes beside it, results underneath.
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import {
-  Activity, Anchor, ArrowDownToLine, ArrowUpToLine, BoxSelect, Building2, Check, ChevronLeft,
-  ChevronRight, Compass, Fish, Flag, Footprints, Grid2X2, Hospital, Landmark, Layers, Leaf,
-  MapPinned, Mountain, Play, Route, Scan, Search, SlidersHorizontal, Sprout, Tractor,
-  Trash2, Trees, Users, Waves, Wheat, type LucideIcon,
+  ArrowDownToLine, ArrowUpToLine, BoxSelect, Check, ChevronLeft, ChevronRight, Layers,
+  Crosshair, MapPinned, Play, Search, SlidersHorizontal, Trash2,
 } from 'lucide-react'
+import { CoverageLens, ReviewLens } from './SelectionLenses'
 import GeoMap from '../GeoMap'
 import { isValueRampRasterSource } from '../../hooks/useMapImageOverlays'
+import { isSourceFailure } from '../../hooks/useMapThemeSelectionInsights'
 import { getDatasetDisplayName, getDatasetSourceDisplayName } from '../../lib/datasetDisplay'
 import { TemporalTrendChart } from './TemporalTrendChart'
+import { TemporalChangeControls, TemporalSnapshotEvidence } from './TemporalChangeEvidence'
 import { ThemeMeasurementDetails } from './ThemeMeasurementDetails'
 import { AnalysisResultGroups, resultRow, type AnalysisRow } from './AnalysisResultGroups'
 import { MunicipalitySearch } from './MunicipalitySearch'
-import { LiveAnalysisJourney } from './LiveAnalysisJourney'
+import { LiveAnalysisJourney, resolveJourneySources } from './LiveAnalysisJourney'
 import { LandCoverHistory } from './LandCoverHistory'
 import { SecondaryDisplayTarget } from '../shell/SecondaryDisplay'
+import { usePanelPreference } from '../../hooks/usePanelPreference'
 import { MAP_ANALYSIS_BUDGET_MS, exceedsPerformanceBudget, formatPerformanceDuration } from '../../lib/performanceBudget'
-import { bboxesEqual, formatArea, formatPercentage, formatTemporalMetric, readablePropertyName, resultMetricLabel, selectionMetricLabel } from './mapWorkspaceUtils'
-import { COVERAGE_THEME_BY_MAP_THEME, coverageStatusLabel, coverageZoneLabel, datasetCoversSelectedArea, datasetProductKey, floodScenarioLabel, formatDatasetObservation, formatObservationDate, scopedVectorZone, type DataThemeId, type ScopedVectorZone } from './mapWorkspaceThemes'
+import { bboxesEqual, formatArea, formatPercentage, formatTemporalMetric, readablePropertyName, resultMetricLabel, selectionMetricLabel, productZoneCoverage } from './mapWorkspaceUtils'
+import { COVERAGE_THEME_BY_MAP_THEME, DATA_THEME_MAP_STYLES, coverageStatusLabel, coverageZoneLabel, datasetCoverageZones, datasetCoversSelectedArea, datasetExtentCoversSelection, datasetProductKey, floodScenarioLabel, formatDatasetObservation, onDemandAvailabilityLabel, formatObservationDate, scopedVectorZone, type DataTheme, type DataThemeId, type ScopedVectorZone } from './mapWorkspaceThemes'
 import type { AreaRead, DatasetCreateResponse, VectorSelectionBBox } from '../../types'
 import type { MapWorkspaceProps } from './mapWorkspaceProps'
 
@@ -33,28 +38,7 @@ interface MapExplorerViewProps {
   view: MapWorkspaceViewModel
 }
 
-const themeIcons: Record<DataThemeId, LucideIcon> = {
-  administrative: Landmark,
-  buildings: Building2,
-  land_cover: Layers,
-  space_occupation: Grid2X2,
-  open_space: Sprout,
-  population: Users,
-  forest: Trees,
-  nature_value: Leaf,
-  agriculture: Tractor,
-  soil: Wheat,
-  water: Waves,
-  bathymetry: Anchor,
-  flood_hazard: Activity,
-  elevation: Mountain,
-  accessibility: Footprints,
-  services: Hospital,
-  roads: Route,
-  parcels: Scan,
-  maritime_planning: Flag,
-  marine_environment: Fish,
-}
+const noImageOverlays: MapWorkspaceViewModel['activeImageOverlays'] = []
 
 interface ResultsPanelDismissProps {
   onClose: () => void
@@ -116,7 +100,7 @@ export function SavedMapAreaSelect({ areas, selectedAreaId, disabled, onSelectAr
         onChange={(event) => onSelectArea(event.target.value)}
       >
         <option value="" disabled>Kies een werkgebied</option>
-        {areas.map((area) => <option key={area.id} value={area.id}>{area.name}</option>)}
+        {areas.map((area) => <option key={area.id} value={area.id}>{areaLabel(area.name)}</option>)}
       </select>
     </label>
   )
@@ -167,8 +151,31 @@ export function ScopedVectorSourcePicker({ themeId, layers, zones, activeDataset
   )
 }
 
+/**
+ * Calls `onNewEvidence` whenever a different saved quality evidence layer
+ * arrives, so the map can open the review lens that draws it.
+ */
+export function useRevealNewQualityEvidence(
+  evidence: GeoJSON.FeatureCollection | null,
+  onNewEvidence: () => void,
+): void {
+  const previous = useRef(evidence)
+  const callback = useRef(onNewEvidence)
+  callback.current = onNewEvidence
+  useEffect(() => {
+    if (evidence && evidence !== previous.current) callback.current()
+    previous.current = evidence
+  }, [evidence])
+}
+
 export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Element {
+  const objectsRef = useRef<HTMLDetailsElement>(null)
+  const [localOnly, setLocalOnly] = useState(false)
+  const [mapOnly, setMapOnly] = usePanelPreference('themaPaneelIngeklapt', false)
+  const [wideResults, setWideResults] = usePanelPreference('inzichtenBreed', false)
+  const [objectFocus, setObjectFocus] = useState<{ feature: GeoJSON.Feature, bounds: VectorSelectionBBox } | null>(null)
   const [coordinateFocus, setCoordinateFocus] = useState<VectorSelectionBBox | null>(null)
+  const [lens, setLens] = useState<'Inzichten' | 'Dekking' | 'Controle'>('Inzichten')
   const coordinatesRef = useRef<HTMLDetailsElement>(null)
   const mapButtonRef = useRef<HTMLButtonElement>(null)
   const themeHeadingRef = useRef<HTMLHeadingElement>(null)
@@ -300,6 +307,8 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
     analysisMode,
     analysisOverlayActive,
     analyzeSelection,
+    analyzeAllThemes,
+    applySelectionBbox,
     areaIdForSelection,
     areaSelectionPreviewFeatures,
     bathymetryDocumentUrl,
@@ -395,10 +404,15 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
     setSelectionBbox,
     setThemeFilter,
     startBboxSelection,
+    cancelDrawing,
     temporalComparison,
+    temporalChangeFilter,
+    selectTemporalChangeFilter,
     temporalComparisonError,
     temporalComparisonLoading,
     temporalSelectionValid,
+    thematicLegendClasses,
+    thematicLegendCategorical,
     thematicLegendMax,
     thematicLegendMin,
     themeDatasetMap,
@@ -417,9 +431,48 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
     usesDefaultOsmBasemap,
     visibleThemes,
     walloniaScopeSelected,
+    trackMapViewport,
   } = view
+  useRevealNewQualityEvidence(qualityEvidenceGeoJson, () => {
+    setExplorerMode('current')
+    setLens('Controle')
+    setResultsPanelOpen(true)
+  })
+  useEffect(() => {
+    const dismissPanel = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || mapStageRef.current?.closest('[hidden]')) return
+      if (coordinatesRef.current?.open) {
+        coordinatesRef.current.open = false
+        coordinatesRef.current.querySelector('summary')?.focus()
+      } else if (bboxSelectionMode) {
+        cancelDrawing()
+      } else if (resultsPanelOpen && !secondaryResultsContainer) {
+        setResultsPanelOpen(false)
+        mapButtonRef.current?.focus()
+      }
+    }
+    document.addEventListener('keydown', dismissPanel)
+    return () => document.removeEventListener('keydown', dismissPanel)
+  }, [resultsPanelOpen, secondaryResultsContainer, setResultsPanelOpen, mapStageRef, bboxSelectionMode, cancelDrawing])
+
+  const currentLens = resultsPanelOpen || secondaryResultsContainer ? lens : 'Inzichten'
+  const focusLens = (name: typeof lens) => {
+    setLens(name)
+    setResultsPanelOpen(true)
+    requestAnimationFrame(() => resultsHeadingRef.current?.focus())
+  }
+  useEffect(() => {
+    if (!resultsPanelOpen && !secondaryResultsContainer) setLens('Inzichten')
+  }, [resultsPanelOpen, secondaryResultsContainer])
+  const visibleImageOverlays = analysisMode === 'evolution' ? noImageOverlays : activeImageOverlays
+  const mapSelectedFeature = analysisMode === 'evolution'
+    ? explorerMapFeatureCollection?.features.find((feature) =>
+      selectedFeature?.id !== undefined && String(feature.id) === String(selectedFeature.id)
+      && feature.properties?.['change_type'] === selectedFeature.properties?.['change_type']) ?? null
+    : selectedFeature
   const analyzedThemeCount = new Set([...themeResults.map((item) => item.theme.id), ...themeEmptyResults.map((item) => item.themeId)]).size
-  const partialSourceFailure = allThemesSelected && analyzedThemeCount > 0 && themeFailures.length > 0
+  const sourceFailures = themeFailures.filter(isSourceFailure)
+  const partialSourceFailure = analyzedThemeCount > 0 && sourceFailures.length > 0
   const resultsError = (
     analysisMode === 'evolution'
       ? [temporalComparisonError]
@@ -429,9 +482,33 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
     .filter((message, index, messages) => messages.indexOf(message) === index)
     .join(' ')
 
-  const currentCoverage = coverage?.bbox && mapSelectionBbox && bboxesEqual(mapSelectionBbox, {
+  const retryAt = useRectangleRetry()
+  const currentCoverage = coverage?.bbox && coverage.project_id === selectedProjectId && mapSelectionBbox && bboxesEqual(mapSelectionBbox, {
     min_x: coverage.bbox.minx, min_y: coverage.bbox.miny, max_x: coverage.bbox.maxx, max_y: coverage.bbox.maxy,
   }) ? coverage : null
+  const marineOnly = Boolean(currentCoverage?.intersected_zones.length && currentCoverage.intersected_zones.every(
+    zone => ['belgian_north_sea', 'territorial_sea', 'exclusive_economic_zone', 'continental_shelf'].includes(zone),
+  ))
+  const currentLayerRelevant = !currentCoverage || analysisMode !== 'current' || themeResults.some(entry => entry.theme.id === activeTheme.id)
+    || currentCoverage.items.some(item => item.theme === COVERAGE_THEME_BY_MAP_THEME[activeTheme.id] && item.status !== 'unsupported')
+  const zoneNames = currentCoverage?.intersected_zones.map(coverageZoneLabel).join(' · ')
+  const sourceZoneCoverage = !workspaceLoading && !analysisOverlayActive
+    && analysisMode !== 'evolution' && !regionalBathymetryThemeActive && !activeThemeDataset
+    && activeOnDemandMapProduct
+    ? productZoneCoverage(
+      activeOnDemandMapProduct.coverageZones,
+      currentCoverage?.project_id === selectedProjectId
+        && !coverageLoading && !coverageError && !rectangleCoverageFailed
+        ? currentCoverage : null,
+    ) : null
+  const journeySources = resolveJourneySources({
+    coverage: currentCoverage?.project_id === selectedProjectId ? currentCoverage : null,
+    themes: (analysisMode === 'evolution' ? [activeTheme] : selectedThemes)
+      .map((theme) => COVERAGE_THEME_BY_MAP_THEME[theme.id]),
+    loading: workspaceLoading || coverageLoading || officialMapProductsLoading,
+    coverageFailed: Boolean(coverageError || rectangleCoverageFailed),
+    acquisitionFailed: analysisMode === 'current' && sourceFailures.length > 0,
+  })
   const availableOrthophotos = currentCoverage
     ? orthophotoProducts.filter((product) => currentCoverage.intersected_zones.includes(product.coverage_zone))
     : allThemesSelected ? [] : orthophotoProducts
@@ -443,6 +520,32 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
       onSelectOrthophotoProduct(preferredLocalImage.key)
     }
   }, [currentCoverage, needsLocalProduct, preferredLocalImage, onSelectOrthophotoProduct, readOnly, orthophotoAnalysisRunning])
+  // Een klik naast een gebouw raakt het werkgebied zelf. Dat is context, geen
+  // vondst: het komt onder het resultaat in plaats van erboven.
+  const selectedFeatureIsWorkArea = selectedMapFeature?.properties?.['layer_type'] === 'project_area'
+  const selectedObject = analysisMode === 'current' && selectedMapFeature ? (
+    <div className="geo-selected-feature">
+      <span>{selectedFeatureIsWorkArea ? 'Werkgebied' : 'Geselecteerd object'}</span>
+      <strong>{String(selectedMapFeature.properties?.['idprofil'] ?? selectedMapFeature.properties?.['name'] ?? selectedMapFeature.properties?.['source_feature_id'] ?? selectedMapFeature.id ?? 'Object')}</strong>
+      {selectedMapFeature.properties?.['source_name'] === 'brussels_water_atlas_profiles' ? (
+        <BrusselsProfileDetails properties={selectedMapFeature.properties} />
+      ) : null}
+      <details>
+        <summary>Objectkenmerken</summary>
+        <dl>
+          {Object.entries(selectedMapFeature.properties ?? {}).map(([key, value]) => (
+            <div key={key}>
+              <dt>{readablePropertyName(key)}</dt>
+              <dd>{value == null ? 'Onbekend' : typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd>
+            </div>
+          ))}
+        </dl>
+      </details>
+    </div>
+  ) : null
+  const coverageShare = !allThemesSelected && activeSelectionResult?.summary?.metric_unit === 'ha' && selectedAreaSquareMetres
+    ? Math.min(100, activeSelectionResult.summary.metric_value * 1_000_000 / selectedAreaSquareMetres)
+    : null
   const imageAnalysis = !readOnly && sourceAcquisitionEnabled && analysisMode === 'current' && (allThemesSelected || activeTheme.id === 'buildings') && availableOrthophotos.length > 0 && mapSelectionBbox ? (
     <div className={`geo-image-analysis geo-image-analysis-${orthophotoAnalysisStage}`}>
       <div>
@@ -512,67 +615,27 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
     return (
       <section
         className="geo-explorer"
+        data-map-only={mapOnly}
+        data-wide-results={wideResults}
         data-testid="map-workspace"
         aria-label={`Gebiedsverkenner ${activeScopeLabel}`}
         aria-busy={workspaceLoading}
       >
-        <header className="geo-explorer-header">
+        <button type="button" className="panel-mode theme-switch" aria-pressed={mapOnly}
+          aria-label={mapOnly ? 'Toon thema’s' : 'Verberg thema’s'} title={mapOnly ? 'Toon thema’s' : 'Verberg thema’s'}
+          onClick={() => setMapOnly(!mapOnly)}>{mapOnly ? <ChevronRight /> : <ChevronLeft />}</button>
+        <header className="geo-explorer-header" aria-label="Gebied analyseren">
           <div className="geo-atlas-title">
-            <Compass className="geo-atlas-compass" aria-hidden="true" />
             <div>
-              <h2>Gebied analyseren</h2>
-              <p>{selectedMapArea?.name ?? activeScopeLabel}</p>
+              <h2>{mapSelectionBbox && !areaIdForSelection(mapSelectionBbox)
+                ? zoneNames || (coverageLoading ? 'Gebied bepalen…' : 'Kaartselectie')
+                : areaLabel(selectedMapArea?.name) ?? activeScopeLabel}</h2>
+              <p>{managementLocked && 'Demo · '}{mapSelectionBbox ? `Selectie van ${formatArea(selectedAreaSquareMetres)}` : 'Kies een gebied'}</p>
             </div>
             <button type="button" className="geo-mobile-jump" onClick={() => themeHeadingRef.current?.focus()}>
               <ArrowDownToLine aria-hidden="true" /> Naar thema’s
             </button>
           </div>
-          <div className="geo-explorer-header-tools">
-            <div className="geo-analysis-mode" role="tablist" aria-label="Analyseperiode">
-            <button
-              id="geo-analysis-tab-current"
-              className={analysisMode === 'current' ? 'active' : ''}
-              type="button"
-              role="tab"
-              aria-selected={analysisMode === 'current'}
-              aria-controls="geo-explorer-results"
-              tabIndex={analysisMode === 'current' ? 0 : -1}
-              onClick={() => setExplorerMode('current')}
-              onKeyDown={(event) => handleAnalysisModeKeyDown(event, 'current')}
-            >
-              Laatste toestand
-            </button>
-            <button
-              id="geo-analysis-tab-evolution"
-              className={analysisMode === 'evolution' ? 'active' : ''}
-              type="button"
-              role="tab"
-              aria-selected={analysisMode === 'evolution'}
-              aria-controls="geo-explorer-results"
-              tabIndex={analysisMode === 'evolution' ? 0 : -1}
-              onClick={() => setExplorerMode('evolution')}
-              onKeyDown={(event) => handleAnalysisModeKeyDown(event, 'evolution')}
-            >
-              Evolutie
-            </button>
-            </div>
-            {!readOnly ? (
-              <button
-                className="secondary-action geo-explorer-advanced"
-                type="button"
-                onClick={() => setAdvancedMode(true)}
-                aria-expanded={advancedMode}
-                aria-controls="geo-advanced-workbench"
-                aria-label="Geavanceerde werkbank"
-                title="Geavanceerde werkbank"
-              >
-                <SlidersHorizontal aria-hidden="true" />
-                <span>Geavanceerde werkbank</span>
-              </button>
-            ) : null}
-          </div>
-        </header>
-
         {readOnly ? (
           <div className="geo-guest-preview-note" role="note">
             <MapPinned aria-hidden="true" />
@@ -589,6 +652,38 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
             onActivate={onActivateMunicipality}
           />
         ) : null}
+
+          <div className="geo-explorer-header-tools">
+            <div className="geo-analysis-mode" role="tablist" aria-label="Analyseperiode">
+            <button
+              id="geo-analysis-tab-current"
+              className={analysisMode === 'current' ? 'active' : ''}
+              type="button"
+              role="tab"
+              aria-selected={analysisMode === 'current'}
+              aria-controls="geo-explorer-results"
+              tabIndex={analysisMode === 'current' ? 0 : -1}
+              onClick={() => { setLens('Inzichten'); setExplorerMode('current') }}
+              onKeyDown={(event) => handleAnalysisModeKeyDown(event, 'current')}
+            >
+              Laatste toestand
+            </button>
+            <button
+              id="geo-analysis-tab-evolution"
+              className={analysisMode === 'evolution' ? 'active' : ''}
+              type="button"
+              role="tab"
+              aria-selected={analysisMode === 'evolution'}
+              aria-controls="geo-explorer-results"
+              tabIndex={analysisMode === 'evolution' ? 0 : -1}
+              onClick={() => { setLens('Inzichten'); setExplorerMode('evolution') }}
+              onKeyDown={(event) => handleAnalysisModeKeyDown(event, 'evolution')}
+            >
+              Evolutie
+            </button>
+            </div>
+          </div>
+        </header>
 
         {workspaceLoading ? (
           <div className="geo-bootstrap-status" role="status" aria-live="polite">
@@ -610,7 +705,6 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
         <div className="geo-explorer-layout">
           <aside className="geo-theme-panel" aria-label="Thema’s en modellen kiezen">
             <div className="geo-panel-heading">
-              <Layers className="geo-heading-icon" aria-hidden="true" />
               <div>
                 <h3 ref={themeHeadingRef} tabIndex={-1}>Kies thema’s</h3>
               </div>
@@ -639,6 +733,21 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                 onSelectArea={handleSelectMapArea}
               />
             ) : null}
+            {(readOnly || managementLocked) && !mapSelectionBbox && <details className="guide">
+              <summary>Hoe begin ik?</summary>
+              <ol>
+                <li>Teken een rechthoek of kies het werkgebied.</li>
+                <li>Kies een thema met beschikbare gegevens.</li>
+                <li>Analyseer je selectie en controleer de bron.</li>
+              </ol>
+              {selectedMapArea?.name === 'Demo AOI - Geel buildings' && <p>Probeer Bebouwing in Geel. Testgegevens zijn apart gemarkeerd.</p>}
+              <button type="button" className="secondary-action" disabled={!selectedAreaBbox || workspaceLoading}
+                onClick={() => {
+                  if (!selectedAreaBbox) return
+                  applySelectionBbox(selectedAreaBbox, selectedMapArea?.id)
+                  themeHeadingRef.current?.focus()
+                }}>Gebruik het volledige gebied</button>
+            </details>}
             <ThemeSearchField waarde={themeFilter} onChange={setThemeFilter} />
             {analysisMode === 'current' && (
               <button
@@ -652,6 +761,10 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                 {allThemesSelected && <Check aria-hidden="true" />}
               </button>
             )}
+            {analysisMode === 'current' && <label className="local-filter">
+              <input type="checkbox" checked={localOnly} onChange={event => setLocalOnly(event.target.checked)} />
+              Alleen ingeladen bronnen
+            </label>}
             <div className="geo-theme-list">
               {visibleThemes.length === 0 && (
                 <div className="geo-theme-no-matches">
@@ -659,17 +772,29 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                   <button type="button" className="secondary-action" onClick={() => setThemeFilter('')}>Toon alle thema’s</button>
                 </div>
               )}
-              {visibleThemes.map((theme) => {
-                const Icon = themeIcons[theme.id]
-                const dataset = themeDatasetMap[theme.id]
+              {(() => {
+                const localSource = (theme: DataTheme) => {
+                  const local = themeDatasetMap[theme.id]
+                  if (!currentCoverage || analysisMode !== 'current') return local
+                  const hits = themeResults.filter(item => item.theme.id === theme.id)
+                  if (hits.length) return hits[0].dataset
+                  const evidence = currentCoverage.items.filter(item => item.theme === COVERAGE_THEME_BY_MAP_THEME[theme.id])
+                  return [local, ...(scopedLayersByTheme[theme.id] ?? [])].find(layer =>
+                    layer && evidence.some(item => item.materialized_dataset_ids.includes(layer.id)))
+                }
+                const isAvailable = (theme: DataTheme) => !workspaceLoading && (analysisMode === 'current'
+                  ? Boolean(localSource(theme)
+                    || (sourceAcquisitionEnabled && onDemandProductMap.get(theme.id)))
+                  : Boolean(themeDatasetMap[theme.id])
+                    && themeTemporalSeriesMap[theme.id].some((group) => group.items.length >= 2))
+                const renderTheme = (theme: DataTheme) => {
+                const dataset = localSource(theme)
                 const scopedLayers = scopedLayersByTheme[theme.id]
                 const onDemandProduct = onDemandProductMap.get(theme.id)
                 const temporalGroups = themeTemporalSeriesMap[theme.id]
                 const temporalGroup = temporalGroups[0]
                 const evolutionAvailable = temporalGroups.some((group) => group.items.length >= 2)
-                const available = !workspaceLoading && (analysisMode === 'current'
-                  ? Boolean(scopedLayers || dataset || (sourceAcquisitionEnabled && onDemandProduct))
-                  : Boolean(dataset) && evolutionAvailable)
+                const available = isAvailable(theme)
                 const active = available && selectedThemeIds.includes(theme.id)
                 return (
                   <button
@@ -680,7 +805,7 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                     onClick={() => selectDataTheme(theme)}
                     aria-pressed={active}
                   >
-                    <span className={`geo-theme-symbol geo-theme-symbol-${theme.id}`} aria-hidden="true"><Icon /></span>
+                    <span className="geo-theme-check" aria-hidden="true">{active ? <Check /> : null}</span>
                     <span>
                       <strong>{theme.label}</strong>
                       <small>
@@ -689,16 +814,53 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                           : analysisMode === 'evolution'
                             ? evolutionAvailable ? `${temporalGroup.items.length} meetmomenten` : 'Geen tijdreeks'
                             : dataset
-                              ? 'Lokaal beschikbaar'
-                              : scopedLayers ? 'Publicatie ontbreekt' : onDemandProduct
-                                ? sourceAcquisitionEnabled ? 'Op aanvraag' : 'Operatorbron vereist'
+                              ? `Lokaal beschikbaar · ${getDatasetSourceDisplayName(dataset)}`
+                              : scopedLayers && !currentCoverage ? 'Regionale lagen' : onDemandProduct
+                                ? sourceAcquisitionEnabled ? onDemandAvailabilityLabel(onDemandProduct) : 'Operatorbron vereist'
                                 : 'Niet beschikbaar'}
                       </small>
                     </span>
-                    <i>{active && !workspaceLoading && <Check aria-hidden="true" />}{workspaceLoading ? 'Laden' : active ? 'Gekozen' : available ? 'Kies' : '—'}</i>
+                    <span
+                      className="geo-theme-swatch"
+                      style={{ '--theme-fill': DATA_THEME_MAP_STYLES[theme.id].fill, '--theme-line': DATA_THEME_MAP_STYLES[theme.id].line } as CSSProperties}
+                      aria-hidden="true"
+                    />
+                    <i>{workspaceLoading ? 'Laden' : active ? 'Gekozen' : available ? 'Kies' : '—'}</i>
                   </button>
                 )
-              })}
+                }
+                if (workspaceLoading) return visibleThemes.map(renderTheme)
+                const localFilter = localOnly && analysisMode === 'current'
+                const availableThemes = visibleThemes.filter(theme => isAvailable(theme) && (!localFilter || localSource(theme)))
+                if (localFilter && visibleThemes.length && !availableThemes.length) {
+                  return <button type="button" className="secondary-action" onClick={() => setLocalOnly(false)}>Geen lokale bron. Toon alle opties</button>
+                }
+                const unavailable = localFilter ? [] : visibleThemes.filter((theme) => !isAvailable(theme))
+                return (
+                  <>
+                    {Object.entries(availableThemes.reduce<Record<string, DataTheme[]>>((groups, theme) => {
+                      const group = themeGroup(theme)
+                      groups[group] ??= []
+                      groups[group].push(theme)
+                      return groups
+                    }, {})).map(([title, themes]) => (
+                      <details className="theme-category" key={title + themeFilter} open>
+                        <summary>{title} <span>{themes?.length}</span></summary>
+                        {themes?.map(renderTheme)}
+                      </details>
+                    ))}
+                    {unavailable.length > 0 ? (
+                      <details className="geo-theme-unavailable" key={themeFilter ? 'gefilterd' : 'alles'} open={themeFilter ? true : undefined}>
+                        <summary>
+                          {unavailable.length === 1 ? '1 thema' : `${unavailable.length} thema’s`}
+                          {analysisMode === 'evolution' ? ' zonder tijdreeks' : ' zonder gegevens hier'}
+                        </summary>
+                        {unavailable.map(renderTheme)}
+                      </details>
+                    ) : null}
+                  </>
+                )
+              })()}
             </div>
 
             <div className="geo-theme-actions" aria-live="polite">
@@ -706,13 +868,36 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
               <button
                 className="primary-action"
                 type="button"
-                disabled={!mapSelectionBbox || selectedThemes.length === 0 || themeResultsLoading || mapSelectionLoading}
-                onClick={() => mapSelectionBbox && void analyzeSelection(mapSelectionBbox, areaIdForSelection(mapSelectionBbox))}
+                disabled={!mapSelectionBbox || selectedThemes.length === 0 || themeResultsLoading || mapSelectionLoading || temporalComparisonLoading}
+                onClick={() => {
+                  setLens('Inzichten')
+                  if (mapSelectionBbox) void analyzeSelection(mapSelectionBbox, areaIdForSelection(mapSelectionBbox))
+                }}
               >
                 <Play aria-hidden="true" />
-                Analyseer selectie
+                {themeResultsLoading || mapSelectionLoading || temporalComparisonLoading ? 'Bezig…' : 'Analyseer selectie'}
               </button>
-              <small>{mapSelectionBbox ? 'Start alleen de gekozen analyses.' : 'Teken eerst een gebied.'}</small>
+              {analysisMode === 'current' && mapSelectionBbox && !allThemesSelected && !themeResultsLoading && (
+                <button type="button" className="secondary-action" disabled={mapSelectionLoading || workspaceLoading || !selectedProjectId}
+                  onClick={() => {
+                    setLens('Inzichten')
+                    void analyzeAllThemes(mapSelectionBbox, areaIdForSelection(mapSelectionBbox))
+                  }}>
+                  <Layers aria-hidden="true" /> Lees alle thema’s uit
+                </button>
+              )}
+              {zoneNames && areaIdForSelection(mapSelectionBbox) && <small>{zoneNames}</small>}
+              <small>
+                {!mapSelectionBbox
+                  ? 'Teken een rechthoek of kies “Volledig werkgebied”.'
+                  : selectedThemes.length === 0
+                    ? 'Kies hierboven één of meer thema’s om te analyseren.'
+                    : themeResultsLoading || mapSelectionLoading || temporalComparisonLoading
+                      ? 'Analyse wordt uitgevoerd…'
+                      : resultsError ? 'Controleer de melding in Inzichten.'
+                      : analyzedThemeCount || temporalComparison ? 'Bekijk Inzichten of voer de analyse opnieuw uit.'
+                      : selectedThemes.length === 1 ? '1 thema geselecteerd' : `${selectedThemes.length} thema’s geselecteerd`}
+              </small>
             </div>
 
             <div className="geo-source-summary">
@@ -747,6 +932,7 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                       ? `${activeOnDemandMapProduct.attribution} · wordt alleen voor de gekozen selectie ingeladen`
                     : activeTheme.description}
               </small>
+              <ProductZoneCoverageStatus sourceZoneCoverage={sourceZoneCoverage} outsideSupportedScope={currentCoverage?.outside_supported_scope} />
             </div>
             {officialMapProductsLoading && selectedProjectId ? (
               <p className="geo-data-notice">Beschikbare officiële regionale kaartbronnen worden gecontroleerd…</p>
@@ -941,6 +1127,7 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                 </div>
               </div>
               <div className="geo-map-actions">
+
                 <button
                   className={bboxSelectionMode ? 'primary-action geo-draw-active' : 'primary-action'}
                   disabled={!selectedProjectId || workspaceLoading || mapSelectionLoading || themeResultsLoading}
@@ -952,15 +1139,13 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                 </button>
                 <button
                   className="secondary-action"
+                  title="Volledig werkgebied"
                   disabled={!selectedAreaBbox || workspaceLoading || mapSelectionLoading || themeResultsLoading}
                   type="button"
 
                   onClick={() => {
                     if (!selectedAreaBbox) return
-                    clearThemeInsights()
-                    clearTemporalComparison()
-                    setResultsPanelOpen(false)
-                    setSelectionBbox(selectedAreaBbox, selectedMapArea?.id)
+                    applySelectionBbox(selectedAreaBbox, selectedMapArea?.id)
                   }}
                 >
                   <MapPinned aria-hidden="true" />
@@ -977,141 +1162,166 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                   <span>Wis selectie</span>
                 </button>
               </div>
-              <details ref={coordinatesRef} className="geo-coordinate-selection">
-                <summary>Coördinaten invoeren</summary>
-                <div className="geo-coordinate-selection-body" aria-label="Rechthoek invoeren in EPSG:4326">
-                  <div className="geo-coordinate-selection-grid">
-                    <label>
-                      West
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        step="any"
-                        value={bboxInput.min_x}
-                        onChange={(event) => setBboxInput((previous) => ({ ...previous, min_x: event.target.value }))}
-                      />
-                    </label>
-                    <label>
-                      Zuid
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        step="any"
-                        value={bboxInput.min_y}
-                        onChange={(event) => setBboxInput((previous) => ({ ...previous, min_y: event.target.value }))}
-                      />
-                    </label>
-                    <label>
-                      Oost
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        step="any"
-                        value={bboxInput.max_x}
-                        onChange={(event) => setBboxInput((previous) => ({ ...previous, max_x: event.target.value }))}
-                      />
-                    </label>
-                    <label>
-                      Noord
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        step="any"
-                        value={bboxInput.max_y}
-                        onChange={(event) => setBboxInput((previous) => ({ ...previous, max_y: event.target.value }))}
-                      />
-                    </label>
+              <div className="geo-map-tools">
+                <details ref={coordinatesRef} className="geo-coordinate-selection">
+                  <summary title="Coördinaten invoeren"><Crosshair aria-hidden="true" /><span>Coördinaten invoeren</span></summary>
+                  <div className="geo-coordinate-selection-body" aria-label="Rechthoek invoeren in EPSG:4326">
+                    <div className="geo-coordinate-selection-grid">
+                      <label>
+                        West
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="any"
+                          value={bboxInput.min_x}
+                          onChange={(event) => setBboxInput((previous) => ({ ...previous, min_x: event.target.value }))}
+                        />
+                      </label>
+                      <label>
+                        Zuid
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="any"
+                          value={bboxInput.min_y}
+                          onChange={(event) => setBboxInput((previous) => ({ ...previous, min_y: event.target.value }))}
+                        />
+                      </label>
+                      <label>
+                        Oost
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="any"
+                          value={bboxInput.max_x}
+                          onChange={(event) => setBboxInput((previous) => ({ ...previous, max_x: event.target.value }))}
+                        />
+                      </label>
+                      <label>
+                        Noord
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="any"
+                          value={bboxInput.max_y}
+                          onChange={(event) => setBboxInput((previous) => ({ ...previous, max_y: event.target.value }))}
+                        />
+                      </label>
+                    </div>
+                    <button
+                      className="secondary-action"
+                      type="button"
+                      disabled={!currentSelectionBbox}
+                      onClick={() => {
+                        if (!currentSelectionBbox) return
+                        applySelectionBbox(currentSelectionBbox)
+                        setCoordinateFocus(currentSelectionBbox)
+                        if (coordinatesRef.current) {
+                          coordinatesRef.current.open = false
+                          coordinatesRef.current.querySelector('summary')?.focus()
+                        }
+                      }}
+                    >
+                      Gebruik coördinaten
+                    </button>
+                    <small>Lengte- en breedtegraden in EPSG:4326. Er start pas een analyse nadat u thema’s kiest.</small>
                   </div>
-                  <button
-                    className="secondary-action"
-                    type="button"
-                    disabled={!currentSelectionBbox}
-                    onClick={() => {
-                      if (!currentSelectionBbox) return
-                      clearThemeInsights()
-                      clearTemporalComparison()
-                      setResultsPanelOpen(false)
-                      setSelectionBbox(currentSelectionBbox)
-                      setCoordinateFocus(currentSelectionBbox)
-                      if (coordinatesRef.current) {
-                        coordinatesRef.current.open = false
-                        coordinatesRef.current.querySelector('summary')?.focus()
-                      }
-                    }}
-                  >
-                    Gebruik coördinaten
-                  </button>
-                  <small>Lengte- en breedtegraden in EPSG:4326. Er start pas een analyse nadat u thema’s kiest.</small>
+                </details>
+                <div className="atlas-lenses" role="group" aria-label="Selectie inspecteren">
+                  {(['Dekking', 'Controle'] as const).map(name => (
+                    <button key={name} type="button" aria-pressed={currentLens === name}
+                      onClick={() => focusLens(currentLens === name ? 'Inzichten' : name)}>{name}</button>
+                  ))}
+                  {secondaryResultsContainer && <button type="button" onClick={() => focusLens('Inzichten')}>Inzichten</button>}
                 </div>
-              </details>
+                {!readOnly ? (
+                  <button
+                    className="secondary-action geo-explorer-advanced"
+                    type="button"
+                    onClick={() => setAdvancedMode(true)}
+                    aria-expanded={advancedMode}
+                    aria-controls="geo-advanced-workbench"
+                    aria-label="Geavanceerde werkbank"
+                    title="Geavanceerde werkbank"
+                  >
+                    <SlidersHorizontal aria-hidden="true" />
+                    <span>Geavanceerde werkbank</span>
+                  </button>
+                ) : null}
+              </div>
             </div>
 
+            {analysisMode === 'evolution' && temporalComparison ? (
+              <TemporalChangeControls comparison={temporalComparison} filter={temporalChangeFilter} onSelect={selectTemporalChangeFilter} />
+            ) : null}
             <div className={bboxSelectionMode ? 'geo-map-canvas geo-map-canvas-drawing' : 'geo-map-canvas'}>
               <GeoMap
+                projectId={selectedProjectId}
+                onAreaVisible={onSetAreaLayerVisible}
+                onAreaOpacity={onSetAreaLayerOpacity}
+                onDataVisible={onSetMapLayerVisible}
+                onDataOpacity={onSetMapLayerOpacity}
+                qaEvidenceData={analysisMode === 'current' && currentLens === 'Controle' ? qualityEvidenceGeoJson : null}
                 data={explorerMapFeatureCollection}
                 dataFillColor={activeThemeMapStyle.fill}
                 dataLineColor={activeThemeMapStyle.line}
                 areaData={areaFeatureCollection}
-                selectedFeature={selectedFeature}
+                selectedFeature={mapSelectedFeature}
                 selectionData={explorerSelectionFeatureCollection}
-                imageOverlays={activeImageOverlays}
+                selectionAreaOverlay={activeTheme.id === 'population' || activeTheme.id === 'marine_environment' || activeTheme.id === 'maritime_planning' || activeTheme.id === 'administrative'}
+                imageOverlays={visibleImageOverlays}
                 selectionBbox={mapSelectionBbox}
-                focusBbox={bboxesEqual(coordinateFocus, mapSelectionBbox) ? coordinateFocus : null}
+                focusBbox={objectFocus && explorerSelectionFeatureCollection?.features.includes(objectFocus.feature) ? objectFocus.bounds : bboxesEqual(coordinateFocus, mapSelectionBbox) ? coordinateFocus : null}
                 bboxSelectionMode={bboxSelectionMode}
                 visible={mapLayerVisible}
                 opacity={mapLayerOpacity}
                 areaVisible={areaLayerVisible}
                 areaOpacity={areaLayerOpacity}
-                fitDataOnChange={fitMapDataOnChange}
-                onFeatureSelect={onSelectMapFeature}
+                fitDataOnChange={analysisMode === 'current' && fitMapDataOnChange}
+                onFeatureSelect={feature => {
+                  onSelectMapFeature(feature)
+                  if (feature && analysisMode === 'current' && currentLens !== 'Controle') focusLens('Inzichten')
+                }}
                 onMapCoordinateSelect={handleMapCoordinateSelect}
                 onMapBboxPreview={handleMapBboxPreview}
                 onMapBboxSelect={handleMapBboxSelect}
-                onViewportChange={onMapViewportChange}
-              />
-              <LiveAnalysisJourney
-                selectionMode={bboxSelectionMode}
-                hasSelection={Boolean(mapSelectionBbox)}
-                sourceLoading={workspaceLoading || coverageLoading || officialMapProductsLoading}
-                sourceReady={selectedThemes.length > 0 && !workspaceLoading}
-                processing={liveJourneyProcessing}
-                validating={liveJourneyValidating}
-                hasResult={liveJourneyHasResult || themeEmptyResults.length > 0}
-                verified={liveJourneyVerified}
-                error={partialSourceFailure && liveJourneyError === themeResultsError ? null : liveJourneyError}
-                selectionLabel={mapSelectionBbox ? 'Begrensde kaartselectie' : selectedMapArea?.name ?? 'Nog geen gebied geselecteerd'}
-                sourceLabel={selectedThemes.length > 0 ? `${selectedThemes.length} gekozen` : 'Kies thema’s'}
-                statusMessage={partialSourceFailure
-                  ? `${analyzedThemeCount} van ${selectedThemes.length} thema’s uitgelezen`
-                  : liveJourneyStatus}
-                resultLabel={liveJourneyResultLabel}
+                onViewportChange={(viewport) => {
+                  trackMapViewport(viewport)
+                  onMapViewportChange(viewport)
+                }}
               />
               <div className="geo-map-legend" role="group" aria-label="Kaartlegende">
+                {analysisMode === 'current' && currentLens === 'Controle' && qualityEvidenceGeoJson && <>
+                  <span><i className="qa-evidence-swatch qa-evidence-swatch-match-candidate" />Kandidaat</span>
+                  <span><i className="qa-evidence-swatch qa-evidence-swatch-match-reference" />Referentie</span>
+                  <span><i className="qa-evidence-swatch qa-evidence-swatch-false-positive" />Onterecht</span>
+                  <span><i className="qa-evidence-swatch qa-evidence-swatch-false-negative" />Gemist</span>
+                </>}
                 {areaLayerVisible && areaFeatureCollection?.features.length ? <span><i className="geo-legend-area" /> Werkgebied</span> : null}
                 {mapSelectionBbox && <span><i className="geo-legend-bbox" /> Selectiekader</span>}
-                {isValueRampRasterSource(activeThemeDataset) && activeImageOverlays.length > 0 ? (
+                {thematicLegendClasses && visibleImageOverlays.length > 0 ? (
+                  <span className="geo-legend-classes" aria-label="Legende">
+                    {thematicLegendClasses.map((item) => (
+                      <span key={item.code}><i style={{ background: item.color }} />{item.label}</span>
+                    ))}
+                  </span>
+                ) : isValueRampRasterSource(activeThemeDataset) && !thematicLegendCategorical && visibleImageOverlays.length > 0 ? (
                   <span className="geo-legend-thematic">
                     <i className={`geo-legend-ramp geo-legend-ramp-${activeTheme.id}`} />
                     <small>{thematicLegendMin} → {thematicLegendMax}</small>
                   </span>
-                ) : activeImageOverlays.length > 0 ? (
+                ) : visibleImageOverlays.length > 0 ? (
                   <span>
-                    <i className="geo-legend-imagery" /> {activeImageOverlays[0].label}
-                    {activeImageOverlays.length > 1 ? ` · ${activeImageOverlays.length} gemeenten` : ''}
+                    <i className="geo-legend-imagery" /> {visibleImageOverlays[0].label}
+                    {visibleImageOverlays.length > 1 ? ` · ${visibleImageOverlays.length} gemeenten` : ''}
                   </span>
                 ) : null}
-                {analysisOverlayActive ? (
+                {analysisMode === 'current' && analysisOverlayActive ? (
                   <>
                     <span><i className="geo-legend-layer geo-legend-layer-buildings" /> AI-kandidaten</span>
                   </>
-                ) : analysisMode === 'evolution' && temporalComparison?.object_changes.available ? (
-                  <>
-                    <span><i className="geo-legend-added" /> Nieuw</span>
-                    <span><i className="geo-legend-removed" /> Verdwenen</span>
-                    <span><i className="geo-legend-modified" /> Gewijzigd</span>
-                  </>
                 ) : (
-                  mapLayerVisible && explorerMapFeatureCollection?.features.length
+                  currentLayerRelevant && mapLayerVisible && explorerMapFeatureCollection?.features.length
                     ? <span><i className={`geo-legend-layer geo-legend-layer-${activeTheme.id}`} /> {activeTheme.shortLabel}</span>
                     : null
                 )}
@@ -1121,7 +1331,7 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
               {bboxSelectionMode ? (
                 <div className="geo-draw-instruction" role="status">
                   <strong>Rechthoek tekenen</strong>
-                  <span>Houd de linkermuisknop ingedrukt, sleep over het gewenste gebied en laat los.</span>
+                  <span>Sleep over het gebied of klik twee hoeken aan. Esc om te stoppen.</span>
                 </div>
               ) : null}
               {viewportVectorEnabled && viewportVectorStatus ? (
@@ -1141,8 +1351,8 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
               aria-expanded={resultsPanelOpen}
               aria-label={resultsPanelOpen ? 'Sluit inzichten' : 'Open inzichten'}
               onClick={() => {
-                setResultsPanelOpen(!resultsPanelOpen)
-                if (!resultsPanelOpen) requestAnimationFrame(() => resultsHeadingRef.current?.focus())
+                if (resultsPanelOpen) setResultsPanelOpen(false)
+                else focusLens('Inzichten')
               }}
             >
               {resultsPanelOpen ? <ChevronRight aria-hidden="true" /> : <ChevronLeft aria-hidden="true" />}
@@ -1157,16 +1367,12 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
               aria-label="Gebiedsanalyse"
               aria-live="polite"
               aria-hidden={secondaryResultsContainer ? false : !resultsPanelOpen}
-              onKeyDown={(event) => {
-                if (secondaryResultsContainer || !resultsPanelOpen || event.key !== 'Escape' || event.defaultPrevented) return
-                setResultsPanelOpen(false)
-                mapButtonRef.current?.focus()
-              }}
             >
             <div className="geo-panel-heading">
               <div>
-                <h3 ref={resultsHeadingRef} tabIndex={-1}>Inzichten</h3>
-                <p>Resultaten van de gekozen analyses.</p>
+                <h3 ref={resultsHeadingRef} tabIndex={-1}>{currentLens}</h3>
+                {!secondaryResultsContainer && <button className="panel-mode" type="button" aria-pressed={wideResults}
+                  onClick={() => setWideResults(!wideResults)}>{wideResults ? 'Smaller' : 'Breder'}</button>}
               </div>
               {secondaryResultsContainer ? null : (
                 <ResultsPanelDismiss onClose={() => {
@@ -1176,14 +1382,48 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
               )}
             </div>
 
-            {!allThemesSelected && imageAnalysis}
+            {mapSelectionBbox && analysisMode === 'current' && activeSelectionResult && (
+              <div className="result-navigation" role="group" aria-label="Onderdelen van de analyse">
+                <button type="button" aria-pressed={currentLens === 'Inzichten'} onClick={() => focusLens('Inzichten')}>Overzicht</button>
+                {!!explorerSelectionFeatureCollection?.features.length && (
+                  <button type="button" onClick={() => {
+                    focusLens('Inzichten')
+                    requestAnimationFrame(() => {
+                      if (!objectsRef.current) return
+                      objectsRef.current.open = true
+                      objectsRef.current.querySelector('summary')?.focus()
+                      objectsRef.current.scrollIntoView({ block: 'nearest' })
+                    })
+                  }}>Objecten</button>
+                )}
+                <button type="button" aria-pressed={currentLens === 'Dekking'} onClick={() => focusLens('Dekking')}>Bronnen</button>
+                <button type="button" aria-pressed={currentLens === 'Controle'} onClick={() => focusLens('Controle')}>Kwaliteit</button>
+              </div>
+            )}
+            {currentLens !== 'Inzichten' && (
+              <button type="button" className="atlas-back" onClick={() => focusLens('Inzichten')}>Terug naar inzichten</button>
+            )}
+            {currentLens === 'Dekking' ? (
+              <CoverageLens coverage={currentCoverage?.project_id === selectedProjectId ? currentCoverage : null}
+                loading={coverageLoading} error={coverageError}
+                themes={analysisMode === 'evolution' || !selectedThemes.length ? [activeTheme] : selectedThemes}
+                hasSelection={Boolean(mapSelectionBbox)} />
+            ) : currentLens === 'Controle' ? <ReviewLens workspace={props} /> : <>
+                {selectedFeatureIsWorkArea ? null : selectedObject}
 
-            {!mapSelectionBbox ? (
+            {themeResultsLoading && (
+              <div className="geo-data-notice" role="status">
+                {retryAt ? <>De demo hervat automatisch om {new Date(retryAt).toLocaleTimeString('nl-BE')}. </> :
+                  managementLocked ? 'De demo verwerkt bronnen in stappen. Dit kan enkele minuten duren. ' : null}
+                <button type="button" className="secondary-action" onClick={clearThemeInsights}>Uitlezen stoppen</button>
+              </div>
+            )}
+            {!mapSelectionBbox && selectedMapFeature && analysisMode === 'current' ? null : !mapSelectionBbox ? (
               <div className="geo-results-empty">
                 <strong>Nog geen gebied geselecteerd</strong>
                 <p>Teken een rechthoek, kies thema’s en start daarna de analyse.</p>
               </div>
-            ) : (mapSelectionLoading || themeResultsLoading || temporalComparisonLoading) && (!allThemesSelected || themeResults.length === 0) ? (
+            ) : (mapSelectionLoading || themeResultsLoading || temporalComparisonLoading) && (themeResults.length === 0 && themeEmptyResults.length === 0 && themeFailures.length === 0) ? (
               <div className="geo-results-loading" role="status">
                 <span />
                 <strong>De gekozen bronnen worden begrensd geladen en geanalyseerd…</strong>
@@ -1207,7 +1447,7 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                   Opnieuw proberen
                 </button>
               </div>
-            ) : analysisMode === 'current' && themeInsights.length === 0 && !mapSelectionResult && mapAnalysisDurationMs === null ? (
+            ) : analysisMode === 'current' && themeInsights.length === 0 && !themeResultsLoading && !mapSelectionResult && mapAnalysisDurationMs === null ? (
               <div className="geo-results-empty">
                 <strong>Nog niet geanalyseerd</strong>
                 <p>Kies één of meer thema’s en gebruik “Analyseer selectie”.</p>
@@ -1217,6 +1457,7 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                 {analysisMode === 'evolution' ? (
                   temporalComparison ? (
                     <>
+                      <TemporalSnapshotEvidence comparison={temporalComparison} />
                       <div className="geo-primary-metrics geo-temporal-metrics">
                         <div>
                           <span>{formatObservationDate(temporalComparison.earlier.observed_at)}</span>
@@ -1272,13 +1513,6 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                             ))}
                         </div>
                       ) : null}
-                      {temporalComparison.object_changes.available ? (
-                        <div className="geo-change-counts" aria-label="Objectwijzigingen">
-                          <span><strong>{temporalComparison.object_changes.added_count ?? 0}</strong> nieuw</span>
-                          <span><strong>{temporalComparison.object_changes.removed_count ?? 0}</strong> verdwenen</span>
-                          <span><strong>{temporalComparison.object_changes.modified_count ?? 0}</strong> gewijzigd</span>
-                        </div>
-                      ) : null}
                       {temporalComparison.warnings.map((warning) => (
                         <p className="geo-data-notice" key={warning}>{warning}</p>
                       ))}
@@ -1286,7 +1520,7 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                   ) : (
                     <div className="geo-results-empty">
                       <strong>Klaar om te vergelijken</strong>
-                      <p>Kies twee meetmomenten en gebruik “Vergelijk periode”. Bij een nieuwe rechthoek wordt de vergelijking automatisch herhaald.</p>
+                      <p>Kies twee meetmomenten en gebruik “Vergelijk periode”. Gebruik die knop opnieuw na het tekenen van een nieuwe rechthoek.</p>
                     </div>
                   )
                 ) : (
@@ -1297,22 +1531,38 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                       De brongebieden voor deze rechthoek konden niet worden bepaald. Start de analyse opnieuw om de dekking te controleren.
                     </p>}
                     {officialMapProductsError && <p className="geo-data-notice" role="alert">{officialMapProductsError}</p>}
+                    {(activeResultDataset?.source_name === 'fixture' || activeResultDataset?.source === 'fixture' ||
+                      themeResults.some(({ dataset }) => (dataset.source_name ?? dataset.source) === 'fixture')) && (
+                      <div className="sample-warning" role="note"><strong>Testgegevens</strong> De voorbeeldobjecten geven de werkelijke situatie niet weer.</div>
+                    )}
+                    {activeResultDataset && activeSelectionResult && !allThemesSelected && <small className="geo-result-source">Bron · {getDatasetSourceDisplayName(activeResultDataset)}</small>}
                     <div className="geo-primary-metrics">
-                      <div>
-                        <span>Oppervlakte selectie</span>
-                        <strong>{formatArea(selectedAreaSquareMetres)}</strong>
-                      </div>
-                      {allThemesSelected ? <div>
+                      {allThemesSelected ? <div className="geo-lead-metric geo-zone-names">
                         <span>Brongebieden</span>
                         <strong>{currentCoverage ? currentCoverage.intersected_zones.map(coverageZoneLabel).join(', ') || 'Buiten de dekking' : 'Onbekend'}</strong>
-                      </div> : <div>
+                      </div> : <div className="geo-lead-metric">
                         <span>{activeScopedResultZone ? activeMetricLabel + ' · ' + coverageZoneLabel(activeScopedResultZone) : activeMetricLabel}</span>
                         <strong>{activeSelectionResult ? resultMetricLabel(activeSelectionResult) : 'Geen resultaat'}</strong>
+                        {activeSelectionResult?.summary?.is_estimate && <small>Schatting</small>}
+                        {activeSelectionResult?.summary?.metric_unit === 'ha' && <small>
+                          ≈ {(activeSelectionResult.summary.metric_value * 10000).toLocaleString('nl-BE', { maximumFractionDigits: 0 })} m²
+                        </small>}
+                        {coverageShare === null ? null : (
+                          <span
+                            className="geo-coverage-share"
+                            style={{ '--theme-fill': activeThemeMapStyle.fill, '--share': `${coverageShare}%` } as CSSProperties}
+                            aria-hidden="true"
+                          />
+                        )}
                       </div>}
                       {!allThemesSelected && !activeScopedLayers && activeSecondaryMetric && activeResultDataset?.source_name !== 'brussels_water_atlas_profiles' ? <div>
                         <span>{activeSecondaryLabel}</span>
                         <strong>{activeSecondaryMetric}</strong>
                       </div> : null}
+                      <div>
+                        <span>Oppervlakte selectie</span>
+                        <strong>{formatArea(selectedAreaSquareMetres)}</strong>
+                      </div>
                     </div>
 
                     {!allThemesSelected && activeSupportingMetrics.length > 0 ? (
@@ -1326,26 +1576,35 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                       </div>
                     ) : null}
 
+                    {themeResults.length > 1 && !!selectedAreaSquareMetres && (
+                      <AreaComparison rows={themeResults.flatMap(({ theme, result, dataset }) => {
+                        const summary = result.summary
+                        if (!summary || summary.metric_unit !== 'ha' || summary.metric_value < 0) return []
+                        return [{ id: dataset.id, label: [theme.label, getDatasetSourceDisplayName(dataset)].join(' · '), area: summary.metric_value, color: DATA_THEME_MAP_STYLES[theme.id].fill }]
+                      })} squareMetres={selectedAreaSquareMetres} />
+                    )}
                     <div className="geo-theme-results">
                       <div className="geo-results-title-row">
                         <h4>{allThemesSelected ? 'Alle thema’s' : 'Gekozen thema’s'}</h4>
-                        <span>{analyzedThemeCount}/{selectedThemes.length} uitgelezen</span>
+                        <span>{analyzedThemeCount} van {selectedThemes.length} met uitkomst</span>
                       </div>
                       <AnalysisResultGroups bulk={allThemesSelected} key={JSON.stringify([mapSelectionBbox, allThemesSelected])}
                         rows={selectedThemes.flatMap<AnalysisRow>((theme) => {
-                        const scopedLayers = allThemesSelected ? undefined : scopedLayersByTheme[theme.id]
+                        const scopedLayers = allThemesSelected || themeResults.some(entry => entry.theme.id === theme.id)
+                          || themeFailures.some(entry => entry.themeId === theme.id) || themeEmptyResults.some(entry => entry.themeId === theme.id)
+                          ? undefined : scopedLayersByTheme[theme.id]
                         const failures = themeFailures.filter((failure) => failure.themeId === theme.id)
                         const emptyResults = themeEmptyResults.filter((item) => item.themeId === theme.id)
-                        const limitations = allThemesSelected ? currentCoverage?.items.filter((item) => (
+                        const limitations = currentCoverage?.items.filter((item) => (
                           item.theme === COVERAGE_THEME_BY_MAP_THEME[theme.id] && item.status !== 'operational'
-                        )) : undefined
+                        ))
                         if (scopedLayers) {
                           return displayedScopedZones.map((zone) => {
                             const layer = scopedLayers.find((item) => scopedVectorZone(item) === zone)
                             const measurement = themeResults.find((item) => item.dataset.id === layer?.id)
                             return resultRow(measurement ? 'measured' : 'gap', (
                               <div className="geo-theme-result-row" key={theme.id + ':' + zone}>
-                                <span className={`geo-theme-symbol geo-theme-symbol-${theme.id}`} aria-hidden="true" />
+                                <span className="geo-theme-symbol" style={{ background: DATA_THEME_MAP_STYLES[theme.id].fill }} aria-hidden="true" />
                                 <span>
                                   <strong>{theme.label} · {coverageZoneLabel(zone)}</strong>
                                   <small>{layer ? getDatasetSourceDisplayName(layer) : 'Gepubliceerde kaartlaag ontbreekt'}</small>
@@ -1372,13 +1631,16 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                           const zone = item && (scopedVectorZone(item.dataset)
                             ?? (Array.isArray(nativeZones) && nativeZones.length === 1 ? String(nativeZones[0]) : null))
                           const unavailableAtScale = !themeSupportsCurrentSelection
-                          return resultRow(item ? 'measured' : themeResultsLoading ? 'pending' : 'gap', (
+                          const marineAdministration = marineOnly && theme.id === 'administrative'
+                          const outsideTheme = marineAdministration || limitations?.length && limitations.length === currentCoverage?.intersected_zones.length && limitations.every(limit => limit.status === 'unsupported')
+                          return resultRow(item ? 'measured' : outsideTheme ? 'unsupported' : themeResultsLoading ? 'pending' : 'gap', (
                             <div className="geo-theme-result-row" key={`${theme.id}:${resultDataset?.id ?? index}`}>
-                              <span className={`geo-theme-symbol geo-theme-symbol-${theme.id}`} aria-hidden="true" />
+                              <span className="geo-theme-symbol" style={{ background: DATA_THEME_MAP_STYLES[theme.id].fill }} aria-hidden="true" />
                               <span>
                                 <strong>{zone ? theme.label + ' · ' + coverageZoneLabel(zone) : theme.label}</strong>
                                 <small>
-                                  {themeResultsLoading && !item
+                                  {marineAdministration && !item ? 'Geen gemeenten op zee. Raadpleeg Mariene rapportagezones voor de zonegrenzen.'
+                                    : outsideTheme && !item ? 'Geen ondersteunde bron in deze zones' : themeResultsLoading && !item
                                     ? 'De bronnen worden gecontroleerd'
                                     : resultDataset
                                     ? getDatasetSourceDisplayName(resultDataset)
@@ -1391,24 +1653,42 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                                 ))}
                               </span>
                               <span className="geo-theme-result-value">
-                                <b>{item ? resultMetricLabel(item.result) : themeResultsLoading ? 'Nog geen meting' : 'Geen meting'}</b>
+                                <b>{item ? resultMetricLabel(item.result) : outsideTheme ? 'Niet ondersteund' : themeResultsLoading ? 'Nog geen meting' : 'Geen meting'}</b>
                                 {item?.result.summary ? <small>{item.result.summary.metric_label}</small> : null}
                               </span>
                               {item && <ThemeMeasurementDetails dataset={item.dataset} result={item.result} />}
                             </div>
                           ))
                         })
-                        const additionalGaps = !themeResultsLoading && (items.length || emptyResults.length || failures.length) && limitations?.length
+                        const gaps = limitations?.filter(limit => {
+                          if (!items.length && !emptyResults.length) return false
+                          // A marine window is acquired once for the full selection, including overlapping legal zones.
+                          if (limit.status === 'partial' && !limit.materialized_dataset_ids.length
+                            && limit.source_names.includes('emodnet_bathymetry')
+                            && items.some(({ dataset }) => dataset.source_name === 'emodnet_bathymetry')) return false
+                          // Coverage is resolved before the analysis; a layer fetched for this
+                          // selection since then covers what the registry still calls partial.
+                          if (limit.status === 'partial' && mapSelectionBbox && items.some(({ dataset }) =>
+                            datasetCoverageZones(dataset).includes(limit.zone)
+                              && datasetExtentCoversSelection(dataset, mapSelectionBbox))) return false
+                          if (limit.status !== 'partial' || limit.materialized_dataset_ids.length) return true
+                          if (currentCoverage?.intersected_zones.length === 1) return false
+                          return !items.some(({ dataset }) => {
+                            const zones = dataset.source_metadata?.['coverage_zones']
+                            return scopedVectorZone(dataset) === limit.zone || (Array.isArray(zones) && zones.length === 1 && zones[0] === limit.zone)
+                          })
+                        })
+                        const additionalGaps = !themeResultsLoading && (items.length || emptyResults.length || failures.length) && gaps?.length
                           ? [resultRow('gap', <div className="geo-theme-result-row" key={theme.id + ':coverage'}>
-                            <span className={`geo-theme-symbol geo-theme-symbol-${theme.id}`} aria-hidden="true" />
-                            <span><strong>{theme.label}</strong>{limitations.map((item) => (
+                            <span className="geo-theme-symbol" style={{ background: DATA_THEME_MAP_STYLES[theme.id].fill }} aria-hidden="true" />
+                            <span><strong>{theme.label}</strong>{gaps.map((item) => (
                               <small key={item.zone}>{coverageZoneLabel(item.zone)} · {coverageStatusLabel(item)}</small>
                             ))}</span>
                             <span className="geo-theme-result-value">Brondekking</span>
                           </div>)] : []
                         const emptyRows = emptyResults.map(({ proofs }) => resultRow('empty', (
                           <div className="geo-theme-result-row" key={proofs[0].jobId}>
-                            <span className={`geo-theme-symbol geo-theme-symbol-${theme.id}`} aria-hidden="true" />
+                            <span className="geo-theme-symbol" style={{ background: DATA_THEME_MAP_STYLES[theme.id].fill }} aria-hidden="true" />
                             <span><strong>{theme.label}</strong><small>{proofs[0].name} · {proofs[0].version}</small></span>
                             <span className="geo-theme-result-value"><b>0 objecten</b></span>
                             <details className="geo-measurement-details">
@@ -1422,11 +1702,11 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                             </details>
                           </div>
                         )))
-                        return [...measuredRows, ...emptyRows, ...additionalGaps, ...failures.map((failure, index) => resultRow('failed', (
+                        return [...measuredRows, ...emptyRows, ...additionalGaps, ...failures.map((failure, index) => resultRow(isSourceFailure(failure) ? 'failed' : 'gap', (
                           <div className="geo-theme-result-row" key={`${theme.id}:failure:${index}`}>
-                            <span className={`geo-theme-symbol geo-theme-symbol-${theme.id}`} aria-hidden="true" />
+                            <span className="geo-theme-symbol" style={{ background: DATA_THEME_MAP_STYLES[theme.id].fill }} aria-hidden="true" />
                             <span><strong>{theme.label}</strong><small>{failure.dataset} · {failure.reason}</small></span>
-                            <span className="geo-theme-result-value"><b>Bronfout</b></span>
+                            <span className="geo-theme-result-value"><b>{failure.noProfiles ? 'Geen profiel' : failure.tooSmall ? 'Te klein' : failure.noData ? 'Geen brondata' : 'Bronfout'}</b></span>
                           </div>
                         )))]
                       })} />
@@ -1460,9 +1740,23 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                 {analysisMode === 'current' && activeSelectionResult?.summary?.selection_edge_warning ? (
                   <p className="geo-data-notice">{activeSelectionResult.summary.selection_edge_warning}</p>
                 ) : null}
-                {analysisMode === 'current' && activeSelectionResult?.summary?.warning ? (
+                {analysisMode === 'current' && activeSelectionResult?.summary?.warning && activeSelectionResult.summary.warning !== activeSelectionResult.summary.selection_edge_warning ? (
                   <p className="geo-data-notice">{activeSelectionResult.summary.warning}</p>
                 ) : null}
+                {analysisMode === 'current' && !!explorerSelectionFeatureCollection?.features.length && (
+                  <details ref={objectsRef} className="geo-result-details">
+                    <summary>Objecten op de kaart ({explorerSelectionFeatureCollection.features.length})</summary>
+                    <div className="result-objects">
+                      {explorerSelectionFeatureCollection.features.map((feature, index) => (
+                        <button className="secondary-action" key={index} type="button" onClick={() => {
+                          const bounds = getFeatureBBox(feature)
+                          onSelectMapFeature(feature)
+                          if (bounds) setObjectFocus({ feature, bounds })
+                        }}>Zoom naar object {index + 1}</button>
+                      ))}
+                    </div>
+                  </details>
+                )}
                 {analysisMode === 'current' && selectedResultProperties.length > 0 && activeResultDataset?.source_name !== 'brussels_water_atlas_profiles' ? (
                   <details className="geo-result-details">
                     <summary>Kenmerken van de gevonden objecten</summary>
@@ -1475,17 +1769,6 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                       ))}
                     </dl>
                   </details>
-                ) : null}
-
-                {analysisMode === 'current' && selectedMapFeature ? (
-                  <div className="geo-selected-feature">
-                    <span>Geselecteerd object</span>
-                    <strong>{String(selectedMapFeature.properties?.['idprofil'] ?? selectedMapFeature.properties?.['name'] ?? selectedMapFeature.properties?.['source_feature_id'] ?? selectedMapFeature.id ?? 'Object')}</strong>
-                    {selectedMapFeature.properties?.['source_name'] === 'brussels_water_atlas_profiles' ? (
-                      <BrusselsProfileDetails properties={selectedMapFeature.properties} />
-                    ) : null}
-                    <small>Klik elders op de kaart om een ander object uit te lezen.</small>
-                  </div>
                 ) : null}
 
                 {analysisMode === 'current' ? (
@@ -1505,7 +1788,7 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                   </div>
                 ) : null}
 
-                {activeSelectionResult || temporalComparison ? (
+                {(analysisMode === 'evolution' ? temporalComparison : activeSelectionResult) ? (
                   readOnly ? (
                     <div className="geo-result-next-actions geo-result-next-actions-readonly" aria-label="Gastresultaat">
                       <span>
@@ -1534,6 +1817,8 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
                 ) : null}
               </>
             )}
+            {selectedFeatureIsWorkArea ? selectedObject : null}
+            {!allThemesSelected && imageAnalysis}
             {mapAnalysisDurationMs !== null ? (
               <p
                 className={exceedsPerformanceBudget(mapAnalysisDurationMs, MAP_ANALYSIS_BUDGET_MS)
@@ -1551,10 +1836,26 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
               <summary>Extra beeldanalyse</summary>
               {imageAnalysis}
             </details>}
+            </>}
             </aside>
           </SecondaryDisplayTarget>
         </div>
 
+        <LiveAnalysisJourney
+          selectionMode={bboxSelectionMode}
+          hasSelection={Boolean(mapSelectionBbox)}
+          {...journeySources}
+          processing={liveJourneyProcessing}
+          validating={liveJourneyValidating}
+          hasResult={liveJourneyHasResult || (analysisMode === 'current' && themeEmptyResults.length > 0)}
+          verified={liveJourneyVerified}
+          error={mapSelectionQaError ?? (partialSourceFailure && liveJourneyError === themeResultsError ? null : liveJourneyError)}
+          selectionLabel={mapSelectionBbox ? 'Begrensde kaartselectie' : selectedMapArea?.name ?? 'Nog geen gebied geselecteerd'}
+          statusMessage={partialSourceFailure
+            ? `${analyzedThemeCount} van ${selectedThemes.length} thema’s uitgelezen`
+            : liveJourneyStatus}
+          resultLabel={liveJourneyResultLabel}
+        />
         <footer className="geo-explorer-footer">
           <span><strong>Werkgebied:</strong> {selectedMapArea?.name ?? 'Geen werkgebied geselecteerd'}</span>
           <span>
@@ -1574,4 +1875,44 @@ export function MapExplorerView({ props, view }: MapExplorerViewProps): JSX.Elem
         </footer>
       </section>
     )
+}
+
+export function ProductZoneCoverageStatus({ sourceZoneCoverage, outsideSupportedScope }: { sourceZoneCoverage: ReturnType<typeof productZoneCoverage> | null; outsideSupportedScope?: boolean }) {
+  return sourceZoneCoverage ? (
+    <small role="status">
+      {sourceZoneCoverage.status === 'full' ? 'Alle bevestigde bronzones ondersteund'
+        : sourceZoneCoverage.status === 'partial' ? 'Gedeeltelijke bronzonedekking'
+          : sourceZoneCoverage.status === 'outside' ? 'Geen overlap met bronzones'
+            : 'Bronzonedekking niet bevestigd'}
+      {sourceZoneCoverage.missing.length ? ` · Niet ondersteund: ${sourceZoneCoverage.missing.map(coverageZoneLabel).join(', ')}` : ''}
+      {sourceZoneCoverage.status === 'partial' && outsideSupportedScope
+        ? ' · De selectie loopt buiten het ondersteunde gebied.' : ''}
+    </small>
+  ) : null
+}
+
+function themeGroup({ id }: DataTheme): string {
+  if (['buildings', 'parcels', 'land_cover', 'space_occupation', 'open_space'].includes(id)) return 'Ruimte en bebouwing'
+  if (['forest', 'nature_value', 'agriculture'].includes(id)) return 'Natuur en landbouw'
+  if (['water', 'bathymetry', 'flood_hazard', 'maritime_planning', 'marine_environment'].includes(id)) return 'Water en Noordzee'
+  if (['soil', 'elevation'].includes(id)) return 'Bodem en reliëf'
+  if (['accessibility', 'services', 'roads'].includes(id)) return 'Mobiliteit en diensten'
+  return 'Gebieden en bevolking'
+}
+
+function AreaComparison({rows, squareMetres}: {
+  rows: {id: string, label: string, area: number, color: string}[]
+  squareMetres: number
+}) {
+  if (rows.length < 2) return null
+  return <figure className="area-comparison">
+    <figcaption>Oppervlakte per laag</figcaption>
+    {rows.map(({id, label, area, color}, index) => (
+      <div key={id + index}>
+        {label} · {area.toLocaleString('nl-BE', {maximumFractionDigits: 2})} ha
+        <meter aria-label={label} min={0} max={Math.max(squareMetres / 10000, ...rows.map(row => row.area))} value={area} style={{ '--bar': color } as CSSProperties} />
+      </div>
+    ))}
+    <small>De lagen kunnen elkaar overlappen.</small>
+  </figure>
 }

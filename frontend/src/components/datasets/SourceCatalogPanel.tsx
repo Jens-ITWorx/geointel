@@ -1,3 +1,4 @@
+import '../workspace-tools.css'
 import { useState } from 'react'
 import { datasetsApi } from '../../services/api'
 import type { BathymetrySourceProbeRead, DatasetCreateResponse } from '../../types'
@@ -81,10 +82,14 @@ export function SourceCatalogPanel({
   projectId,
   loading = false,
 }: SourceCatalogPanelProps): JSX.Element {
+  const [query, setQuery] = useState('')
   const [mdkProbe, setMdkProbe] = useState<BathymetrySourceProbeRead | null>(null)
   const [mdkProbeLoading, setMdkProbeLoading] = useState(false)
   const [mdkProbeError, setMdkProbeError] = useState<string | null>(null)
   const ready = datasets.filter((dataset) => dataset.status === 'ready')
+  const matches = ready.filter(dataset =>
+    [getDatasetSourceDisplayName(dataset), dataset.name, dataset.observed_at, THEME_LABELS[datasetTheme(dataset) ?? '']]
+      .join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
   const waterinfoDatasets = ready.filter((dataset) => dataset.source_name === 'waterinfo')
   const historicalOrthophotos = ready.filter(
     (dataset) =>
@@ -199,20 +204,37 @@ export function SourceCatalogPanel({
         <div>
           <span className="section-kicker">Broninventaris</span>
           <h2>Welke vragen kan GeoIntel beantwoorden?</h2>
-          <p className="muted">Zes domeinen vormen samen het platform. Alleen werkelijk ingeladen bronnen krijgen de status operationeel; de rest blijft een transparante aansluitplanning.</p>
+          <p className="muted">Zes domeinen vormen samen het platform. Bekijk de ingeladen bronnen. Controleer op de kaart of ze jouw gebied dekken.</p>
         </div>
-        <span className="status-badge status-badge-ready">{availableSources.length} officiële bronnen operationeel</span>
+        <span className={availableSources.length ? 'status-badge status-badge-ready' : 'status-badge'}>{availableSources.length} {availableSources.length === 1 ? 'officiële bron' : 'officiële bronnen'} operationeel</span>
       </div>
 
-      <div className="source-domain-grid" aria-label="Platformbrede brondomeinen">
+      <div className="source-browser">
+        <label>Ingeladen gegevens zoeken
+          <input type="search" placeholder="Bron, thema of meetjaar" value={query} onChange={event => setQuery(event.target.value)} />
+        </label>
+        <span role="status">{matches.length} van {ready.length} gegevenssets</span>
+        <a href="#map">Dekking op de kaart bekijken</a>
+        <div className="source-browser-list">
+          {matches.map(dataset => (
+            <details key={dataset.id}>
+              <summary>{getDatasetSourceDisplayName(dataset)} · {dataset.name} · {dataset.observed_at?.slice(0, 10) ?? 'Meetdatum onbekend'}</summary>
+              <p>{THEME_LABELS[datasetTheme(dataset) ?? ''] ?? 'Thema onbekend'} · {dataset.crs ?? 'Coördinatenstelsel onbekend'} · Versie {dataset.source_version ?? 'onbekend'}</p>
+              <p>Ingeladen op {dataset.imported_at?.slice(0, 10) ?? 'onbekende datum'}</p>
+            </details>
+          ))}
+          {!matches.length && <p>{ready.length ? 'Geen resultaten. Probeer een ander thema of jaar.' : 'Nog geen gegevens ingeladen.'}</p>}
+        </div>
+      </div>
+      <div className="source-domain-grid"  aria-label="Platformbrede brondomeinen">
         {domains.map((domain) => (
           <article className="source-domain-card" key={domain.key}>
             <div>
               <strong>{domain.label}</strong>
               <span>{domain.loadedCount} van {domain.sourceCount} bronnen operationeel</span>
             </div>
-            <b className={domain.loadedCount > 0 ? 'source-status-operational' : 'source-status-planned'}>
-              {domain.loadedCount > 0 ? 'Operationeel' : 'Aansluiting nodig'}
+            <b className={domain.loadedCount === domain.sourceCount && domain.loadedCount > 0 ? 'source-status-operational' : 'source-status-planned'}>
+              {!domain.loadedCount ? 'Niet beschikbaar' : domain.loadedCount === domain.sourceCount ? 'Volledig ingeladen' : 'Deels ingeladen'}
             </b>
             <p>{domain.question}</p>
             <small>

@@ -317,6 +317,59 @@ def test_orthophoto_request_rejects_unsafe_selection_sizes(side_m: float, expect
     assert exc_info.value.code == expected_code
 
 
+
+@pytest.mark.parametrize("validity", ["empty", "partial", "black"])
+def test_unclipped_acquisition_requires_valid_pixels(tmp_path, monkeypatch, validity) -> None:
+    from app.services.orthophoto_acquisition_service import DatasetService
+
+    project = Project(id=uuid4(), name="Study")
+    db = FakeSession({(Project, project.id): project})
+    payload = _selection_payload()
+    settings = Settings(_env_file=None, storage_root=str(tmp_path), orthophoto_resolution_m=1.0)
+    prepared = OrthophotoAcquisitionService._prepared_request(payload, settings)
+    width, height = prepared["width"], prepared["height"]
+    mask = np.zeros((height, width), dtype="uint8")
+    if validity == "partial":
+        mask[:, : width // 2] = 255
+    elif validity == "black":
+        mask[:, :] = 255
+    with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True), MemoryFile() as memory:
+        with memory.open(
+            driver="GTiff", width=width, height=height, count=3, dtype="uint8",
+            transform=from_origin(170000, 200000, 1, 1),
+        ) as raster:
+            raster.write(np.zeros((3, height, width), dtype="uint8"))
+            raster.write_mask(mask)
+        content = memory.read()
+
+    imported = []
+    original = DatasetService.import_raster_bytes
+
+    def track_import(*args, **kwargs):
+        imported.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(DatasetService, "import_raster_bytes", staticmethod(track_import))
+
+    def acquire():
+        return OrthophotoAcquisitionService.acquire(
+            db, project.id, payload, settings=settings,
+            opener=lambda *_args, **_kwargs: FakeImageResponse(content),
+        )
+
+    if validity == "empty":
+        with pytest.raises(AppError) as error:
+            acquire()
+        assert error.value.code == "ORTHOPHOTO_NO_VALID_PIXELS"
+        assert not imported
+    else:
+        acquire()
+        assert imported == [True]
+        dataset = next(row for row in db.added if isinstance(row, Dataset))
+        with rasterio.open(dataset.storage_path) as source:
+            np.testing.assert_array_equal(source.dataset_mask(), mask)
+
+
 def test_cross_border_orthophoto_persists_only_valid_region_pixels(tmp_path) -> None:
     project = Project(id=uuid4(), name="Study")
     national = Project(id=uuid4(), name=NATIONAL_COVERAGE_PROJECT, status="active")

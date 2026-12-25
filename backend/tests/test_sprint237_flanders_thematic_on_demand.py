@@ -1,4 +1,3 @@
-import re
 from pathlib import Path
 from tests.frontend_contract import assert_wired, read_map_workspace, read_feature
 
@@ -40,7 +39,8 @@ def test_selection_reads_and_bounded_acquires_all_relevant_themes() -> None:
     assert "loadSelectedThemeResult" in workspace
     assert "? onDemandProductsForZones(resolvedZones)" in workspace
     assert ".filter((product) => product.theme === activeThemeId)" not in workspace
-    assert "for (const theme of selectedThemes)" in workspace
+    assert "const requested = includeAll ? DATA_THEMES : selectedThemes" in workspace
+    assert "for (const theme of requested)" in workspace
     assert "const distinctSources = new Map(availableThemes.map(" in workspace
     assert "loadThemeInsights(bbox, [...distinctSources.values()], areaId)" in workspace
     assert "!regionalPartitionedThemeActive && !onDemandThemeActive" in workspace
@@ -50,8 +50,13 @@ def test_selection_reads_and_bounded_acquires_all_relevant_themes() -> None:
     assert "await onDatasetsChanged()" in selection_hook
     assert "settleWithConcurrency(" in selection_hook
     assert "const queryIndexes = queries.map(" in selection_hook
-    assert re.search(r"settleWithConcurrency\(\s*uniqueQueries,\s*3,", selection_hook)
-    assert "queryIndexes.map((index) => uniqueResults[index])" in selection_hook
+    assert "queryConcurrency = 3" in selection_hook
+    # Reads stay bounded by the query concurrency; waiting for a server
+    # acquisition does not hold a read slot.
+    assert "const readSlot = createConcurrencyLimit(queryConcurrency)" in selection_hook
+    assert "readSlot(() => readQuery(query, requestIndex, serverOperation))" in selection_hook
+    assert "completed.set(index, outcome)" in selection_hook
+    assert "completed.get(queryIndexes[index])" in selection_hook
 
 
 def test_regional_on_demand_sources_require_a_bounded_drawn_selection() -> None:

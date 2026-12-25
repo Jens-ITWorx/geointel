@@ -65,7 +65,7 @@ def create_project(payload: ProjectCreate, db: Session = Depends(get_db)):
 def get_project(project_id: UUID, db: Session = Depends(get_db)):
     project = ProjectService.get_project(db, project_id)
     if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+        raise HTTPException(status_code=404, detail="Project niet gevonden.")
     return envelope(ProjectRead.model_validate(project).model_dump())
 
 
@@ -73,7 +73,7 @@ def get_project(project_id: UUID, db: Session = Depends(get_db)):
 def update_project(project_id: UUID, payload: ProjectUpdate, db: Session = Depends(get_db)):
     project = ProjectService.update_project(db, project_id, payload)
     if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+        raise HTTPException(status_code=404, detail="Project niet gevonden.")
     return envelope(ProjectRead.model_validate(project).model_dump())
 
 
@@ -84,5 +84,5 @@ def update_project(project_id: UUID, payload: ProjectUpdate, db: Session = Depen
 )
 def delete_project(project_id: UUID, db: Session = Depends(get_db)):
     if not ProjectService.delete_project(db, project_id):
-        raise HTTPException(status_code=404, detail="Project not found")
+        raise HTTPException(status_code=404, detail="Project niet gevonden.")
     return envelope({"deleted": True})

@@ -24,9 +24,10 @@ import json
 import re
 
 from pyproj import CRS
-from shapely.geometry import shape
 from shapely.geometry.base import BaseGeometry
 from shapely.strtree import STRtree
+
+from app.services.geojson_service import geometry_of
 
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -1543,7 +1544,7 @@ def _coerce_geometry(value: BaseGeometry | Mapping[str, Any], index: int, issues
     if isinstance(value, BaseGeometry):
         return value
     try:
-        return shape(value)
+        return geometry_of(value)
     except Exception:
         _issue(
             issues,
@@ -1573,7 +1574,7 @@ def _geometry_bounds(
             geometry = record.geometry
         else:
             try:
-                geometry = shape(record.geometry)
+                geometry = geometry_of(record.geometry)
             except Exception:
                 unparseable_indexes.append(index)
                 continue

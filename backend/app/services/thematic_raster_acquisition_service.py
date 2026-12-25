@@ -17,7 +17,6 @@ from uuid import UUID
 from geoalchemy2.shape import to_shape
 from pyproj import Transformer
 from shapely.geometry import box, mapping
-from shapely.ops import transform as shapely_transform
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
@@ -29,6 +28,19 @@ from app.schemas.thematic_raster import (
     ThematicRasterProductRead,
 )
 from app.services.dataset_service import DatasetService
+from app.utils.geometry import project_selection
+
+
+# Original GeoTIFFs from the six product catalogues below, before any processing.
+REFERENCE_DIR = "reference/mercatornet-20261219"
+REFERENCE_SHA256 = {
+    "lu_knptw_ha_2022_v3": "1f096bee13edd570515ac78a672e5fce4e67fac2c780774f518b86068bc96ca2",
+    "lu_landgebruik_vlaa_2025_v3": "348e4d42b4730dc73cff057870fd761813f4e2ea5cdc28f4e3c0d83d20e34ab9",
+    "lu_openruimte_vlaa_2022_v3": "36d8f477b87b89297d95f66a72c55e247592abc1a68a914f5e4423fe716ef352",
+    "lu_ruibes_vlaa_2025_v3": "c8399ed8f38e38702cc3aa03724de82383adbb8b4b51fca985c2b2795266200f",
+    "lu_totvznv_ha_2022_v3": "7d2f810d6d138892d5b44eefd1c557abc62edcaf29393a9515da2ff31ed15b82",
+    "ni_inw_ha_vlaa_2019": "21a999ac47f845a46ead69b32e18fc65cf92779bfe7c2440463d91277b84b7e1",
+}
 
 
 @dataclass(frozen=True)
@@ -60,6 +72,9 @@ class ThematicRasterAcquisitionService:
     WCS_REQUEST_INTERVAL_SECONDS = 0.5
     WCS_FETCH_ATTEMPTS = 3
     WCS_RETRY_DELAY_SECONDS = 1.0
+    # Small synchronous selections should fail before the public gateway does.
+    # Regional jobs can take much longer and retain their configured timeout.
+    WCS_SMALL_REQUEST_TIMEOUT_SECONDS = 15
     ATTRIBUTION = "Bron: Departement Omgeving, MercatorNet"
     LICENSE_NOTE = "Publieke GDI-Vlaanderen bron; bronvermelding en productspecifieke gebruiksvoorwaarden blijven van toepassing."
 
@@ -259,7 +274,7 @@ class ThematicRasterAcquisitionService:
         if width_m < settings.thematic_raster_min_side_m or height_m < settings.thematic_raster_min_side_m:
             raise AppError(
                 code="THEMATIC_RASTER_SELECTION_TOO_SMALL",
-                message=f"Select an area of at least {settings.thematic_raster_min_side_m:g} by {settings.thematic_raster_min_side_m:g} metres",
+                message=f"Kies voor deze bron een gebied van minstens {settings.thematic_raster_min_side_m:g} bij {settings.thematic_raster_min_side_m:g} meter.",
                 status_code=422,
             )
         if width_m > settings.thematic_raster_max_side_m or height_m > settings.thematic_raster_max_side_m:
@@ -331,13 +346,13 @@ class ThematicRasterAcquisitionService:
     @staticmethod
     def _scope_geometry(db, project_id: UUID, area_id: UUID | None, bbox_epsg4326: list[float]):
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         selection = box(*bbox_epsg4326)
         if area_id is None:
             return selection
         area = db.get(Area, area_id)
         if not area:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         if area.project_id != project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
         intersection = to_shape(area.geometry).intersection(selection)
@@ -355,12 +370,18 @@ class ThematicRasterAcquisitionService:
         return "bounded_selection"
 
     @staticmethod
-    def _fetch(request_url: str, settings: Settings, opener: Callable[..., Any] | None = None) -> tuple[bytes, str]:
+    def _fetch(
+        request_url: str, settings: Settings, opener: Callable[..., Any] | None = None,
+        *, small_selection: bool = False,
+    ) -> tuple[bytes, str]:
         request = Request(request_url, headers={"Accept": "image/tiff,*/*", "User-Agent": "GeoIntel/0.1 bounded-thematic-raster"})
         max_bytes = settings.thematic_raster_max_response_mb * 1024 * 1024
+        timeout = settings.thematic_raster_timeout_seconds
+        if small_selection:
+            timeout = min(timeout, ThematicRasterAcquisitionService.WCS_SMALL_REQUEST_TIMEOUT_SECONDS)
         for attempt in range(1, ThematicRasterAcquisitionService.WCS_FETCH_ATTEMPTS + 1):
             try:
-                with (opener or guarded_opener(request_url))(request, timeout=settings.thematic_raster_timeout_seconds) as response:
+                with (opener or guarded_opener(request_url))(request, timeout=timeout) as response:
                     content_type = str(response.headers.get("Content-Type", ""))
                     content_length = response.headers.get("Content-Length")
                     if content_length and int(content_length) > max_bytes:
@@ -370,6 +391,9 @@ class ThematicRasterAcquisitionService:
             except AppError:
                 raise
             except HTTPError as exc:
+                if small_selection and exc.code in {408, 504}:
+                    exc.close()
+                    raise ThematicRasterAcquisitionService._timeout_error(attempt) from exc
                 preview = exc.read(300).decode("utf-8", errors="replace")
                 if attempt < ThematicRasterAcquisitionService.WCS_FETCH_ATTEMPTS and int(exc.code) in {429, 500, 502, 503, 504}:
                     time.sleep(ThematicRasterAcquisitionService.WCS_RETRY_DELAY_SECONDS * attempt)
@@ -381,6 +405,8 @@ class ThematicRasterAcquisitionService:
                     status_code=502,
                 ) from exc
             except (URLError, TimeoutError, OSError, HTTPException) as exc:
+                if small_selection and isinstance(getattr(exc, "reason", exc), TimeoutError):
+                    raise ThematicRasterAcquisitionService._timeout_error(attempt) from exc
                 if attempt < ThematicRasterAcquisitionService.WCS_FETCH_ATTEMPTS:
                     time.sleep(ThematicRasterAcquisitionService.WCS_RETRY_DELAY_SECONDS * attempt)
                     continue
@@ -401,6 +427,15 @@ class ThematicRasterAcquisitionService:
                 status_code=502,
             )
         return content, content_type
+
+    @staticmethod
+    def _timeout_error(attempt: int) -> AppError:
+        return AppError(
+            code="THEMATIC_RASTER_PROVIDER_UNAVAILABLE",
+            message="MercatorNet antwoordt niet op tijd. Voor dit thema is geen meting beschikbaar. Probeer het later opnieuw.",
+            details={"reason": "timeout", "attempts": attempt},
+            status_code=502,
+        )
 
     @staticmethod
     def _mosaic(coverages: list[bytes], product: ThematicRasterProduct) -> bytes:
@@ -440,8 +475,53 @@ class ThematicRasterAcquisitionService:
                 memory.close()
 
     @staticmethod
+    def _reference_window(prepared: dict[str, Any], settings: Settings) -> tuple[bytes, dict[str, Any]] | None:
+        product = prepared["product"]
+        key = product.coverage_id.split(":")[-1]
+        expected = REFERENCE_SHA256.get(key)
+        if not expected:
+            return None
+        root = Path(settings.storage_root).resolve()
+        path = (root / REFERENCE_DIR / f"{key}.tif").resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            return None
+
+        import rasterio
+        from rasterio.io import MemoryFile
+        from rasterio.windows import Window, from_bounds
+
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                raise AppError(code="THEMATIC_REFERENCE_INVALID", message="De controle van het officiële bronbestand is mislukt.", status_code=502)
+        with rasterio.open(path) as src:
+            if src.crs != rasterio.crs.CRS.from_epsg(31370) or src.count != 1 or src.res != (product.native_resolution_m,) * 2:
+                raise AppError(code="THEMATIC_REFERENCE_INVALID", message="Ongeldig raster voor deze bron.", status_code=502)
+            raw = from_bounds(*prepared["bbox_epsg31370"], transform=src.transform)
+            left, top = math.floor(raw.col_off), math.floor(raw.row_off)
+            window = Window(left, top, math.ceil(raw.col_off + raw.width) - left, math.ceil(raw.row_off + raw.height) - top)
+            if not rasterio.windows.intersect(window, Window(0, 0, src.width, src.height)):
+                raise AppError(code="THEMATIC_RASTER_NO_VALID_DATA", message="Geen broncellen binnen de selectie.", status_code=422)
+            window = window.intersection(Window(0, 0, src.width, src.height))
+            with MemoryFile() as memory:
+                with memory.open(
+                    driver="GTiff", width=window.width, height=window.height, count=1,
+                    transform=src.window_transform(window), crs=src.crs, dtype=src.dtypes[0], nodata=src.nodata,
+                    compress="deflate",
+                ) as target:
+                    target.write(src.read(1, window=window), 1)
+                data = memory.read()
+        return data, {
+            "tile_count": 1, "request_urls": [product.catalog_url], "response_content_types": ["image/tiff"],
+            "coverage_sha256": hashlib.sha256(data).hexdigest(), "reference_sha256": expected,
+        }
+
+    @staticmethod
     def _fetch_coverage(prepared: dict[str, Any], settings: Settings, opener: Callable[..., Any] | None = None) -> tuple[bytes, dict[str, Any]]:
         product: ThematicRasterProduct = prepared["product"]
+        if opener is None:
+            reference = ThematicRasterAcquisitionService._reference_window(prepared, settings)
+            if reference is not None:
+                return reference
         request_urls = [ThematicRasterAcquisitionService._wcs_request_url(settings, product, bounds) for bounds in ThematicRasterAcquisitionService._tile_bounds(prepared)]
         coverages: list[bytes] = []
         digest = hashlib.sha256()
@@ -449,7 +529,10 @@ class ThematicRasterAcquisitionService:
         for index, request_url in enumerate(request_urls):
             if index and opener is None:
                 time.sleep(ThematicRasterAcquisitionService.WCS_REQUEST_INTERVAL_SECONDS)
-            content, content_type = ThematicRasterAcquisitionService._fetch(request_url, settings, opener)
+            content, content_type = ThematicRasterAcquisitionService._fetch(
+                request_url, settings, opener,
+                small_selection=len(request_urls) == 1 and prepared["width"] * prepared["height"] <= 65_536,
+            )
             digest.update(len(content).to_bytes(8, "big"))
             digest.update(content)
             coverages.append(content)
@@ -494,7 +577,7 @@ class ThematicRasterAcquisitionService:
                 if not all(math.isclose(abs(float(value)), product.native_resolution_m, abs_tol=0.05) for value in source.res):
                     raise AppError(code="THEMATIC_RASTER_INVALID_RESOLUTION", message="Official thematic raster resolution differs from the registry", status_code=502)
                 transformer = Transformer.from_crs("EPSG:4326", ThematicRasterAcquisitionService.SOURCE_CRS, always_xy=True)
-                scope_metric = shapely_transform(transformer.transform, scope_geometry_4326)
+                scope_metric = project_selection(transformer.transform, scope_geometry_4326)
                 clipped, transform = mask(source, [mapping(scope_metric)], crop=True, filled=False, indexes=[1])
                 band = np.ma.asarray(clipped[0], dtype="float32")
                 raw = np.asarray(band.filled(np.nan), dtype="float32")
@@ -597,6 +680,8 @@ class ThematicRasterAcquisitionService:
                 ).model_dump(mode="json")
 
         coverage, transfer = ThematicRasterAcquisitionService._fetch_coverage(prepared, resolved_settings, opener)
+        reference = transfer.get("reference_sha256")
+        service = "GeoTIFF" if reference else "WCS"
         normalized, validation = ThematicRasterAcquisitionService._normalize_raster(coverage, scope_geometry, prepared)
         acquired_at = datetime.now(UTC)
         observed_at = datetime(product.observation_year, 12, 31, 23, 59, 59, tzinfo=UTC)
@@ -607,7 +692,7 @@ class ThematicRasterAcquisitionService:
             area_id=payload.area_id,
             filename=filename,
             content=normalized,
-            source=f"Departement Omgeving MercatorNet WCS {product.coverage_id}",
+            source=f"Departement Omgeving MercatorNet {service} {product.coverage_id}",
             source_name=ThematicRasterAcquisitionService.PROVIDER,
             temporal_series_key=f"department-omgeving:thematic-raster:{product.key}:{scope_key}",
             observed_at=observed_at,
@@ -615,10 +700,11 @@ class ThematicRasterAcquisitionService:
             valid_to=observed_at,
             temporal_granularity="year",
             source_version=product.source_version,
+            derived_product_key=product.key,
             source_metadata={
                 "provider": ThematicRasterAcquisitionService.PROVIDER,
-                "service": "WCS",
-                "service_version": ThematicRasterAcquisitionService.WCS_VERSION,
+                "service": service,
+                "service_version": product.source_version if reference else ThematicRasterAcquisitionService.WCS_VERSION,
                 "product_key": product.key,
                 "product_display_name": product.display_name,
                 "theme": product.theme,
@@ -646,7 +732,8 @@ class ThematicRasterAcquisitionService:
                 "coverage_scope": ThematicRasterAcquisitionService._coverage_scope(db, payload.area_id),
             },
             provenance_metadata={
-                "acquisition": "explicit_bounded_tiled_wcs_coverage",
+                "acquisition": "official_geotiff_window" if reference else "explicit_bounded_tiled_wcs_coverage",
+                **({"reference_sha256": reference} if reference else {}),
                 "acquired_at": acquired_at.isoformat(),
                 "request_hash": prepared["request_hash"],
                 "tile_count": transfer["tile_count"],

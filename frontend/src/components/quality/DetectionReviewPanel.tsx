@@ -1,3 +1,4 @@
+import { formatScore as formatDecimal } from '../../lib/formatScore'
 import { useEffect, useState } from 'react'
 import { qaApi } from '../../services/api'
 import type {
@@ -53,7 +54,7 @@ function shortId(value: string): string {
 }
 
 function formatScore(value: number | null | undefined): string {
-  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(3) : 'n.v.t.'
+  return typeof value === 'number' && Number.isFinite(value) ? formatDecimal(value, 3) : 'n.v.t.'
 }
 
 export function DetectionReviewPanel({

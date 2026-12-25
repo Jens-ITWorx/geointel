@@ -114,4 +114,4 @@ def test_mol_operational_runner_uses_real_positive_qa_and_background_paths() -> 
     assert "manual-fixture-detector" not in runner
     assert "/app/storage/operator-evidence/mol-operational-validation" in runner
     assert "bash -n scripts/run_mol_operational_validation.sh" in readiness
-    assert "COPY scripts/run_mol_operational_validation.sh" in dockerfile
+    assert " scripts/run_mol_operational_validation.sh \\\n" in dockerfile

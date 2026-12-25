@@ -31,6 +31,7 @@ from app.api.routes import (
     segmentation,
     selection_partitions,
     source_registry,
+    source_stock,
     temporal,
 )
 from app.core.config import get_settings
@@ -39,10 +40,12 @@ from app.core.logging import configure_logging
 from app.core.request_context import reset_request_id, set_request_id
 from app.db.session import SessionLocal
 from app.services.analysis_job_worker import AnalysisJobWorker
+from app.services.selection_statistics_job_service import SelectionStatisticsJobService
 from app.services.aoi_operation_worker import AoiOperationWorker
 from app.services.auth_service import AuthService
 from app.services.demo_quota_service import DemoQuotaService
 from app.services.runtime_reconciliation_service import RuntimeReconciliationService
+from app.services.source_stock_service import SourceStockService
 
 logger = logging.getLogger("geointel")
 SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
@@ -77,16 +80,19 @@ def create_app() -> FastAPI:
         worker_stop = asyncio.Event()
         worker_task = None
         analysis_worker_task = None
+        statistics_worker_task = None
+        receipt_task = None
         if settings.reconcile_interrupted_runs_on_startup:
             db = SessionLocal()
             try:
                 result = RuntimeReconciliationService.reconcile(db)
                 logger.info(
-                    "Runtime reconciliation completed: jobs=%s analysis_runs=%s resumed_aoi_partitions=%s exhausted_aoi_partitions=%s",
+                    "Runtime reconciliation completed: jobs=%s analysis_runs=%s resumed_aoi_partitions=%s exhausted_aoi_partitions=%s requeued_statistics_jobs=%s",
                     result.interrupted_jobs,
                     result.interrupted_analysis_runs,
                     result.resumed_aoi_partitions,
                     result.exhausted_aoi_partitions,
+                    result.requeued_statistics_jobs,
                 )
             except Exception:
                 db.rollback()
@@ -94,17 +100,26 @@ def create_app() -> FastAPI:
                 raise
             finally:
                 db.close()
+        stock_task = None
         if settings.aoi_worker_enabled:
             worker_task = asyncio.create_task(AoiOperationWorker.run(worker_stop, settings.aoi_worker_poll_seconds))
+            if settings.source_stock_enabled and settings.source_stock_fill_enabled:
+                stock_task = asyncio.create_task(SourceStockService.run(worker_stop, settings.aoi_worker_poll_seconds))
+        from app.services import assistant_receipts, itworx_gateway
+        if itworx_gateway.enabled() and settings.ollama_enabled:
+            receipt_task = asyncio.create_task(assistant_receipts.worker(worker_stop))
         if settings.analysis_worker_enabled:
             analysis_worker_task = asyncio.create_task(
                 AnalysisJobWorker.run(worker_stop, settings.analysis_worker_poll_seconds)
+            )
+            statistics_worker_task = asyncio.create_task(
+                SelectionStatisticsJobService.run(worker_stop, settings.analysis_worker_poll_seconds)
             )
         try:
             yield
         finally:
             worker_stop.set()
-            for task in (worker_task, analysis_worker_task):
+            for task in (worker_task, analysis_worker_task, statistics_worker_task, receipt_task, stock_task):
                 if task is not None:
                     await task
 
@@ -135,6 +150,7 @@ def create_app() -> FastAPI:
     app.include_router(quality_checks.router, prefix=settings.api_prefix)
     app.include_router(exports.router, prefix=settings.api_prefix)
     app.include_router(external.router, prefix=settings.api_prefix)
+    app.include_router(source_stock.router, prefix=settings.api_prefix)
     app.include_router(source_registry.router, prefix=settings.api_prefix)
     app.include_router(demo.router, prefix=settings.api_prefix)
     app.include_router(qa.router, prefix=settings.api_prefix)
@@ -162,7 +178,7 @@ def create_app() -> FastAPI:
                     status_code=400,
                     content=_to_error_payload(
                         "INVALID_REQUEST_TARGET",
-                        "The request target or Host header is invalid",
+                        "Het verzoekadres of de Host-header is ongeldig.",
                         request_id=request_id,
                     ),
                 )
@@ -173,7 +189,7 @@ def create_app() -> FastAPI:
                     status_code=415,
                     content=_to_error_payload(
                         "UNSUPPORTED_CONTENT_TYPE",
-                        "URL-encoded form bodies are not supported",
+                        "URL-gecodeerde formulieren worden niet ondersteund.",
                         request_id=request_id,
                     ),
                 )
@@ -276,7 +292,7 @@ def create_app() -> FastAPI:
                                 status_code=403,
                                 content=_to_error_payload(
                                     "GUEST_MODEL_LOAD_FORBIDDEN",
-                                    "Model loading is available to authenticated operators only.",
+                                    "Alleen aangemelde operators kunnen een model laden.",
                                     request_id=request_id,
                                 ),
                             )
@@ -312,6 +328,7 @@ def create_app() -> FastAPI:
                         guest_safe_post_paths = {
                             f"{settings.api_prefix}/demo/workflow",
                             guest_coverage_path,
+                            f"{guest_project_root}/areas/locations",
                             f"{settings.api_prefix}/external/coverage/land-cover-history",
                             f"{settings.api_prefix}/analysis/change-detection",
                         }
@@ -336,7 +353,25 @@ def create_app() -> FastAPI:
                             "/raster/flood-hazard/select",
                             "/raster/thematic/select",
                             "/raster/walous/select",
+                            "/raster/flanders-land-cover/select",
+                            "/raster/terrain/select/jobs",
+                            "/raster/flood-hazard/select/jobs",
                             "/temporal/compare",
+                            "/datasets/vector/partitions/select",
+                            "/datasets/bathymetry/profiles/partitions/select",
+                        )
+                        # Budget classes for guest-safe project routes. Deriving a
+                        # dataset, tiling and everything not listed here keep the
+                        # stricter general compute budget.
+                        guest_acquire_suffixes = ("/acquire",)
+                        guest_read_suffixes = (
+                            "/vector/select",
+                            "/raster/bathymetry/select",
+                            "/raster/terrain/select",
+                            "/raster/flood-hazard/select",
+                            "/raster/thematic/select",
+                            "/raster/walous/select",
+                            "/raster/flanders-land-cover/select",
                             "/datasets/vector/partitions/select",
                             "/datasets/bathymetry/profiles/partitions/select",
                         )
@@ -380,11 +415,25 @@ def create_app() -> FastAPI:
                             max_requests = settings.guest_coverage_requests_per_minute
                             rate_error = "GUEST_COVERAGE_RATE_LIMITED"
                             rate_message = "Te veel dekkingscontroles. Probeer het over even opnieuw."
+                        elif raw_path.startswith(project_path_prefix) and raw_path.endswith(
+                            guest_acquire_suffixes
+                        ):
+                            budget = "acquire"
+                            max_requests = settings.guest_acquire_requests_per_minute
+                            rate_error = "GUEST_COMPUTE_RATE_LIMITED"
+                            rate_message = "Het rekenbudget van de publieke demo is tijdelijk op. Probeer het over even opnieuw."
+                        elif raw_path.startswith(project_path_prefix) and raw_path.endswith(
+                            guest_read_suffixes
+                        ):
+                            budget = "read"
+                            max_requests = settings.guest_read_requests_per_minute
+                            rate_error = "GUEST_COMPUTE_RATE_LIMITED"
+                            rate_message = "Het rekenbudget van de publieke demo is tijdelijk op. Probeer het over even opnieuw."
                         else:
                             budget = "compute"
                             max_requests = settings.guest_compute_requests_per_minute
                             rate_error = "GUEST_COMPUTE_RATE_LIMITED"
-                            rate_message = "The public demo compute budget is temporarily exhausted."
+                            rate_message = "Het rekenbudget van de publieke demo is tijdelijk op. Probeer het over even opnieuw."
                         retry_after = AuthService.consume_guest_request(
                             f"guest-{budget}:{principal.session_id}",
                             max_requests=max_requests,
@@ -409,7 +458,7 @@ def create_app() -> FastAPI:
                                 status_code=429,
                                 content=_to_error_payload(
                                     "GUEST_COMPUTE_BUSY",
-                                    "The public demo is already processing its maximum number of jobs.",
+                                    "De publieke demo verwerkt al het maximale aantal taken. Probeer het over even opnieuw.",
                                     request_id=request_id,
                                 ),
                             )
@@ -478,7 +527,7 @@ def create_app() -> FastAPI:
             status_code=422,
             content=_to_error_payload(
                 "VALIDATION_ERROR",
-                "Validation failed",
+                "Validatie mislukt.",
                 exc.errors(),
                 request_id=request.state.request_id,
             ),
@@ -496,7 +545,7 @@ def create_app() -> FastAPI:
             status_code=500,
             content=_to_error_payload(
                 "INTERNAL_ERROR",
-                "Unexpected server error",
+                "Onverwachte serverfout.",
                 {"type": exc.__class__.__name__},
                 request_id=request.state.request_id,
             ),

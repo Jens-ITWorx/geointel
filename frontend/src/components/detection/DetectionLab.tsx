@@ -1,3 +1,7 @@
+import '../workspace-tools.css'
+import { datasetsApi } from '../../services/api'
+import { datasetStatusLabel } from '../../lib/datasetCapabilities'
+import { formatScore } from '../../lib/formatScore'
 import { useEffect, useRef, useState } from 'react'
 import type {
   DatasetCreateResponse,
@@ -25,7 +29,7 @@ const DEFAULT_DETECTION_PAGE_SIZE = 50
 
 function detectionQualityInterpretation(f1: number | null | undefined): string {
   if (typeof f1 !== 'number' || !Number.isFinite(f1)) return 'Nog geen onafhankelijke kwaliteitsmeting beschikbaar.'
-  return `Historische F1 ${f1.toFixed(3)} is alleen kalibratiecontext. Een actuele, ruimtelijk onafhankelijke QA-run bepaalt of dit resultaat lokaal bruikbaar is.`
+  return `Historische F1 ${formatScore(f1, 3)} is alleen kalibratiecontext. Een actuele, ruimtelijk onafhankelijke QA-run bepaalt of dit resultaat lokaal bruikbaar is.`
 }
 
 function detectionStatusLabel(status: string): string {
@@ -220,6 +224,10 @@ export function DetectionLab({
   )
   const detectionRequiresTileManifest = selectedDetectionModelId === 'yolo-configured'
   const detectionJobActive = detectionJob?.status === 'queued' || detectionJob?.status === 'running'
+  const images = rasterDatasets.filter(dataset => dataset.project_id === selectedProjectId && dataset.status === 'ready' &&
+    ['digitaal_vlaanderen_orthophoto', 'spw_orthophoto', 'urbis_orthophoto'].includes(dataset.source_name ?? ''))
+    .sort((a, b) => (a.observed_at ?? '').localeCompare(b.observed_at ?? ''))
+  const activeImage = images.find(image => image.id === selectedDetectionDatasetId)
   const detectionHasDataset = selectedDetectionDatasetId.length > 0
   const detectionHasModel = selectedDetectionModel !== null
   const detectionModelReady = Boolean(selectedDetectionModel?.configured)
@@ -289,14 +297,23 @@ export function DetectionLab({
         </button>
       </div>
 
-      <AiPipelineIllustration
-        hasImagery={detectionHasDataset}
-        hasTiles={detectionHasTileManifest}
-        gpuReady={yoloRuntimeReady && Boolean(yoloPreflight?.runtime.cuda_available)}
-        hasDetections={detectionItems.length > 0 || detectionRuns.some((run) => run.status === 'completed')}
-        hasQualityEvidence={Boolean(detectionQaResult) || qualityChecks.length > 0}
-        running={runningDetection || runningDetectionQa || runningDetectionCalibration}
-      />
+      {selectedProjectId && images.length > 0 && (
+        <section className="imagery-viewer" aria-label="Luchtbeelden vergelijken">
+          <div className="imagery-gallery">
+            {images.map(image => (
+              <button key={image.id} type="button" disabled={runningDetection || detectionJobActive} aria-pressed={image.id === selectedDetectionDatasetId}
+                onClick={() => { onSelectDataset(image.id); onSetTileManifestPath('') }}>
+                {getDatasetSelectionLabel(image)}
+              </button>
+            ))}
+          </div>
+          {activeImage ? (
+            <ImageComparison key={activeImage.id} projectId={selectedProjectId} image={activeImage}
+              alternatives={images.filter(other => other.id !== activeImage.id && activeImage.temporal_series_key &&
+                activeImage.temporal_series_key === other.temporal_series_key)} />
+          ) : <p>Kies een luchtbeeld om het hier te bekijken en voor analyse te selecteren.</p>}
+        </section>
+      )}
 
       <div className="ai-user-summary" aria-label="Status gebouwdetectie">
         <div className="ai-user-summary-card ai-user-summary-card-primary">
@@ -311,7 +328,7 @@ export function DetectionLab({
         </div>
         <div className="ai-user-summary-card">
           <span>Bewijsstatus</span>
-          <strong>{selectedOperatorProfile ? `Historische F1 ${selectedOperatorProfile.f1.toFixed(3)}` : 'Nog niet gekoppeld'}</strong>
+          <strong>{selectedOperatorProfile ? `Historische F1 ${formatScore(selectedOperatorProfile.f1, 3)}` : 'Nog niet gekoppeld'}</strong>
           <p>{selectedOperatorProfile ? selectedOperatorProfile.validationScope : 'Kies een modelprofiel met gedocumenteerd evaluatiebewijs.'}</p>
         </div>
         <div className={rasterDatasets.length > 0 ? 'ai-user-summary-card ai-user-summary-card-ready' : 'ai-user-summary-card'}>
@@ -332,6 +349,18 @@ export function DetectionLab({
           </p>
         </div>
       ) : null}
+
+      <details>
+        <summary>Technische stappen van luchtbeeld tot detectie</summary>
+        <AiPipelineIllustration
+          hasImagery={detectionHasDataset}
+          hasTiles={detectionHasTileManifest}
+          gpuReady={yoloRuntimeReady && Boolean(yoloPreflight?.runtime.cuda_available)}
+          hasDetections={detectionItems.length > 0 || detectionRuns.some((run) => run.status === 'completed')}
+          hasQualityEvidence={Boolean(detectionQaResult) || qualityChecks.length > 0}
+          running={runningDetection || runningDetectionQa || runningDetectionCalibration}
+        />
+      </details>
 
       {!managementLocked ? <DetectionModelManagement
         detectionModels={detectionModels}
@@ -656,10 +685,10 @@ export function DetectionLab({
                   {detectionCalibrationRows.map((row) => (
                     <tr key={row.threshold} className={row.best_f1 ? 'calibration-row-best' : undefined}>
                       <td>
-                        {row.threshold.toFixed(2)}
+                        {formatScore(row.threshold, 2)}
                         {row.best_f1 ? <span className="status-badge"> beste F1</span> : null}
                       </td>
-                      <td>{row.status}</td>
+                      <td>{datasetStatusLabel(row.status)}</td>
                       <td>{row.detection_count ?? 'n.v.t.'}</td>
                       <td>{formatNullableNumber(row.precision ?? null, 3)}</td>
                       <td>{formatNullableNumber(row.recall ?? null, 3)}</td>
@@ -672,7 +701,7 @@ export function DetectionLab({
                           type="button"
                           onClick={() => row.quality_check_id ? onOpenCalibrationEvidence(row.quality_check_id) : undefined}
                           disabled={!row.quality_check_id || row.status !== 'success'}
-                          aria-label={`Open kaartbewijs voor drempel ${row.threshold.toFixed(2)}`}
+                          aria-label={`Open kaartbewijs voor drempel ${formatScore(row.threshold, 2)}`}
                         >
                           Toon op kaart
                         </button>
@@ -815,7 +844,7 @@ export function DetectionLab({
                   {visibleDetectionItems.map((detection) => (
                     <tr key={detection.id}>
                       <td>{detectionClassLabel(detection.class_name)}</td>
-                      <td>{detection.confidence.toFixed(2)}</td>
+                      <td>{formatScore(detection.confidence, 2)}</td>
                       <td>{persistedDetectionModelLabel(detection.model_name)}</td>
                       <td className="source-tile-cell">Luchtbeeldtegel</td>
                     </tr>
@@ -922,11 +951,11 @@ export function DetectionLab({
       {detectionQaResult ? (
           <div className="result-summary-card">
             <p>Status: {detectionStatusLabel(detectionQaResult.status)}</p>
-            <p>Precisie: {detectionQaResult.precision?.toFixed(3) ?? 'n.v.t.'}</p>
-            <p>Herkenningsgraad: {detectionQaResult.recall?.toFixed(3) ?? 'n.v.t.'}</p>
-            <p>F1: {detectionQaResult.f1_score?.toFixed(3) ?? 'n.v.t.'}</p>
-            <p>Gemiddelde overlap: {detectionQaResult.mean_iou?.toFixed(3) ?? 'n.v.t.'}</p>
-            <p>Minimale IoU voor een match: {detectionQaResult.iou_threshold.toFixed(2)}</p>
+            <p>Precisie: {detectionQaResult.precision == null ? 'n.v.t.' : formatScore(detectionQaResult.precision, 3)}</p>
+            <p>Herkenningsgraad: {detectionQaResult.recall == null ? 'n.v.t.' : formatScore(detectionQaResult.recall, 3)}</p>
+            <p>F1: {detectionQaResult.f1_score == null ? 'n.v.t.' : formatScore(detectionQaResult.f1_score, 3)}</p>
+            <p>Gemiddelde overlap: {detectionQaResult.mean_iou == null ? 'n.v.t.' : formatScore(detectionQaResult.mean_iou, 3)}</p>
+            <p>Minimale IoU voor een match: {formatScore(detectionQaResult.iou_threshold, 2)}</p>
             <p>Fout positief: {detectionQaResult.false_positives}</p>
             <p>Fout negatief: {detectionQaResult.false_negatives}</p>
             <details className="technical-inline-details">
@@ -1185,5 +1214,47 @@ function downloadJsonFile(filename: string, payload: unknown): void {
 }
 
 function formatNullableNumber(value: number | null, digits: number): string {
-  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : 'n.v.t.'
+  return typeof value === 'number' && Number.isFinite(value) ? formatScore(value, digits) : 'n.v.t.'
+}
+
+function ImageComparison({ projectId, image, alternatives }: {
+  projectId: string
+  image: DatasetCreateResponse
+  alternatives: DatasetCreateResponse[]
+}): JSX.Element {
+  const [reference, setReference] = useState('')
+  const [split, setSplit] = useState(50)
+  const [failed, setFailed] = useState('')
+  const compare = alternatives.find(item => item.id === reference)
+  return (
+    <figure>
+      <figcaption>{getDatasetSelectionLabel(image)}</figcaption>
+      {alternatives.length === 0 && <p>Er is geen tweede opname van dit gebied in dezelfde tijdreeks.</p>}
+      {alternatives.length > 0 && <label>Links vergelijken met
+        <select value={compare?.id ?? ''} onChange={event => {
+          setReference(event.target.value)
+          if (failed !== image.id) setFailed('')
+        }}>
+          <option value="">Alleen het geselecteerde beeld</option>
+          {alternatives.map(item => <option key={item.id} value={item.id}>{getDatasetSelectionLabel(item)}</option>)}
+        </select>
+      </label>}
+      {failed && <div role="alert">
+        <p>{failed === image.id ? 'Het gekozen luchtbeeld' : 'Het vergelijkingsbeeld'} kon niet worden geladen.</p>
+        <button type="button" onClick={() => setFailed('')}>Opnieuw proberen</button>
+      </div>}
+      {failed !== image.id &&
+        <div className="imagery-comparison">
+          <img alt={getDatasetSelectionLabel(image)} src={datasetsApi.orthophotoImageUrl(projectId, image.id)} onError={() => setFailed(image.id)} />
+          {compare && !failed && <img key={compare.id} alt={getDatasetSelectionLabel(compare)}
+            src={datasetsApi.orthophotoImageUrl(projectId, compare.id)} onError={() => setFailed(compare.id)}
+            style={{clipPath: `inset(0 ${100 - split}% 0 0)`}} />}
+          {compare && !failed && <span className="imagery-divider" aria-hidden="true" style={{left: split + '%'}} />}
+        </div>}
+      {compare && !failed && <label>Beeldgrens · {split}%
+        <input type="range" min="0" max="100" value={split}
+          aria-valuetext={`${split}% links, ${100 - split}% rechts`} onChange={event => setSplit(Number(event.target.value))} />
+      </label>}
+    </figure>
+  )
 }

@@ -89,10 +89,14 @@ def test_all_in_one_dockerfile_can_opt_into_ai_dependencies_without_base_install
 def test_all_in_one_dockerfile_copies_operator_scripts_for_runtime_use() -> None:
     dockerfile = (ROOT / "deploy" / "unraid" / "Dockerfile.all-in-one").read_text(encoding="utf-8")
 
-    for line in dockerfile.splitlines():
-        if line.startswith("COPY scripts/"):
-            source_path = line.split()[1]
-            assert (ROOT / source_path).is_file()
+    # One COPY instruction: a layer per script slows every build and counts
+    # towards the 127 layers an image may have.
+    assert "COPY scripts/" not in dockerfile
+    instruction = dockerfile.split("COPY \\\n    scripts/", 1)[1].split("    /app/scripts/\n", 1)[0]
+    copied = [line.strip(" \\") for line in f"    scripts/{instruction}".splitlines()]
+    assert len(copied) == len(set(copied)) > 80
+    for source_path in copied:
+        assert source_path.startswith("scripts/") and (ROOT / source_path).is_file()
 
     required_runtime_scripts = {
         "prepare_operator_real_data_samples.py",
@@ -128,7 +132,7 @@ def test_all_in_one_dockerfile_copies_operator_scripts_for_runtime_use() -> None
         "provision_spw_terrain_source.py",
     }
     for script_name in required_runtime_scripts:
-        assert f"COPY scripts/{script_name} /app/scripts/{script_name}" in dockerfile
+        assert f"scripts/{script_name}" in copied
 
 
 def test_all_in_one_dockerfile_copies_operator_scripts_after_dependency_install() -> None:
@@ -136,8 +140,7 @@ def test_all_in_one_dockerfile_copies_operator_scripts_after_dependency_install(
 
     dependency_install_index = dockerfile.index('/usr/bin/python3.11 -m venv /opt/geointel/venv \\')
     operator_copy_index = dockerfile.index(
-        "COPY scripts/render_operator_yolo_label_qa_contact_sheets.py "
-        "/app/scripts/render_operator_yolo_label_qa_contact_sheets.py"
+        " scripts/render_operator_yolo_label_qa_contact_sheets.py \\\n"
     )
 
     assert operator_copy_index > dependency_install_index
@@ -208,6 +211,16 @@ def test_walloon_runtime_settings_are_editable_in_compose_and_unraid() -> None:
         assert "WALOUS_ANALYSIS_RESOLUTION_M" in content
         assert "WALOUS_MAX_SIDE_M" in content
         assert "WALOUS_MAX_PIXELS" in content
+        for name in (
+            "FLANDERS_LAND_COVER_ENABLED",
+            "FLANDERS_LAND_COVER_WCS_URL",
+            "FLANDERS_LAND_COVER_ANALYSIS_RESOLUTION_M",
+            "FLANDERS_LAND_COVER_MAX_SIDE_M",
+            "FLANDERS_LAND_COVER_MAX_PIXELS",
+            "FLANDERS_LAND_COVER_TIMEOUT_SECONDS",
+            "FLANDERS_LAND_COVER_MAX_RESPONSE_MB",
+        ):
+            assert name in content
 
 
 def test_in_memory_vector_limit_is_propagated_and_validated_in_every_runtime() -> None:
@@ -271,13 +284,28 @@ def test_nginx_preserves_outer_https_scheme_for_secure_session_cookies() -> None
         (ROOT / "deploy" / "unraid" / "nginx-all-in-one.conf").read_text(encoding="utf-8"),
     )
     for config in configs:
-        assert "geo $geointel_trusted_forwarder" in config
+        assert "$geointel_trusted_forwarder {" in config
         assert "default 0;" in config
         assert "172.16.0.0/12 1;" in config
         assert 'map "$geointel_trusted_forwarder:$http_x_forwarded_proto"' in config
         assert '"1:https" https;' in config
         assert "proxy_set_header X-Forwarded-Proto $geointel_forwarded_proto;" in config
         assert "proxy_set_header X-Forwarded-Proto $scheme;" not in config
+
+
+def test_all_in_one_nginx_forwards_the_visitor_address_from_the_outer_proxy() -> None:
+    config = (ROOT / "deploy" / "unraid" / "nginx-all-in-one.conf").read_text(encoding="utf-8")
+
+    # Trust follows the direct peer even after realip rewrites $remote_addr.
+    assert "geo $realip_remote_addr $geointel_trusted_forwarder {" in config
+    for network in ("127.0.0.0/8", "::1/128", "172.16.0.0/12"):
+        assert f"set_real_ip_from {network};" in config
+    assert "real_ip_header X-Forwarded-For;" in config
+    assert "real_ip_recursive on;" in config
+    auth_block = config.split("location /api/v1/auth/ {", 1)[1].split("}", 1)[0]
+    assert "client_max_body_size 64k;" in auth_block
+    assert "proxy_set_header X-Real-IP $remote_addr;" in auth_block
+    assert "proxy_set_header X-Forwarded-Proto $geointel_forwarded_proto;" in auth_block
 
 
 def test_nginx_runtime_sets_security_headers_on_all_cached_locations() -> None:

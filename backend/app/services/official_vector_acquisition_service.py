@@ -5,6 +5,7 @@ import json
 import math
 import re
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -31,6 +32,10 @@ from app.services.coverage_boundary_service import (
 )
 from app.services.dataset_service import DatasetService
 from app.services.outbound_request_guard import guarded_opener
+from app.services.source_stock_service import OFFICIAL_VECTOR, SourceStockService, StockSelection
+from app.utils.geometry import project_selection
+import numpy as np
+import shapely
 from geoalchemy2.shape import to_shape
 from pyproj import Transformer
 from shapely.geometry import (
@@ -42,12 +47,37 @@ from shapely.geometry import (
     mapping,
     shape,
 )
+from shapely.geometry.base import BaseGeometry
 from shapely.ops import transform, unary_union
 from shapely.validation import make_valid
 
 _TO_LAMBERT72 = Transformer.from_crs("EPSG:4326", "EPSG:31370", always_xy=True)
 _TO_LAMBERT2008 = Transformer.from_crs("EPSG:4326", "EPSG:3812", always_xy=True)
 _TO_WGS84 = Transformer.from_crs("EPSG:31370", "EPSG:4326", always_xy=True)
+
+
+def _bulk_transformer(transformer: Transformer) -> Callable[[Any], Any]:
+    """A coordinate function for ``shapely.transform``: one pyproj call per page."""
+
+    def apply(coordinates: Any) -> Any:
+        x, y = transformer.transform(coordinates[:, 0], coordinates[:, 1])
+        return np.column_stack((x, y))
+
+    return apply
+
+
+_BULK_TO_LAMBERT72 = _bulk_transformer(_TO_LAMBERT72)
+_BULK_TO_WGS84 = _bulk_transformer(_TO_WGS84)
+_FAST_TYPE_IDS: dict[int, tuple[int, ...]] = {
+    2: (int(shapely.GeometryType.POLYGON), int(shapely.GeometryType.MULTIPOLYGON)),
+    1: (int(shapely.GeometryType.LINESTRING), int(shapely.GeometryType.MULTILINESTRING)),
+}
+
+
+def _source_shape(value: Any) -> Any:
+    """The geometry of a source feature; stored and local sources pass it ready-made."""
+
+    return value if isinstance(value, BaseGeometry) else shape(value)
 
 
 @dataclass(frozen=True)
@@ -92,6 +122,12 @@ _ARCGIS_THEMATIC_ENDPOINTS = {
     "spw_sigec": "https://geoservices.wallonie.be/arcgis/rest/services/AGRICULTURE/SIGEC_PARC_AGRI_2025/MapServer",
 }
 _ARCGIS_ENDPOINT_KINDS = {"spw_arcgis", "spw_flood_arcgis", *_ARCGIS_THEMATIC_ENDPOINTS}
+# Quadrant levels for a Brussels WFS selection above one request: at most
+# 4**4 = 256 parts, further bounded by the page limit.
+_BRUSSELS_MAX_SPLIT_DEPTH = 4
+# Stored objects are clipped in blocks, so a selection above the feature
+# limit stops early.
+_STOCK_PAGE_FEATURES = 10_000
 _BRUSSELS_ENVIRONMENT_ENDPOINTS = {
     "brussels_green_wfs": "https://ows.environnement.brussels/green",
     "brussels_soil_wfs": "https://ows.environnement.brussels/soil",
@@ -101,6 +137,8 @@ _BRUSSELS_ENVIRONMENT_ENDPOINTS = {
 
 
 class OfficialVectorAcquisitionService:
+    # Pages of an OBJECTID manifest downloaded at the same time, per source.
+    _PREFETCH_ID_PAGES: ClassVar[int] = 3
     _BWK_EVALUATION_LABELS: ClassVar[dict[str, str]] = {
         "z": "Biologisch zeer waardevol",
         "w": "Biologisch waardevol",
@@ -162,6 +200,7 @@ class OfficialVectorAcquisitionService:
                 reference_layer_name="nature_value",
                 service_type="WFS 2.0",
                 collection="BWK:Bwkhab",
+                identity_field="UIDN",
                 source_crs="EPSG:31370",
                 source_version="2025",
                 observation_label="Toestand 2025",
@@ -1119,7 +1158,9 @@ class OfficialVectorAcquisitionService:
             OfficialVectorProduct(
                 key="urbis_land_cover_blocks",
                 display_name="UrbIS land cover blocks",
-                theme="space_occupation",
+                # Physical land cover, not the Flemish built-up policy map:
+                # this is the Brussels source for the land-cover theme.
+                theme="land_cover",
                 provider="Paradigm Brussels",
                 source_name="urbis",
                 reference_layer_name="space_occupation",
@@ -1297,36 +1338,17 @@ class OfficialVectorAcquisitionService:
 
     @staticmethod
     def _polygonal(geometry: Any) -> Any | None:
-        if geometry is None or geometry.is_empty:
-            return None
-        if not geometry.is_valid:
-            geometry = make_valid(geometry)
-        parts: list[Polygon] = []
-
-        def collect(item: Any) -> None:
-            if item is None or item.is_empty:
-                return
-            if isinstance(item, Polygon):
-                parts.append(item)
-            elif isinstance(item, MultiPolygon):
-                parts.extend(part for part in item.geoms if not part.is_empty)
-            elif hasattr(item, "geoms"):
-                for part in item.geoms:
-                    collect(part)
-
-        collect(geometry)
-        if not parts:
-            return None
-        result = unary_union(parts)
-        if not result.is_valid:
-            result = make_valid(result)
-        return result if not result.is_empty and result.is_valid else None
+        return OfficialVectorAcquisitionService._dimensional(geometry, 2)
 
     @staticmethod
     def _dimensional(geometry: Any, dimension: int) -> Any | None:
+        """The valid areas (or lines) of a geometry as one geometry, or ``None``."""
+
         if geometry is None or geometry.is_empty:
             return None
-        if not geometry.is_valid:
+        valid = bool(geometry.is_valid)
+        whole = valid and isinstance(geometry, Polygon | MultiPolygon)
+        if not valid:
             geometry = make_valid(geometry)
         parts: list[Any] = []
 
@@ -1349,9 +1371,120 @@ class OfficialVectorAcquisitionService:
         if not parts:
             return None
         result = unary_union(parts)
+        # Checking a flood-hazard polygon with thousands of holes takes
+        # seconds. A union that returned the parts of a valid geometry
+        # unchanged is that geometry, and needs no second check.
+        if whole and sorted(shapely.to_wkb(shapely.get_parts(result))) == sorted(shapely.to_wkb(parts)):
+            return result
         if not result.is_valid:
             result = make_valid(result)
-        return result if not result.is_empty and result.is_valid else None
+            if not result.is_valid:
+                return None
+        return None if result.is_empty else result
+
+    @staticmethod
+    def _metric_geometries(
+        geometries: np.ndarray,
+        dimension: int,
+        *,
+        already_metric: bool,
+        checks: list[Any] | None = None,
+        scope_metric: Any = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Source geometries in Lambert 72, ready to clip.
+
+        Returns the geometries, a mask of those that are ready (valid, or
+        repaired as the per-feature path does) and a mask of the repaired
+        ones. The others need the per-feature path. ``checks`` holds what
+        ``checked_geometries`` found earlier, so stored objects are not
+        checked again for every selection. With ``scope_metric``, an area
+        whose bounding box misses the selection is not repaired.
+        """
+
+        count = len(geometries)
+        checks = checks if checks is not None else [None] * count
+        metric = np.empty(count, dtype=object)
+        repaired = np.array([isinstance(check, BaseGeometry) for check in checks], dtype=bool)
+        known = np.array([check is True for check in checks], dtype=bool)
+        for slot in np.flatnonzero(repaired):
+            metric[slot] = checks[slot]
+        usable = np.array([geometry is not None for geometry in geometries], dtype=bool)
+        usable[usable] = np.isin(shapely.get_type_id(geometries[usable]), _FAST_TYPE_IDS[dimension])
+        usable[usable] &= ~shapely.is_empty(geometries[usable]) & ~shapely.has_z(geometries[usable])
+        projected = usable & ~repaired
+        if already_metric:
+            metric[projected] = geometries[projected]
+        elif projected.any():
+            metric[projected] = shapely.transform(geometries[projected], _BULK_TO_LAMBERT72)
+        ready = repaired | (projected & known)
+        unknown = projected & ~known
+        for candidates in (geometries,) if already_metric else (geometries, metric):
+            unknown[unknown] &= shapely.is_valid(candidates[unknown]) & ~shapely.is_empty(candidates[unknown])
+            if dimension == 1:
+                unknown[unknown] &= shapely.is_simple(candidates[unknown])
+        ready |= unknown
+        if dimension == 2:
+            for slot in np.flatnonzero(projected & ~ready):
+                if scope_metric is not None and OfficialVectorAcquisitionService._envelope_misses_scope(
+                    metric[slot], scope_metric, already_metric=True
+                ):
+                    continue
+                area = OfficialVectorAcquisitionService._repaired_metric(geometries[slot], already_metric=already_metric)
+                if area is not None:
+                    metric[slot] = area
+                    ready[slot] = repaired[slot] = True
+        return metric, ready, repaired
+
+    @staticmethod
+    def _repaired_metric(geometry: Any, *, already_metric: bool) -> Any | None:
+        """The area of a polygon that needs repair, in Lambert 72.
+
+        ``None`` when it has no area or cannot be repaired; the per-feature
+        path then decides, and raises its errors.
+        """
+
+        try:
+            area = OfficialVectorAcquisitionService._polygonal(geometry)
+            if area is not None and not already_metric:
+                area = OfficialVectorAcquisitionService._polygonal(shapely.transform(area, _BULK_TO_LAMBERT72))
+        except Exception:
+            return None
+        return area if area is not None and area.area > 0 else None
+
+    @staticmethod
+    def _is_regional(product: OfficialVectorProduct) -> bool:
+        return (
+            product.endpoint_kind in _ARCGIS_ENDPOINT_KINDS
+            or product.endpoint_kind in _BRUSSELS_ENVIRONMENT_ENDPOINTS
+            or product.endpoint_kind in {"urbis_wfs", "ngi_topography"}
+        )
+
+    @staticmethod
+    def _page_dimension(product: OfficialVectorProduct) -> int:
+        regional = OfficialVectorAcquisitionService._is_regional(product)
+        return 2 if not regional or any("Polygon" in item for item in product.geometry_types) else 1
+
+    @staticmethod
+    def checked_geometries(product: OfficialVectorProduct, geometries: list[Any]) -> list[Any]:
+        """What clipping needs to know about source geometries, for the stock.
+
+        ``True`` for a geometry that is valid, also in Lambert 72; the repaired
+        Lambert 72 area for one that needs repair; ``None`` for one that the
+        per-feature path has to handle.
+        """
+
+        source = np.empty(len(geometries), dtype=object)
+        source[:] = geometries
+        metric, ready, repaired = OfficialVectorAcquisitionService._metric_geometries(
+            source,
+            OfficialVectorAcquisitionService._page_dimension(product),
+            already_metric=OfficialVectorAcquisitionService._is_regional(product)
+            and product.response_crs == "EPSG:31370",
+        )
+        return [
+            metric[slot] if repaired[slot] else (True if ready[slot] else None)
+            for slot in range(len(geometries))
+        ]
 
     @staticmethod
     def _validate_scope(
@@ -1388,7 +1521,7 @@ class OfficialVectorAcquisitionService:
                 status_code=503,
             )
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         if payload.bbox.crs.upper() != "EPSG:4326":
             raise AppError(
                 code="OFFICIAL_VECTOR_INVALID_CRS",
@@ -1416,15 +1549,15 @@ class OfficialVectorAcquisitionService:
         if width_m < settings.official_vector_min_side_m or height_m < settings.official_vector_min_side_m:
             raise AppError(
                 code="OFFICIAL_VECTOR_SELECTION_TOO_SMALL",
-                message=f"Select at least {settings.official_vector_min_side_m:g} by "
-                f"{settings.official_vector_min_side_m:g} metres",
+                message=f"Kies voor deze bron een gebied van minstens {settings.official_vector_min_side_m:g} bij "
+                f"{settings.official_vector_min_side_m:g} meter.",
                 status_code=422,
             )
         if width_m > settings.official_vector_max_side_m or height_m > settings.official_vector_max_side_m:
             raise AppError(
                 code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
-                message=f"Select no more than {settings.official_vector_max_side_m:g} by "
-                f"{settings.official_vector_max_side_m:g} metres",
+                message=f"Kies voor deze bron een gebied van hoogstens {settings.official_vector_max_side_m:g} bij "
+                f"{settings.official_vector_max_side_m:g} meter.",
                 details={"width_m": width_m, "height_m": height_m},
                 status_code=422,
             )
@@ -1433,7 +1566,7 @@ class OfficialVectorAcquisitionService:
         if payload.area_id:
             area = db.get(Area, payload.area_id)
             if area is None:
-                raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+                raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
             if area.project_id != project_id:
                 raise AppError(
                     code="INVALID_DATASET_SCOPE",
@@ -1486,7 +1619,7 @@ class OfficialVectorAcquisitionService:
                     status_code=422,
                 )
         scope_metric = OfficialVectorAcquisitionService._polygonal(
-            transform(_TO_LAMBERT72.transform, scope_wgs84)
+            project_selection(_TO_LAMBERT72.transform, scope_wgs84)
         )
         if scope_metric is None:
             raise AppError(
@@ -1514,10 +1647,11 @@ class OfficialVectorAcquisitionService:
                 "User-Agent": "GeoIntel/1.0 bounded-official-vector-acquisition",
             },
         )
+        cadastral = url.startswith(_ARCGIS_THEMATIC_ENDPOINTS["aapd_cadastral_parcels"] + "/")
         try:
             with (opener or guarded_opener(url, allow_redirect=False))(
                 request,
-                timeout=settings.official_vector_timeout_seconds,
+                timeout=min(settings.official_vector_timeout_seconds, 20) if cadastral else settings.official_vector_timeout_seconds,
             ) as response:
                 content_type = ""
                 if hasattr(response, "getheader"):
@@ -1547,7 +1681,7 @@ class OfficialVectorAcquisitionService:
         except (TimeoutError, URLError, OSError) as exc:
             raise AppError(
                 code="OFFICIAL_VECTOR_PROVIDER_UNAVAILABLE",
-                message="The official vector provider is unavailable",
+                message="De perceeldienst van de AAPD is niet bereikbaar." if cadastral else "The official vector provider is unavailable",
                 status_code=502,
             ) from exc
         if len(content) > limit:
@@ -1619,11 +1753,110 @@ class OfficialVectorAcquisitionService:
         return f"{_BRUSSELS_ENVIRONMENT_ENDPOINTS[product.endpoint_kind]}?{urlencode(query)}"
 
     @staticmethod
+    def _brussels_tiles(
+        product: OfficialVectorProduct,
+        bounds: tuple[float, ...],
+        matched: int,
+        settings: Settings,
+        opener: Callable[..., Any] | None,
+        request_urls: list[str],
+        response_hashes: list[str],
+        total_bytes: int,
+    ) -> tuple[list[tuple[tuple[float, ...], int]], int]:
+        """Split a Brussels WFS selection until every part fits one request.
+
+        The Leefmilieu Brussel services answer one bounded GetFeature request
+        without paging. A rectangle whose verified hits exceed that request is
+        divided into quadrants, each counted again; features on a seam are
+        requested in both parts and kept once by their identity.
+        """
+        limit = min(settings.official_vector_page_size, settings.official_vector_max_features, 1000)
+        pending: list[tuple[tuple[float, ...], int, int]] = [(tuple(bounds), matched, 0)]
+        tiles: list[tuple[tuple[float, ...], int]] = []
+        while pending:
+            tile_bounds, count, depth = pending.pop(0)
+            if count == 0:
+                continue
+            if count <= limit:
+                tiles.append((tile_bounds, count))
+                continue
+            if depth >= _BRUSSELS_MAX_SPLIT_DEPTH:
+                raise AppError(
+                    code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
+                    message="The Brussels selection exceeds the verified single-request feature limit",
+                    details={"max_features_per_request": limit},
+                    status_code=422,
+                )
+            min_x, min_y, max_x, max_y = tile_bounds
+            mid_x, mid_y = (min_x + max_x) / 2, (min_y + max_y) / 2
+            quadrant_counts: list[tuple[tuple[float, ...], int]] = []
+            for quadrant in (
+                (min_x, min_y, mid_x, mid_y), (mid_x, min_y, max_x, mid_y),
+                (min_x, mid_y, mid_x, max_y), (mid_x, mid_y, max_x, max_y),
+            ):
+                if len(request_urls) >= settings.official_vector_max_pages:
+                    raise AppError(
+                        code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
+                        message="Official vector acquisition exceeded the configured page limit",
+                        status_code=422,
+                    )
+                url = OfficialVectorAcquisitionService._brussels_wfs_url(product, quadrant)
+                OfficialVectorAcquisitionService._validate_page_url(url, product, settings)
+                listing, listing_hash, size = OfficialVectorAcquisitionService._read_page(
+                    url, settings, opener, json_listing=False, hits_listing=True,
+                )
+                request_urls.append(url)
+                response_hashes.append(listing_hash)
+                total_bytes += size
+                if total_bytes > settings.official_vector_max_total_response_mb * 1024 * 1024:
+                    raise AppError(
+                        code="OFFICIAL_VECTOR_PROVIDER_RESPONSE_TOO_LARGE",
+                        message="The complete official vector response exceeded the configured transfer limit",
+                        status_code=502,
+                    )
+                quadrant_counts.append((quadrant, listing["numberMatched"]))
+            # When no quadrant holds fewer features than its parent, the
+            # features span the whole rectangle and splitting cannot help.
+            if all(quadrant_count >= count for _, quadrant_count in quadrant_counts):
+                raise AppError(
+                    code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
+                    message="The Brussels selection exceeds the verified single-request feature limit",
+                    details={"max_features_per_request": limit},
+                    status_code=422,
+                )
+            pending.extend((quadrant, quadrant_count, depth + 1) for quadrant, quadrant_count in quadrant_counts)
+        return tiles, total_bytes
+
+    @staticmethod
     def _nature_url(
         settings: Settings,
-        bbox_values: tuple[float, ...],
-        start_index: int,
+        metric_bbox: tuple[float, ...],
+        after: int | None = None,
+        up_to: int | None = None,
+        *,
+        hits: bool = False,
     ) -> str:
+        """A page of the BWK map: an exact window, by key instead of by offset.
+
+        The ``bbox`` filter of the service is approximate, and which objects
+        outside the window it adds differs per request. Pages by offset then
+        skip objects inside the window (81 of 4,867 for 8 x 8 km, measured on
+        2026-12-24). ``INTERSECTS`` always selects the same objects, so pages
+        after the last UIDN are complete and a count can prove it. ``hits``
+        asks only for that count.
+        """
+
+        # A metre of margin for the rounding between coordinate systems.
+        min_x, min_y, max_x, max_y = metric_bbox
+        west, south, east, north = (
+            f"{value:.2f}" for value in (min_x - 1, min_y - 1, max_x + 1, max_y + 1)
+        )
+        ring = f"{west} {south},{east} {south},{east} {north},{west} {north},{west} {south}"
+        conditions = [f"INTERSECTS(SHAPE,POLYGON(({ring})))"]
+        if after is not None:
+            conditions.append(f"UIDN > {after}")
+        if up_to is not None:
+            conditions.append(f"UIDN <= {up_to}")
         query = urlencode(
             {
                 "service": "WFS",
@@ -1631,14 +1864,40 @@ class OfficialVectorAcquisitionService:
                 "request": "GetFeature",
                 "typeNames": "BWK:Bwkhab",
                 "srsName": "EPSG:4326",
-                "bbox": ",".join(f"{value:.8f}" for value in bbox_values) + ",EPSG:4326",
-                "count": settings.official_vector_page_size,
-                "startIndex": start_index,
-                "sortBy": "UIDN",
-                "outputFormat": "application/json",
+                "cql_filter": " AND ".join(conditions),
+                **(
+                    {"resultType": "hits"}
+                    if hits
+                    else {
+                        "count": settings.official_vector_page_size,
+                        "sortBy": "UIDN",
+                        "outputFormat": "application/json",
+                    }
+                ),
             }
         )
         return f"{settings.bwk_wfs_url.rstrip('?')}?{query}"
+
+    @staticmethod
+    def _nature_count_ranges(
+        pages: list[tuple[int, int]], page_size: int
+    ) -> list[tuple[int | None, int | None, int]]:
+        """Key ranges ``(after, up to, objects read)`` to count at the source.
+
+        The service counts no further than 10,000, so each range holds at most
+        9,000 objects. The last range is open, which also proves that nothing
+        follows the last page.
+        """
+
+        step = max(1, 9000 // page_size)
+        ranges: list[tuple[int | None, int | None, int]] = []
+        after = None
+        for start in range(0, max(1, len(pages)), step):
+            block = pages[start : start + step]
+            last = start + step >= len(pages)
+            ranges.append((after, None if last else block[-1][1], sum(count for count, _ in block)))
+            after = block[-1][1] if block else None
+        return ranges
 
     @staticmethod
     def _soil_url(settings: Settings, metric_bbox: tuple[float, ...], start_index: int) -> str:
@@ -1712,6 +1971,50 @@ class OfficialVectorAcquisitionService:
         return count
 
     @staticmethod
+    def _precheck_arcgis_volume(
+        product: OfficialVectorProduct,
+        settings: Settings,
+        scope_wgs84: Any,
+        opener: Callable[..., Any] | None,
+        request_urls: list[str],
+        response_hashes: list[str],
+    ) -> tuple[int, int]:
+        """Refuse an ArcGIS selection that cannot fit before paging through it.
+
+        A dense partition used to page until the feature or page limit and
+        only then fail, so the scheduler split it after minutes of discarded
+        downloads (548 s for one PICC building partition around Charleroi).
+        One bounded count answers the same question first. A count that
+        understates only leaves the paging limits in charge, as before. The
+        count request is recorded with the other requests and is compared
+        with the pages afterwards. Returns the count and the response size for
+        the transfer budget.
+        """
+
+        count_url = OfficialVectorAcquisitionService._spw_url(
+            settings, product, scope_wgs84.bounds, 0, count_only=True,
+        )
+        OfficialVectorAcquisitionService._validate_page_url(count_url, product, settings)
+        listing, listing_hash, size = OfficialVectorAcquisitionService._read_page(
+            count_url, settings, opener, json_listing=True,
+        )
+        request_urls.append(count_url)
+        response_hashes.append(listing_hash)
+        count = OfficialVectorAcquisitionService._arcgis_exact_count(listing)
+        page_size = min(settings.official_vector_page_size, 2000)
+        if (
+            count > settings.official_vector_max_features
+            or math.ceil(count / page_size) + len(request_urls) > settings.official_vector_max_pages
+        ):
+            raise AppError(
+                code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
+                message="The selection exceeds the configured feature or page limit; draw a smaller rectangle",
+                details={"source_count": count, "max_features": settings.official_vector_max_features},
+                status_code=422,
+            )
+        return count, size
+
+    @staticmethod
     def _arcgis_ids_url(product: OfficialVectorProduct, bbox: tuple[float, ...], settings: Settings) -> str:
         query = urlencode({
             "where": "1=1",
@@ -1725,9 +2028,7 @@ class OfficialVectorAcquisitionService:
         return f"{OfficialVectorAcquisitionService._arcgis_query_endpoint(product, settings)}?{query}"
 
     @staticmethod
-    def _arcgis_id_pages(
-        product: OfficialVectorProduct, settings: Settings, payload: dict[str, Any],
-    ) -> Iterator[tuple[str, list[int]]]:
+    def _arcgis_object_ids(payload: dict[str, Any]) -> list[int]:
         object_ids = payload.get("objectIds")
         if "objectIds" in payload and object_ids is None:
             object_ids = []
@@ -1743,6 +2044,30 @@ class OfficialVectorAcquisitionService:
                 message="The official ArcGIS provider did not return a complete, unique OBJECTID list",
                 status_code=502,
             )
+        return object_ids
+
+    @staticmethod
+    def _arcgis_page_ids(source_features: list) -> list[int]:
+        """The OBJECTIDs of a page, needed to prove that paging was complete."""
+
+        object_ids = []
+        for feature in source_features:
+            properties = feature.get("properties") if isinstance(feature, dict) else None
+            object_id = properties.get("OBJECTID") if isinstance(properties, dict) else None
+            if type(object_id) is not int:
+                raise AppError(
+                    code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                    message="An ArcGIS feature has no OBJECTID, so the completeness of the pages cannot be verified",
+                    status_code=502,
+                )
+            object_ids.append(object_id)
+        return object_ids
+
+    @staticmethod
+    def _arcgis_id_pages(
+        product: OfficialVectorProduct, settings: Settings, payload: dict[str, Any],
+    ) -> Iterator[tuple[str, list[int]]]:
+        object_ids = OfficialVectorAcquisitionService._arcgis_object_ids(payload)
         batch_size = min(settings.official_vector_page_size, 150)
         if (
             len(object_ids) > settings.official_vector_max_features
@@ -1859,11 +2184,7 @@ class OfficialVectorAcquisitionService:
         start_index: int,
     ) -> str:
         if product.endpoint_kind == "bwk_wfs":
-            return OfficialVectorAcquisitionService._nature_url(
-                settings,
-                tuple(scope_wgs84.bounds),
-                start_index,
-            )
+            return OfficialVectorAcquisitionService._nature_url(settings, tuple(scope_metric.bounds))
         if product.endpoint_kind == "dov_wfs":
             return OfficialVectorAcquisitionService._soil_url(
                 settings,
@@ -1973,7 +2294,7 @@ class OfficialVectorAcquisitionService:
             return None
         dimension = 2 if any("Polygon" in item for item in product.geometry_types) else 1
         try:
-            source_geometry = shape(feature.get("geometry"))
+            source_geometry = _source_shape(feature.get("geometry"))
         except Exception as exc:
             raise AppError(
                 code="OFFICIAL_VECTOR_PROVIDER_INVALID_GEOMETRY",
@@ -2012,18 +2333,44 @@ class OfficialVectorAcquisitionService:
         )
         if clipped_wgs84 is None:
             return None
-        identity = (
-            raw.get(product.identity_field or "")
-            or feature.get("id")
-            or raw.get("OBJECTID")
+        return OfficialVectorAcquisitionService._finish_regional_feature(
+            product,
+            feature,
+            raw,
+            covered=scope_metric.covers(source_metric),
+            dimension=dimension,
+            clipped_metric=clipped_metric,
+            clipped_wgs84=clipped_wgs84,
+            coverage_scope=coverage_scope,
         )
+
+    @staticmethod
+    def source_feature_id(product: OfficialVectorProduct, feature: dict[str, Any]) -> str:
+        """The official identity of a source feature, prefixed with its collection."""
+
+        raw = feature.get("properties") or {}
+        identity = raw.get(product.identity_field or "") or feature.get("id") or raw.get("OBJECTID")
         if identity in (None, ""):
             raise AppError(
                 code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
                 message=f"{product.display_name} returned a feature without an official identity",
                 status_code=502,
             )
-        feature_id = f"{product.collection}:{str(identity).strip() if product.identity_manifest else identity}"
+        return f"{product.collection}:{str(identity).strip() if product.identity_manifest else identity}"
+
+    @staticmethod
+    def _finish_regional_feature(
+        product: OfficialVectorProduct,
+        feature: dict[str, Any],
+        raw: dict[str, Any],
+        *,
+        covered: bool,
+        dimension: int,
+        clipped_metric: Any,
+        clipped_wgs84: Any,
+        coverage_scope: str,
+    ) -> dict[str, Any]:
+        feature_id = OfficialVectorAcquisitionService.source_feature_id(product, feature)
         properties = {
             **raw,
             "source_name": product.source_name,
@@ -2036,7 +2383,7 @@ class OfficialVectorAcquisitionService:
             "coverage_zones": list(product.coverage_zones),
             "source_version": product.source_version,
             "attribution": product.attribution,
-            "geometry_clipped_to_selection": not scope_metric.covers(source_metric),
+            "geometry_clipped_to_selection": not covered,
         }
         if dimension == 2:
             properties["clipped_area_ha"] = round(float(clipped_metric.area) / 10_000.0, 8)
@@ -2086,13 +2433,202 @@ class OfficialVectorAcquisitionService:
         }
 
     @staticmethod
+    def _normalize_page(
+        product: OfficialVectorProduct,
+        features: list[Any],
+        scope_metric: Any,
+        coverage_scope: str,
+        proven_outside: list[int] | None = None,
+        checks: list[Any] | None = None,
+    ) -> list[dict[str, Any] | None]:
+        """Normalise one page of features, in feature order.
+
+        When ``proven_outside`` is given, one entry is appended per feature
+        that provably does not belong to the selection: excluded by the
+        product's property filter, or a valid or repaired geometry that does
+        not intersect the selection. Features dropped for any other reason are
+        not counted.
+
+        Equivalent to ``_normalize_feature`` per feature. The page is
+        reprojected with one pyproj call, tested against the selection and
+        clipped in bulk; polygons that need repair are repaired once and then
+        join the others. Features that do not parse, have a Z or cannot be
+        repaired take the per-feature path, which also raises its errors in
+        feature order.
+
+        ``checks`` holds the result of ``checked_geometries`` per feature.
+        """
+
+        regional = OfficialVectorAcquisitionService._is_regional(product)
+        results: list[dict[str, Any] | None] = [None] * len(features)
+        dimension = OfficialVectorAcquisitionService._page_dimension(product)
+        already_metric = regional and product.response_crs == "EPSG:31370"
+        candidates: list[int] = []
+        raws: dict[int, dict[str, Any]] = {}
+        parsed: list[Any] = []
+        for position, feature in enumerate(features):
+            if not isinstance(feature, dict):
+                continue
+            raw = dict(feature.get("properties") or {})
+            if regional and product.property_filter and any(
+                str(raw.get(property_name) or "") not in allowed_values
+                for property_name, allowed_values in product.property_filter.items()
+            ):
+                if proven_outside is not None:
+                    proven_outside.append(position)
+                continue
+            try:
+                geometry = _source_shape(feature.get("geometry"))
+            except Exception:
+                geometry = None
+            candidates.append(position)
+            raws[position] = raw
+            parsed.append(geometry)
+
+        count = len(candidates)
+        geometries = np.empty(count, dtype=object)
+        geometries[:] = parsed
+        metric, fast, _ = OfficialVectorAcquisitionService._metric_geometries(
+            geometries,
+            dimension,
+            already_metric=already_metric,
+            checks=None if checks is None else [checks[position] for position in candidates],
+            scope_metric=scope_metric,
+        )
+        shapely.prepare(scope_metric)
+        hits = np.zeros(count, dtype=bool)
+        inside = np.zeros(count, dtype=bool)
+        hits[fast] = shapely.intersects(scope_metric, metric[fast])
+        inside[hits] = shapely.covers(scope_metric, metric[hits])
+        # A feature wholly inside needs no clipping. One crossing the edge is
+        # clipped once; when the cut is a valid geometry of the product's
+        # dimension it is kept as it is.
+        clipped = np.empty(count, dtype=object)
+        clipped[inside] = metric[inside]
+        crossing = hits & ~inside
+        if crossing.any():
+            clipped[crossing] = shapely.intersection(metric[crossing], scope_metric)
+            crossing[crossing] &= np.isin(shapely.get_type_id(clipped[crossing]), _FAST_TYPE_IDS[dimension])
+            crossing[crossing] &= ~shapely.is_empty(clipped[crossing])
+            crossing[crossing] &= shapely.is_valid(clipped[crossing])
+            if dimension == 2:
+                crossing[crossing] &= shapely.area(clipped[crossing]) > 0
+        kept = inside | crossing
+        back = np.empty(count, dtype=object)
+        if kept.any():
+            back[kept] = shapely.transform(clipped[kept], _BULK_TO_WGS84)
+            kept[kept] &= shapely.is_valid(back[kept]) & ~shapely.is_empty(back[kept])
+        # A cut that is not clean (it also holds points or lines, or lost its
+        # validity in WGS84) is repaired from here, not from the source again.
+        for slot in np.flatnonzero(hits & ~kept):
+            clipped[slot] = OfficialVectorAcquisitionService._dimensional(clipped[slot], dimension)
+            if clipped[slot] is None or (dimension == 2 and clipped[slot].area <= 0):
+                continue
+            back[slot] = OfficialVectorAcquisitionService._dimensional(
+                shapely.transform(clipped[slot], _BULK_TO_WGS84), dimension
+            )
+            kept[slot] = back[slot] is not None
+        # A fast feature that missed the selection is dropped, a kept one is
+        # finished here, one without a usable cut only touches the selection,
+        # and everything else takes the per-feature path.
+        for slot, position in enumerate(candidates):
+            feature = features[position]
+            if fast[slot] and not hits[slot]:
+                if proven_outside is not None:
+                    proven_outside.append(position)
+                continue
+            if fast[slot] and not kept[slot]:
+                continue
+            if kept[slot] and regional:
+                results[position] = OfficialVectorAcquisitionService._finish_regional_feature(
+                    product,
+                    feature,
+                    raws[position],
+                    covered=bool(inside[slot]),
+                    dimension=dimension,
+                    clipped_metric=clipped[slot],
+                    clipped_wgs84=back[slot],
+                    coverage_scope=coverage_scope,
+                )
+            elif kept[slot]:
+                results[position] = OfficialVectorAcquisitionService._finish_polygonal_feature(
+                    product,
+                    feature,
+                    covered=bool(inside[slot]),
+                    clipped_metric=clipped[slot],
+                    clipped_wgs84=back[slot],
+                    coverage_scope=coverage_scope,
+                )
+            else:
+                results[position] = OfficialVectorAcquisitionService._normalize_feature(
+                    product, feature, scope_metric, coverage_scope
+                )
+                if (
+                    results[position] is None
+                    and proven_outside is not None
+                    and (
+                        OfficialVectorAcquisitionService._envelope_misses_scope(
+                            parsed[slot], scope_metric, already_metric=already_metric
+                        )
+                        or (
+                            not regional
+                            and OfficialVectorAcquisitionService._repaired_polygon_misses_scope(parsed[slot], scope_metric)
+                        )
+                    )
+                ):
+                    proven_outside.append(position)
+        return results
+
+    @staticmethod
+    def _repaired_polygon_misses_scope(geometry: Any, scope_metric: Any) -> bool:
+        """Whether a polygonal feature, after the same repair the per-feature
+        path applies, is a non-empty area that does not touch the selection.
+
+        A provider polygon can be invalid (for example self-intersecting) while
+        its bounding box still overlaps the selection. Repair keeps all of its
+        linework, so a repaired area that misses the selection proves the
+        feature lies outside it. A geometry that cannot be repaired proves
+        nothing.
+        """
+        if geometry is None:
+            return False
+        try:
+            source = OfficialVectorAcquisitionService._polygonal(geometry)
+            if source is None:
+                return False
+            metric = OfficialVectorAcquisitionService._polygonal(transform(_TO_LAMBERT72.transform, source))
+        except Exception:
+            return False
+        return metric is not None and not metric.is_empty and metric.area > 0 and not metric.intersects(scope_metric)
+
+    @staticmethod
+    def _envelope_misses_scope(geometry: Any, scope_metric: Any, *, already_metric: bool) -> bool:
+        """Whether a geometry, valid or not, provably lies outside the selection.
+
+        Every part of a feature lies inside the bounding box of its
+        coordinates, also when the geometry itself is invalid. When that box,
+        taken in Lambert 72, does not touch the selection, the feature cannot
+        belong to it. A missing or empty geometry proves nothing.
+        """
+        if geometry is None or shapely.is_empty(geometry):
+            return False
+        try:
+            metric = geometry if already_metric else shapely.transform(geometry, _BULK_TO_LAMBERT72)
+            bounds = shapely.bounds(metric)
+        except Exception:
+            return False
+        if not np.all(np.isfinite(bounds)):
+            return False
+        return not shapely.box(*bounds).intersects(scope_metric)
+
+    @staticmethod
     def _normalize_feature(
         product: OfficialVectorProduct,
         feature: dict[str, Any],
         scope_metric: Any,
         coverage_scope: str,
     ) -> dict[str, Any] | None:
-        if product.endpoint_kind in _ARCGIS_ENDPOINT_KINDS or product.endpoint_kind in _BRUSSELS_ENVIRONMENT_ENDPOINTS or product.endpoint_kind == "urbis_wfs":
+        if OfficialVectorAcquisitionService._is_regional(product):
             return OfficialVectorAcquisitionService._normalize_regional_feature(
                 product,
                 feature,
@@ -2122,6 +2658,25 @@ class OfficialVectorAcquisitionService:
         )
         if clipped_wgs84 is None:
             return None
+        return OfficialVectorAcquisitionService._finish_polygonal_feature(
+            product,
+            feature,
+            covered=scope_metric.covers(source_metric),
+            clipped_metric=clipped_metric,
+            clipped_wgs84=clipped_wgs84,
+            coverage_scope=coverage_scope,
+        )
+
+    @staticmethod
+    def _finish_polygonal_feature(
+        product: OfficialVectorProduct,
+        feature: dict[str, Any],
+        *,
+        covered: bool,
+        clipped_metric: Any,
+        clipped_wgs84: Any,
+        coverage_scope: str,
+    ) -> dict[str, Any]:
         raw = dict(feature.get("properties") or {})
         if product.theme == "nature_value":
             raw_id = str(feature.get("id") or raw.get("UIDN") or raw.get("OIDN") or "").strip()
@@ -2162,7 +2717,7 @@ class OfficialVectorAcquisitionService:
                 "natura2000_area_ha": round(area_ha * natura_share / 100.0, 8),
                 "regional_biotope_area_ha": round(area_ha * regional_share / 100.0, 8),
                 "uncertain_habitat_area_ha": round(area_ha * uncertain_share / 100.0, 8),
-                "geometry_clipped_to_selection": not scope_metric.covers(source_metric),
+                "geometry_clipped_to_selection": not covered,
             }
         else:
             gid = raw.get("gid")
@@ -2205,7 +2760,7 @@ class OfficialVectorAcquisitionService:
                 "soil_map_title": raw.get("Eenduidige_legende_titel"),
                 "clipped_area_ha": round(float(clipped_metric.area) / 10_000.0, 8),
                 "attribution": product.attribution,
-                "geometry_clipped_to_selection": not scope_metric.covers(source_metric),
+                "geometry_clipped_to_selection": not covered,
                 "historical_drainage_limitation": (
                     "Drainage class derives from field data collected between 1949 and 1971 and may differ today."
                 ),
@@ -2225,16 +2780,31 @@ class OfficialVectorAcquisitionService:
         coverage_scope: str,
         settings: Settings,
         opener: Callable[..., Any] | None,
+        stock: StockSelection | None = None,
+        raw_sink: list[dict[str, Any]] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Fetch and clip the features of a selection.
+
+        ``stock`` replaces the requests by objects stored earlier. With
+        ``raw_sink``, the source features are appended there as received and
+        nothing is clipped: that fills the stock.
+        """
+
+        if stock is not None:
+            return OfficialVectorAcquisitionService._stock_features(
+                product, stock, scope_metric, coverage_scope, settings,
+            )
         if product.endpoint_kind == "ngi_topography":
             candidates = ngi_topography_snapshot.read_constructions(
                 settings, scope_wgs84, settings.official_vector_max_features,
             )
+            outside: list[int] = []
             retained = [
-                feature for candidate in candidates
-                if (feature := OfficialVectorAcquisitionService._normalize_regional_feature(
-                    product, candidate, scope_metric, coverage_scope,
-                )) is not None
+                feature
+                for feature in OfficialVectorAcquisitionService._normalize_page(
+                    product, candidates, scope_metric, coverage_scope, outside
+                )
+                if feature is not None
             ]
             return retained, {
                 "request_urls": [ngi_topography_snapshot.DOWNLOAD_URL],
@@ -2243,7 +2813,13 @@ class OfficialVectorAcquisitionService:
                 "page_count": 1,
                 "candidate_feature_count": len(candidates),
                 "feature_count": len(retained),
-                "empty_evidence_kind": "gpkg_spatial_index" if not candidates else None,
+                "empty_evidence_kind": (
+                    "gpkg_spatial_index"
+                    if not candidates
+                    else "candidates_outside_selection"
+                    if not retained and len(outside) == len(candidates)
+                    else None
+                ),
             }
         retained: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
@@ -2251,15 +2827,23 @@ class OfficialVectorAcquisitionService:
         request_urls: list[str] = []
         response_hashes: list[str] = []
         total_bytes = candidate_count = 0
+        proven_outside: list[int] = []
         expected_total: int | None = None
         id_pages = None
+        precount: int | None = None
+        paged_object_ids: set[int] = set()
+        upcoming_id_urls: list[str] = []
         requested_ids = None
         brussels_count = None
+        brussels_tiles: list[tuple[tuple[float, ...], int]] = []
+        brussels_tile_count = 0
         empty_evidence_kind = None
         brussels_wfs = product.endpoint_kind in _BRUSSELS_ENVIRONMENT_ENDPOINTS
         filtered_urbis = product.property_filter if product.endpoint_kind == "urbis_wfs" else None
         habitat_inventory = product.endpoint_kind == "spw_natura_habitats"
         last_habitat_id = ""
+        nature_map = product.endpoint_kind == "bwk_wfs"
+        nature_pages: list[tuple[int, int]] = []
         if product.identity_manifest or brussels_wfs or filtered_urbis or habitat_inventory:
             if habitat_inventory:
                 listing_url = OfficialVectorAcquisitionService._spw_url(
@@ -2294,7 +2878,9 @@ class OfficialVectorAcquisitionService:
                     )
                 next_url = OfficialVectorAcquisitionService._spw_url(settings, product, scope_wgs84.bounds, 0)
             elif product.identity_manifest:
-                id_pages = OfficialVectorAcquisitionService._arcgis_id_pages(product, settings, listing)
+                manifest_pages = list(OfficialVectorAcquisitionService._arcgis_id_pages(product, settings, listing))
+                upcoming_id_urls = [url for url, _ in manifest_pages]
+                id_pages = iter(manifest_pages)
                 next_url, requested_ids = next(id_pages, (None, None))
                 # SPW flood counts can understate positive selections. For an empty
                 # ID manifest we still require independent agreement from the count.
@@ -2315,240 +2901,370 @@ class OfficialVectorAcquisitionService:
                 brussels_count = listing["numberMatched"]
                 if brussels_count == 0:
                     empty_evidence_kind = "wfs_hits"
-                if brussels_count > min(settings.official_vector_page_size, settings.official_vector_max_features, 1000):
-                    raise AppError(
-                        code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
-                        message="The Brussels selection exceeds the verified single-request feature limit",
-                        status_code=422,
-                    )
-                next_url = (
-                    OfficialVectorAcquisitionService._brussels_wfs_url(product, scope_metric.bounds, brussels_count)
-                    if brussels_count else None
+                brussels_tiles, total_bytes = OfficialVectorAcquisitionService._brussels_tiles(
+                    product, scope_metric.bounds, brussels_count, settings, opener,
+                    request_urls, response_hashes, total_bytes,
                 )
+                brussels_tile_count = len(brussels_tiles)
+                next_url = None
+                if brussels_tiles:
+                    tile_bounds, brussels_count = brussels_tiles.pop(0)
+                    next_url = OfficialVectorAcquisitionService._brussels_wfs_url(product, tile_bounds, brussels_count)
         else:
+            if product.endpoint_kind in _ARCGIS_ENDPOINT_KINDS:
+                precount, precount_bytes = OfficialVectorAcquisitionService._precheck_arcgis_volume(
+                    product, settings, scope_wgs84, opener, request_urls, response_hashes,
+                )
+                total_bytes += precount_bytes
             next_url = OfficialVectorAcquisitionService._page_url(
                 product, settings, scope_wgs84, scope_metric, 0,
             )
         start_index = 0
-        seen_pages: set[str] = set()
-        while next_url:
-            OfficialVectorAcquisitionService._validate_page_url(
-                next_url,
-                product,
-                settings,
-            )
-            if next_url in seen_pages:
-                raise AppError(
-                    code="OFFICIAL_VECTOR_PROVIDER_PAGINATION_LOOP",
-                    message="The official provider repeated a pagination URL",
-                    status_code=502,
+        # Pages download ahead of normalisation: the next page in general, and
+        # up to ``_PREFETCH_ID_PAGES`` pages when the OBJECTID manifest already
+        # fixes every page URL.
+        prefetch = ThreadPoolExecutor(
+            max_workers=OfficialVectorAcquisitionService._PREFETCH_ID_PAGES,
+            thread_name_prefix="official-vector-prefetch",
+        )
+        ahead: dict[str, Future[tuple[dict[str, Any], str, int]]] = {}
+        try:
+            seen_pages: set[str] = set()
+            while next_url:
+                OfficialVectorAcquisitionService._validate_page_url(
+                    next_url,
+                    product,
+                    settings,
                 )
-            if len(request_urls) >= settings.official_vector_max_pages:
-                raise AppError(
-                    code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
-                    message="Official vector acquisition exceeded the configured page limit",
-                    status_code=422,
-                )
-            seen_pages.add(next_url)
-            payload, response_hash, response_size = OfficialVectorAcquisitionService._read_page(
-                next_url, settings, opener
-            )
-            request_urls.append(next_url)
-            response_hashes.append(response_hash)
-            total_bytes += response_size
-            if total_bytes > settings.official_vector_max_total_response_mb * 1024 * 1024:
-                raise AppError(
-                    code="OFFICIAL_VECTOR_PROVIDER_RESPONSE_TOO_LARGE",
-                    message="The complete official vector response exceeded the configured transfer limit",
-                    status_code=502,
-                )
-            source_features = payload.get("features")
-            if not isinstance(source_features, list):
-                raise AppError(
-                    code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
-                    message="The official FeatureCollection has no feature list",
-                    status_code=502,
-                )
-            if habitat_inventory:
-                for feature in source_features:
-                    properties = feature.get("properties") if isinstance(feature, dict) else None
-                    identity = properties.get("ID_UNIQUE") if isinstance(properties, dict) else None
-                    if not isinstance(identity, str) or not identity.strip() or identity <= last_habitat_id:
-                        raise AppError(
-                            code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
-                            message="The SPW habitat inventory returned a missing, duplicated or unordered ID_UNIQUE",
-                            status_code=502,
-                        )
-                    last_habitat_id = identity
-            if requested_ids is not None:
-                source_features = OfficialVectorAcquisitionService._verified_arcgis_id_page(
-                    product, source_features, requested_ids, seen_manifest_identities,
-                )
-                if payload.get("exceededTransferLimit") is True:
+                if next_url in seen_pages:
                     raise AppError(
-                        code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
-                        message="The official ArcGIS provider reported a truncated OBJECTID response",
+                        code="OFFICIAL_VECTOR_PROVIDER_PAGINATION_LOOP",
+                        message="The official provider repeated a pagination URL",
                         status_code=502,
                     )
-            if brussels_count is not None:
-                if len(source_features) != brussels_count or payload.get("exceededTransferLimit") is True:
-                    raise AppError(
-                        code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
-                        message="The Brussels WFS feature response did not match the verified feature count",
-                        status_code=502,
-                    )
-            if brussels_count is not None or (filtered_urbis and source_features):
-                crs = payload.get("crs")
-                crs_properties = crs.get("properties") if isinstance(crs, dict) else None
-                if not isinstance(crs_properties, dict) or crs_properties.get("name") not in {
-                    "EPSG:31370", "urn:ogc:def:crs:EPSG::31370",
-                }:
-                    raise AppError(
-                        code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
-                        message="The Brussels WFS did not return the expected EPSG:31370 geometry",
-                        status_code=502,
-                    )
-                for feature in source_features:
-                    properties = feature.get("properties") if isinstance(feature, dict) else None
-                    identity = properties.get(product.identity_field or "") if isinstance(properties, dict) else None
-                    if filtered_urbis and (not isinstance(properties, dict) or any(
-                        properties.get(name) not in values for name, values in filtered_urbis.items()
-                    )):
-                        raise AppError(
-                            code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
-                            message="The official UrbIS WFS returned an unexpected land-cover class",
-                            status_code=502,
-                        )
-                    if (
-                        not isinstance(identity, (str, int)) or isinstance(identity, bool)
-                        or not str(identity).strip() or str(identity).strip() in seen_manifest_identities
-                    ):
-                        raise AppError(
-                            code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
-                            message="The Brussels WFS returned a missing or duplicate feature identity",
-                            status_code=502,
-                        )
-                    seen_manifest_identities.add(str(identity).strip())
-            raw_matched = payload.get("numberMatched", payload.get("totalFeatures"))
-            if raw_matched not in (None, "unknown"):
-                if type(raw_matched) is int and raw_matched >= 0:
-                    matched = raw_matched
-                elif isinstance(raw_matched, str) and re.fullmatch(r"[0-9]{1,20}", raw_matched):
-                    matched = int(raw_matched)
-                else:
-                    raise AppError(
-                        code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
-                        message="The official WFS returned an invalid numberMatched value",
-                        status_code=502,
-                    )
-                if expected_total is None:
-                    expected_total = matched
-                elif expected_total != matched:
-                    raise AppError(
-                        code="OFFICIAL_VECTOR_PROVIDER_UNSTABLE_PAGINATION",
-                        message="The official WFS numberMatched changed during pagination",
-                        status_code=502,
-                    )
-            for source_feature in source_features:
-                candidate_count += 1
-                if not isinstance(source_feature, dict):
-                    continue
-                normalized = OfficialVectorAcquisitionService._normalize_feature(
-                    product, source_feature, scope_metric, coverage_scope
-                )
-                if normalized is None or normalized["id"] in seen_ids:
-                    continue
-                seen_ids.add(normalized["id"])
-                if len(retained) >= settings.official_vector_max_features:
+                if len(request_urls) >= settings.official_vector_max_pages:
                     raise AppError(
                         code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
-                        message="The selection exceeds the configured feature limit; draw a smaller rectangle",
-                        details={"max_features": settings.official_vector_max_features},
+                        message="Official vector acquisition exceeded the configured page limit",
                         status_code=422,
                     )
-                retained.append(normalized)
-            returned = payload.get("numberReturned", len(source_features))
-            try:
-                returned_count = int(returned)
-            except (TypeError, ValueError) as exc:
-                raise AppError(
-                    code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
-                    message="The official WFS returned an invalid numberReturned value",
-                    status_code=502,
-                ) from exc
-            if returned_count != len(source_features):
-                raise AppError(
-                    code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
-                    message="The official WFS numberReturned does not match its feature payload",
-                    status_code=502,
-                )
-            start_index += returned_count
-            if filtered_urbis and (type(expected_total) is not int or start_index > expected_total):
-                raise AppError(
-                    code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
-                    message="The filtered UrbIS features disagree with the official hits count",
-                    status_code=502,
-                )
-            arcgis_has_more = payload.get("exceededTransferLimit") is True
-            if habitat_inventory:
-                if start_index > expected_total or (not returned_count and (start_index < expected_total or arcgis_has_more)):
+                seen_pages.add(next_url)
+                pending_page = ahead.pop(next_url, None)
+                if pending_page is not None:
+                    payload, response_hash, response_size = pending_page.result()
+                else:
+                    payload, response_hash, response_size = OfficialVectorAcquisitionService._read_page(
+                        next_url, settings, opener
+                    )
+                request_urls.append(next_url)
+                response_hashes.append(response_hash)
+                total_bytes += response_size
+                if total_bytes > settings.official_vector_max_total_response_mb * 1024 * 1024:
                     raise AppError(
-                        code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
-                        message="The SPW habitat features disagree with the count for the native selection",
+                        code="OFFICIAL_VECTOR_PROVIDER_RESPONSE_TOO_LARGE",
+                        message="The complete official vector response exceeded the configured transfer limit",
                         status_code=502,
                     )
-                # ArcGIS may mark a full final page as truncated. Probe the next
-                # offset to distinguish an exact page boundary from an undercount.
-                full_page = returned_count >= min(settings.official_vector_page_size, 2000)
-                next_url = (
-                    OfficialVectorAcquisitionService._spw_url(settings, product, scope_wgs84.bounds, start_index)
-                    if start_index < expected_total or full_page or arcgis_has_more else None
-                )
-                if expected_total == 0:
-                    empty_evidence_kind = "arcgis_count"
-            elif brussels_count is not None:
-                next_url = None
-            elif id_pages is not None:
-                next_url, requested_ids = next(id_pages, (None, None))
-            elif product.endpoint_kind in _ARCGIS_ENDPOINT_KINDS:
-                if arcgis_has_more and returned_count == 0:
+                source_features = payload.get("features")
+                if not isinstance(source_features, list):
                     raise AppError(
-                        code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
-                        message="The SPW provider reported more records but returned an empty page",
+                        code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                        message="The official FeatureCollection has no feature list",
                         status_code=502,
                     )
-                next_url = (
-                    OfficialVectorAcquisitionService._page_url(
+                if habitat_inventory:
+                    for feature in source_features:
+                        properties = feature.get("properties") if isinstance(feature, dict) else None
+                        identity = properties.get("ID_UNIQUE") if isinstance(properties, dict) else None
+                        if not isinstance(identity, str) or not identity.strip() or identity <= last_habitat_id:
+                            raise AppError(
+                                code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                                message="The SPW habitat inventory returned a missing, duplicated or unordered ID_UNIQUE",
+                                status_code=502,
+                            )
+                        last_habitat_id = identity
+                if nature_map and source_features:
+                    last_uidn = nature_pages[-1][1] if nature_pages else None
+                    for feature in source_features:
+                        properties = feature.get("properties") if isinstance(feature, dict) else None
+                        uidn = properties.get("UIDN") if isinstance(properties, dict) else None
+                        if type(uidn) is not int or (last_uidn is not None and uidn <= last_uidn):
+                            raise AppError(
+                                code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                                message="The BWK WFS returned a missing, duplicated or unordered UIDN",
+                                status_code=502,
+                            )
+                        last_uidn = uidn
+                    nature_pages.append((len(source_features), last_uidn))
+                if requested_ids is not None:
+                    source_features = OfficialVectorAcquisitionService._verified_arcgis_id_page(
+                        product, source_features, requested_ids, seen_manifest_identities,
+                    )
+                    if payload.get("exceededTransferLimit") is True:
+                        raise AppError(
+                            code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
+                            message="The official ArcGIS provider reported a truncated OBJECTID response",
+                            status_code=502,
+                        )
+                if brussels_count is not None:
+                    if len(source_features) != brussels_count or payload.get("exceededTransferLimit") is True:
+                        raise AppError(
+                            code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
+                            message="The Brussels WFS feature response did not match the verified feature count",
+                            status_code=502,
+                        )
+                if brussels_count is not None or (filtered_urbis and source_features):
+                    crs = payload.get("crs")
+                    crs_properties = crs.get("properties") if isinstance(crs, dict) else None
+                    if not isinstance(crs_properties, dict) or crs_properties.get("name") not in {
+                        "EPSG:31370", "urn:ogc:def:crs:EPSG::31370",
+                    }:
+                        raise AppError(
+                            code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                            message="The Brussels WFS did not return the expected EPSG:31370 geometry",
+                            status_code=502,
+                        )
+                    # A Brussels part is one request: identities are unique within
+                    # it, while a feature on a seam also appears in the next part.
+                    page_identities = set() if brussels_count is not None else seen_manifest_identities
+                    for feature in source_features:
+                        properties = feature.get("properties") if isinstance(feature, dict) else None
+                        identity = properties.get(product.identity_field or "") if isinstance(properties, dict) else None
+                        if filtered_urbis and (not isinstance(properties, dict) or any(
+                            properties.get(name) not in values for name, values in filtered_urbis.items()
+                        )):
+                            raise AppError(
+                                code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                                message="The official UrbIS WFS returned an unexpected land-cover class",
+                                status_code=502,
+                            )
+                        if (
+                            not isinstance(identity, (str, int)) or isinstance(identity, bool)
+                            or not str(identity).strip() or str(identity).strip() in page_identities
+                        ):
+                            raise AppError(
+                                code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                                message="The Brussels WFS returned a missing or duplicate feature identity",
+                                status_code=502,
+                            )
+                        page_identities.add(str(identity).strip())
+                raw_matched = payload.get("numberMatched", payload.get("totalFeatures"))
+                if raw_matched not in (None, "unknown"):
+                    if type(raw_matched) is int and raw_matched >= 0:
+                        matched = raw_matched
+                    elif isinstance(raw_matched, str) and re.fullmatch(r"[0-9]{1,20}", raw_matched):
+                        matched = int(raw_matched)
+                    else:
+                        raise AppError(
+                            code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                            message="The official WFS returned an invalid numberMatched value",
+                            status_code=502,
+                        )
+                    if brussels_count is not None:
+                        if matched != brussels_count:
+                            raise AppError(
+                                code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
+                                message="The Brussels WFS feature response did not match the verified feature count",
+                                status_code=502,
+                            )
+                    elif expected_total is None:
+                        expected_total = matched
+                    elif expected_total != matched:
+                        raise AppError(
+                            code="OFFICIAL_VECTOR_PROVIDER_UNSTABLE_PAGINATION",
+                            message="The official WFS numberMatched changed during pagination",
+                            status_code=502,
+                        )
+                returned = payload.get("numberReturned", len(source_features))
+                try:
+                    returned_count = int(returned)
+                except (TypeError, ValueError) as exc:
+                    raise AppError(
+                        code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                        message="The official WFS returned an invalid numberReturned value",
+                        status_code=502,
+                    ) from exc
+                if returned_count != len(source_features):
+                    raise AppError(
+                        code="OFFICIAL_VECTOR_PROVIDER_INVALID_RESPONSE",
+                        message="The official WFS numberReturned does not match its feature payload",
+                        status_code=502,
+                    )
+                start_index += returned_count
+                if filtered_urbis and (type(expected_total) is not int or start_index > expected_total):
+                    raise AppError(
+                        code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
+                        message="The filtered UrbIS features disagree with the official hits count",
+                        status_code=502,
+                    )
+                arcgis_has_more = payload.get("exceededTransferLimit") is True
+                if habitat_inventory:
+                    if start_index > expected_total or (not returned_count and (start_index < expected_total or arcgis_has_more)):
+                        raise AppError(
+                            code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
+                            message="The SPW habitat features disagree with the count for the native selection",
+                            status_code=502,
+                        )
+                    # ArcGIS may mark a full final page as truncated. Probe the next
+                    # offset to distinguish an exact page boundary from an undercount.
+                    full_page = returned_count >= min(settings.official_vector_page_size, 2000)
+                    next_url = (
+                        OfficialVectorAcquisitionService._spw_url(settings, product, scope_wgs84.bounds, start_index)
+                        if start_index < expected_total or full_page or arcgis_has_more else None
+                    )
+                    if expected_total == 0:
+                        empty_evidence_kind = "arcgis_count"
+                elif nature_map:
+                    next_url = (
+                        OfficialVectorAcquisitionService._nature_url(
+                            settings, tuple(scope_metric.bounds), nature_pages[-1][1]
+                        )
+                        if returned_count >= settings.official_vector_page_size
+                        else None
+                    )
+                elif brussels_count is not None:
+                    next_url = None
+                    if brussels_tiles:
+                        tile_bounds, brussels_count = brussels_tiles.pop(0)
+                        next_url = OfficialVectorAcquisitionService._brussels_wfs_url(product, tile_bounds, brussels_count)
+                elif id_pages is not None:
+                    next_url, requested_ids = next(id_pages, (None, None))
+                elif product.endpoint_kind in _ARCGIS_ENDPOINT_KINDS:
+                    if arcgis_has_more and returned_count == 0:
+                        raise AppError(
+                            code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
+                            message="The SPW provider reported more records but returned an empty page",
+                            status_code=502,
+                        )
+                    page_ids = set(OfficialVectorAcquisitionService._arcgis_page_ids(source_features))
+                    brought_new = not page_ids <= paged_object_ids
+                    paged_object_ids |= page_ids
+                    # The SPW server at times leaves ``exceededTransferLimit``
+                    # out of a full first page: 1,000 of 18,782 buildings, and
+                    # no sign of the rest. Paging therefore ends at a page that
+                    # is not full once the count is reached, or at a page that
+                    # brings nothing new; the check after the loop decides
+                    # whether everything arrived.
+                    next_url = (
+                        OfficialVectorAcquisitionService._page_url(
+                            product,
+                            settings,
+                            scope_wgs84,
+                            scope_metric,
+                            start_index,
+                        )
+                        if brought_new and (
+                            arcgis_has_more
+                            or returned_count >= min(settings.official_vector_page_size, 2000)
+                            or start_index < precount
+                        )
+                        else None
+                    )
+                elif returned_count == 0 or (
+                    expected_total is not None and start_index >= expected_total
+                ) or (expected_total is None and returned_count < settings.official_vector_page_size):
+                    if expected_total is not None and start_index != expected_total:
+                        raise AppError(
+                            code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
+                            message="The official WFS did not return every matched feature",
+                            details={"received": start_index, "expected": expected_total},
+                            status_code=502,
+                        )
+                    next_url = None
+                else:
+                    next_url = OfficialVectorAcquisitionService._page_url(
                         product,
                         settings,
                         scope_wgs84,
                         scope_metric,
                         start_index,
                     )
-                    if arcgis_has_more
-                    else None
+                # The next page downloads while this one is normalised. Only an
+                # allowlisted, new URL within the page budget is requested early.
+                if next_url:
+                    if id_pages is not None and next_url in upcoming_id_urls:
+                        position = upcoming_id_urls.index(next_url)
+                        wanted = upcoming_id_urls[position : position + OfficialVectorAcquisitionService._PREFETCH_ID_PAGES]
+                    else:
+                        wanted = [next_url]
+                    for url in wanted:
+                        if (
+                            url in ahead
+                            or url in seen_pages
+                            or len(request_urls) + len(ahead) >= settings.official_vector_max_pages
+                        ):
+                            continue
+                        OfficialVectorAcquisitionService._validate_page_url(url, product, settings)
+                        ahead[url] = prefetch.submit(OfficialVectorAcquisitionService._read_page, url, settings, opener)
+                candidate_count += len(source_features)
+                if raw_sink is not None:
+                    raw_sink.extend(source_features)
+                    continue
+                for normalized in OfficialVectorAcquisitionService._normalize_page(
+                    product, source_features, scope_metric, coverage_scope, proven_outside
+                ):
+                    if normalized is None or normalized["id"] in seen_ids:
+                        continue
+                    seen_ids.add(normalized["id"])
+                    if len(retained) >= settings.official_vector_max_features:
+                        raise AppError(
+                            code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
+                            message="The selection exceeds the configured feature limit; draw a smaller rectangle",
+                            details={"max_features": settings.official_vector_max_features},
+                            status_code=422,
+                        )
+                    retained.append(normalized)
+        finally:
+            prefetch.shutdown(wait=False, cancel_futures=True)
+        if nature_map:
+            for after, up_to, read in OfficialVectorAcquisitionService._nature_count_ranges(
+                nature_pages, settings.official_vector_page_size
+            ):
+                hits_url = OfficialVectorAcquisitionService._nature_url(
+                    settings, tuple(scope_metric.bounds), after, up_to, hits=True
                 )
-            elif returned_count == 0 or (
-                expected_total is not None and start_index >= expected_total
-            ) or (expected_total is None and returned_count < settings.official_vector_page_size):
-                if expected_total is not None and start_index != expected_total:
+                OfficialVectorAcquisitionService._validate_page_url(hits_url, product, settings)
+                hits, hits_hash, hits_size = OfficialVectorAcquisitionService._read_page(
+                    hits_url, settings, opener, hits_listing=True
+                )
+                request_urls.append(hits_url)
+                response_hashes.append(hits_hash)
+                total_bytes += hits_size
+                if hits["numberMatched"] != read:
                     raise AppError(
                         code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
-                        message="The official WFS did not return every matched feature",
-                        details={"received": start_index, "expected": expected_total},
+                        message="The BWK WFS did not return every matched feature",
+                        details={"received": read, "expected": hits["numberMatched"]},
                         status_code=502,
                     )
-                next_url = None
-            else:
-                next_url = OfficialVectorAcquisitionService._page_url(
-                    product,
-                    settings,
-                    scope_wgs84,
-                    scope_metric,
-                    start_index,
+            if candidate_count == 0:
+                empty_evidence_kind = "wfs_hits"
+        if candidate_count and precount is not None and len(paged_object_ids) != precount:
+            # The count can be one off in either direction, and dense pages can
+            # repeat a feature. The OBJECTID list decides whether one is missing.
+            ids_url = OfficialVectorAcquisitionService._arcgis_ids_url(product, scope_wgs84.bounds, settings)
+            OfficialVectorAcquisitionService._validate_page_url(ids_url, product, settings)
+            listing, listing_hash, listing_size = OfficialVectorAcquisitionService._read_page(
+                ids_url, settings, opener, json_listing=True,
+            )
+            request_urls.append(ids_url)
+            response_hashes.append(listing_hash)
+            total_bytes += listing_size
+            listed = set(OfficialVectorAcquisitionService._arcgis_object_ids(listing))
+            missing = listed - paged_object_ids
+            if missing:
+                raise AppError(
+                    code="OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE",
+                    message="The official ArcGIS provider did not return every listed feature",
+                    details={"received": len(paged_object_ids), "expected": len(listed), "missing": len(missing)},
+                    status_code=502,
                 )
         if candidate_count == 0 and not empty_evidence_kind:
-            if product.endpoint_kind in _ARCGIS_ENDPOINT_KINDS:
+            if product.endpoint_kind in _ARCGIS_ENDPOINT_KINDS and precount == 0:
+                # The bounded zero count taken before paging agrees with the
+                # empty feature response.
+                empty_evidence_kind = "arcgis_count"
+            elif product.endpoint_kind in _ARCGIS_ENDPOINT_KINDS:
                 if len(request_urls) >= settings.official_vector_max_pages:
                     raise AppError(
                         code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
@@ -2582,14 +3298,80 @@ class OfficialVectorAcquisitionService:
                 empty_evidence_kind = "arcgis_count"
             elif expected_total == 0 and payload.get("exceededTransferLimit", False) is False:
                 empty_evidence_kind = "wfs_matched_count"
+        elif not retained and not empty_evidence_kind and len(proven_outside) == candidate_count:
+            # Every page was read, and every candidate the service returned for
+            # the bounding box is a valid geometry outside the exact selection
+            # (or excluded by the product filter). That is proof of zero, for
+            # example along the coast where envelopes overlap the sea.
+            empty_evidence_kind = "candidates_outside_selection"
         return retained, {
             "empty_evidence_kind": empty_evidence_kind,
             "candidate_feature_count": candidate_count,
             "feature_count": len(retained),
             "page_count": len(request_urls),
+            **({"brussels_request_parts": brussels_tile_count} if brussels_tile_count > 1 else {}),
             "request_urls": request_urls,
             "response_sha256": response_hashes,
             "response_size_bytes": total_bytes,
+            "reference_truncated": False,
+        }
+
+    @staticmethod
+    def _stock_features(
+        product: OfficialVectorProduct,
+        stock: StockSelection,
+        scope_metric: Any,
+        coverage_scope: str,
+        settings: Settings,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Clip stored source objects exactly as fetched ones."""
+
+        prefix = f"{product.collection}:"
+        features = [
+            {
+                "type": "Feature",
+                "id": feature_id.removeprefix(prefix),
+                "geometry": geometry,
+                "properties": properties,
+            }
+            for _, feature_id, properties, geometry, _ in stock.objects
+        ]
+        checks = [item.checked for item in stock.objects]
+        retained: list[dict[str, Any]] = []
+        proven_outside: list[int] = []
+        for start in range(0, len(features), _STOCK_PAGE_FEATURES):
+            retained.extend(
+                feature
+                for feature in OfficialVectorAcquisitionService._normalize_page(
+                    product,
+                    features[start : start + _STOCK_PAGE_FEATURES],
+                    scope_metric,
+                    coverage_scope,
+                    proven_outside,
+                    checks[start : start + _STOCK_PAGE_FEATURES],
+                )
+                if feature is not None
+            )
+            if len(retained) > settings.official_vector_max_features:
+                raise AppError(
+                    code="OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
+                    message="The selection exceeds the configured feature limit; draw a smaller rectangle",
+                    details={"max_features": settings.official_vector_max_features},
+                    status_code=422,
+                )
+        empty_evidence_kind = None
+        if not features:
+            empty_evidence_kind = "source_stock_tiles"
+        elif not retained and len(proven_outside) == len(features):
+            empty_evidence_kind = "candidates_outside_selection"
+        return retained, {
+            "empty_evidence_kind": empty_evidence_kind,
+            "candidate_feature_count": len(features),
+            "feature_count": len(retained),
+            "page_count": sum(tile["page_count"] for tile in stock.tiles),
+            "request_urls": [url for tile in stock.tiles for url in tile["request_urls"]],
+            "response_sha256": [digest for tile in stock.tiles for digest in tile["response_sha256"]],
+            "response_size_bytes": sum(tile["response_size_bytes"] for tile in stock.tiles),
             "reference_truncated": False,
         }
 
@@ -2721,6 +3503,16 @@ class OfficialVectorAcquisitionService:
             # Reuse prior verified zero receipts, but revalidate positive materializations
             # from before the bounded OBJECTID manifest was required.
             request_hash = hashlib.sha256(f"{request_hash}:arcgis_object_ids_v1".encode()).hexdigest()
+        elif product.endpoint_kind == "bwk_wfs":
+            # Results from before the exact window and the key pages can miss objects.
+            request_hash = hashlib.sha256(f"{request_hash}:uidn_pages_v1".encode()).hexdigest()
+        elif (
+            product.endpoint_kind in _ARCGIS_ENDPOINT_KINDS
+            and product.endpoint_kind != "spw_natura_habitats"
+            and not product.identity_manifest
+        ):
+            # Results from before the pages were checked can stop at a full page.
+            request_hash = hashlib.sha256(f"{request_hash}:checked_pages_v1".encode()).hexdigest()
         if aoi_partition_identity is not None:
             cached = AoiOperationService.find_partition_output(
                 db, project_id,
@@ -2748,6 +3540,15 @@ class OfficialVectorAcquisitionService:
                 else "bounded_selection"
             )
         )
+        stock = SourceStockService.selection(
+            db,
+            SourceStockService.product(OFFICIAL_VECTOR, product.key),
+            scope_wgs84,
+            settings=resolved_settings,
+            opener=opener,
+            force_refresh=payload.force_refresh,
+        )
+        stock_provenance = stock.provenance() if stock is not None else {}
         features, transfer = OfficialVectorAcquisitionService._fetch_features(
             product,
             scope_wgs84,
@@ -2755,6 +3556,7 @@ class OfficialVectorAcquisitionService:
             coverage_scope,
             resolved_settings,
             opener,
+            **({"stock": stock} if stock is not None else {}),
         )
         if aoi_scope_geometry is not None:
             # The metric clipping above bounds provider data. Clip again in
@@ -2782,7 +3584,10 @@ class OfficialVectorAcquisitionService:
             transfer["feature_count"] = len(features)
         acquired_at = datetime.now(UTC)
         source_version = product.source_version
-        observed_at = product.observed_at or acquired_at
+        # A stock result is as old as its oldest tile.
+        observed_at = product.observed_at or (
+            datetime.fromisoformat(stock.oldest_fetched_at) if stock is not None else acquired_at
+        )
         if product.source_name == "brussels_flood_hazard":
             observed_at = None
             timing.update(source_version_basis="declared_model_vintage", observed_at_basis="unverified")
@@ -2796,7 +3601,9 @@ class OfficialVectorAcquisitionService:
             observed_at = None
             timing.update(source_version_basis="validated_geopackage", observed_at_basis="unverified")
         empty_evidence_kind = transfer.get("empty_evidence_kind")
-        proof_of_zero = bool(empty_evidence_kind) and transfer["candidate_feature_count"] == 0
+        proof_of_zero = bool(empty_evidence_kind) and (
+            transfer["candidate_feature_count"] == 0 or empty_evidence_kind == "candidates_outside_selection"
+        )
         if evidence_key and not features and proof_of_zero:
             return {
                 "verified_empty": True, "reused": False, "selection_evidence_key": evidence_key,
@@ -2806,7 +3613,9 @@ class OfficialVectorAcquisitionService:
                 "product_key": product.key, "display_name": product.display_name, "theme": product.theme,
                 "source_name": product.source_name, "provider": product.provider, "source_version": source_version,
                 "catalog_url": product.catalog_url, "attribution": product.attribution,
-                "acquired_at": acquired_at.isoformat(), "feature_count": 0, "candidate_feature_count": 0,
+                "acquired_at": acquired_at.isoformat(), "feature_count": 0,
+                "candidate_feature_count": transfer["candidate_feature_count"],
+                **stock_provenance,
             }
         if not features and not proof_of_zero and (
             aoi_partition_identity is None or transfer["candidate_feature_count"] == 0
@@ -2829,6 +3638,7 @@ class OfficialVectorAcquisitionService:
                 "empty": True,
                 "candidate_feature_count": transfer["candidate_feature_count"],
                 "empty_evidence_kind": empty_evidence_kind,
+                **stock_provenance,
                 "display_name": product.display_name,
                 "acquired_at": acquired_at.isoformat(),
                 "source_name": product.source_name,
@@ -2896,8 +3706,13 @@ class OfficialVectorAcquisitionService:
         provenance_metadata = {
             **(aoi_partition_identity or {}),
             **timing,
-            "acquisition": f"explicit_bounded_{product.service_type.lower().replace(' ', '_')}",
+            "acquisition": (
+                "source_stock_tiles"
+                if stock is not None
+                else f"explicit_bounded_{product.service_type.lower().replace(' ', '_')}"
+            ),
             "acquired_at": acquired_at.isoformat(),
+            **stock_provenance,
             "request_hash": request_hash,
             "request_urls": transfer["request_urls"],
             "response_sha256": transfer["response_sha256"],

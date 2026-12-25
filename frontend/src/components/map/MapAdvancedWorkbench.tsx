@@ -1,3 +1,5 @@
+import { areaLabel } from '../../lib/areaLabel'
+import { SelectionCoverageBadge } from './SelectionCoverageBadge'
 /**
  * The advanced workbench: layer controls, provenance and the full GIS workflow.
  */
@@ -6,7 +8,7 @@ import GeoMap from '../GeoMap'
 import { formatPerformanceDuration } from '../../lib/performanceBudget'
 import { getDatasetSelectionLabel } from '../../lib/datasetDisplay'
 import { formatBboxLabel } from './mapWorkspaceUtils'
-import { coverageStatusLabel, coverageZoneLabel } from './mapWorkspaceThemes'
+import { COVERAGE_THEME_BY_MAP_THEME, coverageStatusLabel, coverageZoneLabel } from './mapWorkspaceThemes'
 import type { MapWorkspaceProps } from './mapWorkspaceProps'
 
 import type { MapWorkspaceViewModel } from './useMapWorkspaceViewModel'
@@ -321,7 +323,7 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
               <option value="">Geen werkgebied</option>
               {areas.map((area) => (
                 <option key={area.id} value={area.id}>
-                  {area.name}
+                  {areaLabel(area.name)}
                 </option>
               ))}
             </select>
@@ -408,6 +410,8 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
           fitDataOnChange={fitMapDataOnChange}
           onFeatureSelect={onSelectMapFeature}
           onMapCoordinateSelect={handleMapCoordinateSelect}
+          onMapBboxPreview={handleMapBboxPreview}
+          onMapBboxSelect={handleMapBboxSelect}
           onViewportChange={onMapViewportChange}
         />
       </div>
@@ -531,6 +535,7 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
             {coverageLoading ? <span className="count-pill">controleren</span> : null}
           </div>
           {coverageError ? <StatusNotice kind="error" variant="inline" message={coverageError} /> : null}
+          <SelectionCoverageBadge coverage={coverage} theme={COVERAGE_THEME_BY_MAP_THEME[activeTheme.id]} loading={coverageLoading} />
           {coverageDurationMs !== null ? (
             <p
               className={coverageBudgetExceeded
@@ -771,7 +776,7 @@ export function MapAdvancedWorkbench({ props, view }: MapAdvancedWorkbenchProps)
             </span>
           </div>
           <div className="bbox-select-status">
-            <span>{bboxSelectionMode ? (rectangle.firstCorner ? 'Klik de tegenoverliggende hoek' : 'Klik de eerste hoek op de kaart') : 'Begrenzing EPSG:4326'}</span>
+            <span>{bboxSelectionMode ? (rectangle.firstCorner ? 'Klik de tegenoverliggende hoek' : 'Sleep een rechthoek of klik twee hoeken op de kaart') : 'Begrenzing EPSG:4326'}</span>
             <strong>{formatBboxLabel(currentSelectionBbox)}</strong>
           </div>
           <div className="bbox-select-grid" aria-label="Coördinaten van de gebiedsselectie">

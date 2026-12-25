@@ -46,7 +46,7 @@ class ModelRegistryService:
                 supported_classes=["building", "road", "water", "landuse"],
                 configured=False,
                 status="not_configured",
-                limitation_message="YOLO/PyTorch inference is not configured in Sprint 8; no model is downloaded or executed.",
+                limitation_message="YOLO/PyTorch-inferentie is niet ingesteld; er wordt geen model gedownload of uitgevoerd.",
                 version=None,
             ),
             ModelRegistryService._configured_yolo_capability(
@@ -58,7 +58,7 @@ class ModelRegistryService:
                 display_name="Manual fixture detector",
                 task_type="object_detection",
                 supported_classes=["building"],
-                limitation_message="Fixture detector is for explicit tests/demo fixtures only and is not production inference.",
+                limitation_message="De testdetector dient alleen voor uitdrukkelijke test- en demogegevens en levert geen productieresultaten.",
             ),
         ]
 
@@ -99,7 +99,7 @@ class ModelRegistryService:
                 supported_classes=["building", "vegetation", "water", "landuse"],
                 configured=False,
                 status="not_configured",
-                limitation_message="Segmentation inference is not configured for this placeholder; no model is downloaded or executed.",
+                limitation_message="Segmentatie is voor deze plaatshouder niet ingesteld; er wordt geen model gedownload of uitgevoerd.",
                 version=None,
             ),
             ModelRegistryService._fixture_capability(
@@ -108,7 +108,7 @@ class ModelRegistryService:
                 display_name="Fixture segmenter",
                 task_type="segmentation",
                 supported_classes=["building", "vegetation", "water", "landuse"],
-                limitation_message="Fixture segmenter is for explicit tests/demo fixtures only and is not production inference.",
+                limitation_message="De testsegmentatie dient alleen voor uitdrukkelijke test- en demogegevens en levert geen productieresultaten.",
             ),
             ModelRegistryService._configured_yolo_seg_capability(
                 resolved_settings, yolo_seg_adapter_class
@@ -178,13 +178,13 @@ class ModelRegistryService:
                 except AppError as exc:
                     status = "contract_incomplete"
                     limitation = (
-                        "Configured YOLO segmentation weights are not runnable until their immutable "
-                        f"runtime provenance sidecar validates: {exc.message}"
+                        "De ingestelde YOLO-segmentatiegewichten zijn pas bruikbaar als hun vaste "
+                        f"herkomstbestand gevalideerd is: {exc.message}"
                     )
                 else:
                     configured = True
                     status = "configured"
-                    limitation = "Configured for local YOLO segmentation inference over an existing raster tile manifest."
+                    limitation = "Ingesteld voor lokale YOLO-segmentatie op een bestaand overzicht van rastertegels."
 
         return DetectionModelCapability(
             model_id=settings.yolo_seg_model_id,
@@ -235,13 +235,13 @@ class ModelRegistryService:
                 except AppError as exc:
                     status = "contract_incomplete"
                     limitation = (
-                        "Configured SAM weights are not runnable until their immutable runtime provenance "
-                        f"sidecar validates: {exc.message}"
+                        "De ingestelde SAM-gewichten zijn pas bruikbaar als hun vaste herkomstbestand "
+                        f"gevalideerd is: {exc.message}"
                     )
                 else:
                     configured = True
                     status = "configured"
-                    limitation = "Configured for local class-agnostic SAM segmentation over an existing raster tile manifest."
+                    limitation = "Ingesteld voor lokale, klasse-onafhankelijke SAM-segmentatie op een bestaand overzicht van rastertegels."
 
         return DetectionModelCapability(
             model_id=settings.sam_model_id,
@@ -297,13 +297,13 @@ class ModelRegistryService:
                     except AppError as exc:
                         status = "contract_incomplete"
                         limitation = (
-                            "Configured YOLO weights are not runnable until their immutable runtime provenance "
-                            f"sidecar validates: {exc.message}"
+                            "De ingestelde YOLO-gewichten zijn pas bruikbaar als hun vaste herkomstbestand "
+                            f"gevalideerd is: {exc.message}"
                         )
                     else:
                         configured = True
                         status = "configured"
-                        limitation = "Configured for local YOLO inference over an existing raster tile manifest within its validated area scope."
+                        limitation = "Ingesteld voor lokale YOLO-detectie op een bestaand overzicht van rastertegels, binnen het gevalideerde gebied."
 
         return DetectionModelCapability(
             model_id=settings.yolo_model_id,
@@ -318,7 +318,7 @@ class ModelRegistryService:
             training_scope=(
                 "Operator-managed local weights; the runtime has no nationally governed training-corpus evidence."
             ),
-            validation_scope="Mol and the Kempen operator evidence; no Belgian national validation matrix is bound.",
+            validation_scope="operatorcontrole in Mol en de Kempen, zonder nationale Belgische validatie",
             validated_regions=["flanders_mol_kempen"],
             nationally_validated=False,
             operator_review_required=True,

@@ -82,6 +82,9 @@ class ThematicRasterAcquisitionResult(BaseModel):
 class ThematicRasterSelectionRequest(BaseModel):
     bbox: VectorSelectionBBox
     area_id: UUID | None = None
+    # A large selection is acquired as several partitions of one product. Name
+    # them all so the analysis covers the whole selection, each cell once.
+    dataset_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=4096)
 
 
 class ThematicRasterMetric(BaseModel):
@@ -105,6 +108,8 @@ class ThematicRasterSelectionSummary(BaseModel):
 
 class ThematicRasterSelectionResponse(BaseModel):
     dataset_id: UUID
+    dataset_ids: list[UUID] = Field(default_factory=list)
+    partition_count: int = 1
     product_key: str
     theme: str
     metric_kind: str

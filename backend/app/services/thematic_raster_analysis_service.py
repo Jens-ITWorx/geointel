@@ -9,11 +9,16 @@ from uuid import UUID
 from geoalchemy2.shape import to_shape
 from pyproj import Transformer
 from shapely.geometry import box, mapping
-from shapely.ops import transform as shapely_transform
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.services.raster_cell_selection import select_cells
+from app.services.raster_partition_stream import (
+    RasterPartitionStream,
+    extent_coverage_ratio,
+    extent_note,
+    load_partition_datasets,
+)
 from app.models import Area, Dataset
 from app.schemas.thematic_raster import (
     ThematicRasterMetric,
@@ -25,6 +30,7 @@ from app.services.thematic_raster_acquisition_service import (
     ThematicRasterAcquisitionService,
     ThematicRasterProduct,
 )
+from app.utils.geometry import project_selection
 
 
 class ThematicRasterAnalysisService:
@@ -32,7 +38,7 @@ class ThematicRasterAnalysisService:
     def _load_dataset(db, project_id: UUID, dataset_id: UUID) -> Dataset:
         dataset = db.get(Dataset, dataset_id)
         if not dataset or dataset.project_id != project_id:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         if dataset.dataset_type != "raster" or dataset.source_name != ThematicRasterAcquisitionService.PROVIDER:
             raise AppError(
                 code="INVALID_THEMATIC_RASTER_DATASET",
@@ -58,7 +64,7 @@ class ThematicRasterAnalysisService:
             return selection
         area = db.get(Area, payload.area_id)
         if not area:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         if area.project_id != project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
         selection = selection.intersection(to_shape(area.geometry))
@@ -93,6 +99,10 @@ class ThematicRasterAnalysisService:
         dataset = ThematicRasterAnalysisService._load_dataset(db, project_id, dataset_id)
         product = ThematicRasterAnalysisService._product(dataset)
         selection_4326 = ThematicRasterAnalysisService._selection_geometry(db, project_id, payload)
+        if payload.dataset_ids and set(payload.dataset_ids) != {dataset.id}:
+            return ThematicRasterAnalysisService._analyze_partitions(
+                db, project_id, dataset, product, selection_4326, payload, resolved_settings
+            )
         try:
             import numpy as np
             import rasterio
@@ -105,7 +115,7 @@ class ThematicRasterAnalysisService:
                 if source.crs is None or source.crs.to_epsg() != 31370:
                     raise AppError(code="INVALID_DATASET_CRS", message="Thematic raster CRS must be EPSG:31370", status_code=409)
                 transformer = Transformer.from_crs("EPSG:4326", source.crs, always_xy=True)
-                selection_metric = shapely_transform(transformer.transform, selection_4326)
+                selection_metric = project_selection(transformer.transform, selection_4326)
                 analysis_geometry = selection_metric.intersection(box(*source.bounds))
                 if analysis_geometry.is_empty or analysis_geometry.area <= 0:
                     raise AppError(code="THEMATIC_RASTER_SELECTION_OUTSIDE_DATASET", message="Selection does not overlap the persisted thematic raster", status_code=422)
@@ -148,7 +158,7 @@ class ThematicRasterAnalysisService:
                 valid_cell_count = int(values.size)
                 resolution_x = abs(float(source.res[0]))
                 resolution_y = abs(float(source.res[1]))
-                cell_area_m2 = resolution_x * resolution_y
+                extent_ratio = extent_coverage_ratio(selection_metric, analysis_geometry)
         except AppError:
             raise
         except Exception as exc:
@@ -158,6 +168,111 @@ class ThematicRasterAnalysisService:
                 details={"reason": str(exc)},
                 status_code=500,
             ) from exc
+
+        return ThematicRasterAnalysisService._response(
+            product,
+            payload,
+            dataset_ids=[dataset.id],
+            values=values,
+            positive_count=int(np.count_nonzero(values >= 0.5)),
+            valid_cell_count=valid_cell_count,
+            selected_cell_count=selected_cell_count,
+            coverage_ratio=valid_cell_count / max(1, selected_cell_count) * extent_ratio,
+            cell_selection_warning=cell_selection.warning,
+            resolution_x=resolution_x,
+            resolution_y=resolution_y,
+            limitation_message=" ".join(
+                part for part in (product.limitation_message, extent_note(extent_ratio)) if part
+            ),
+        )
+
+    @staticmethod
+    def _analyze_partitions(
+        db,
+        project_id: UUID,
+        dataset: Dataset,
+        product: ThematicRasterProduct,
+        selection_4326,
+        payload: ThematicRasterSelectionRequest,
+        settings: Settings,
+    ) -> dict:
+        import numpy as np
+
+        datasets = load_partition_datasets(
+            db,
+            project_id,
+            payload.dataset_ids or [],
+            source_name=ThematicRasterAcquisitionService.PROVIDER,
+            product_key=product.key,
+        )
+        if dataset.id not in {item.id for item in datasets}:
+            raise AppError(
+                code="RASTER_PARTITION_SOURCE_MISMATCH",
+                message="The addressed dataset must be one of the requested partitions",
+                status_code=422,
+            )
+        stream = RasterPartitionStream(
+            datasets, selection_4326, max_pixels_per_partition=settings.thematic_raster_max_pixels
+        )
+        selected_cell_count = valid_cell_count = positive_count = 0
+        chunks = []
+        for window in stream:
+            band = np.ma.asarray(window.band, dtype="float64")
+            raw = band.filled(np.nan)
+            valid = window.selected & ~np.ma.getmaskarray(band) & np.isfinite(raw)
+            if window.nodata is not None:
+                valid &= ~np.isclose(raw, window.nodata)
+            values = raw[valid]
+            selected_cell_count += int(window.selected.sum())
+            if values.size == 0:
+                continue
+            ThematicRasterAcquisitionService._validate_values(values, product)
+            valid_cell_count += int(values.size)
+            if product.metric_kind == "binary_area":
+                positive_count += int(np.count_nonzero(values >= 0.5))
+            else:
+                chunks.append(values)
+        if valid_cell_count == 0:
+            raise AppError(
+                code="THEMATIC_RASTER_NO_VALID_DATA",
+                message="The official product contains no valid cells in this selection",
+                status_code=422,
+            )
+        values = np.concatenate(chunks) if chunks else np.asarray([], dtype="float64")
+        return ThematicRasterAnalysisService._response(
+            product,
+            payload,
+            dataset_ids=[item.id for item in datasets],
+            values=values,
+            positive_count=positive_count,
+            valid_cell_count=valid_cell_count,
+            selected_cell_count=selected_cell_count,
+            coverage_ratio=valid_cell_count / max(1, selected_cell_count) * stream.coverage_ratio,
+            cell_selection_warning=None,
+            resolution_x=stream.resolution_x,
+            resolution_y=stream.resolution_y,
+            limitation_message=f"{product.limitation_message} {stream.limitation_note()}",
+        )
+
+    @staticmethod
+    def _response(
+        product: ThematicRasterProduct,
+        payload: ThematicRasterSelectionRequest,
+        *,
+        dataset_ids: list[UUID],
+        values,
+        positive_count: int,
+        valid_cell_count: int,
+        selected_cell_count: int,
+        coverage_ratio: float,
+        cell_selection_warning: str | None,
+        resolution_x: float,
+        resolution_y: float,
+        limitation_message: str,
+    ) -> dict:
+        import numpy as np
+
+        cell_area_m2 = resolution_x * resolution_y
 
         def metric(key: str, label: str, value: float, unit: str, method: str, *, estimate: bool = True) -> ThematicRasterMetric:
             return ThematicRasterMetric(
@@ -170,7 +285,6 @@ class ThematicRasterAnalysisService:
             )
 
         if product.metric_kind == "binary_area":
-            positive_count = int(np.count_nonzero(values >= 0.5))
             positive_area_ha = positive_count * cell_area_m2 / 10_000.0
             positive_share = positive_count / max(1, valid_cell_count) * 100.0
             label = {
@@ -203,7 +317,9 @@ class ThematicRasterAnalysisService:
 
         primary = metrics[0]
         response = ThematicRasterSelectionResponse(
-            dataset_id=dataset.id,
+            dataset_id=dataset_ids[0],
+            dataset_ids=dataset_ids,
+            partition_count=len(dataset_ids),
             product_key=product.key,
             theme=product.theme,
             metric_kind=product.metric_kind,
@@ -211,8 +327,8 @@ class ThematicRasterAnalysisService:
             selection_area_id=payload.area_id,
             selected_cell_count=selected_cell_count,
             valid_cell_count=valid_cell_count,
-            coverage_ratio=round(valid_cell_count / max(1, selected_cell_count), 6),
-            cell_selection_warning=cell_selection.warning,
+            coverage_ratio=round(coverage_ratio, 6),
+            cell_selection_warning=cell_selection_warning,
             resolution_m=round(max(resolution_x, resolution_y), 4),
             observation_year=product.observation_year,
             summary=ThematicRasterSelectionSummary(
@@ -224,7 +340,7 @@ class ThematicRasterAnalysisService:
                 metrics=metrics,
             ),
             unsupported_metrics=ThematicRasterAnalysisService._unsupported_metrics(product),
-            limitation_message=product.limitation_message,
+            limitation_message=limitation_message,
             generated_at=datetime.now(UTC).isoformat(),
         )
         return response.model_dump(mode="json")

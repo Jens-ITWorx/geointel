@@ -24,7 +24,7 @@ def run_change_detection(
 ) -> dict:
     source_dataset = db.get(Dataset, payload.source_dataset_id)
     if not source_dataset:
-        raise AppError(code="DATASET_NOT_FOUND", message="Source dataset not found", status_code=404)
+        raise AppError(code="DATASET_NOT_FOUND", message="Brondataset niet gevonden.", status_code=404)
     assert_guest_project_scope(request, source_dataset.project_id)
     ChangeDetectionService._get_project_vector_dataset(db, payload.source_dataset_id, source_dataset.project_id, "Source")
     ChangeDetectionService._get_project_vector_dataset(db, payload.target_dataset_id, source_dataset.project_id, "Target")

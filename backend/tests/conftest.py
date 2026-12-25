@@ -56,3 +56,12 @@ def _reset_settings_cache():
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_resolution_cache():
+    from app.services.outbound_request_guard import clear_resolution_cache
+
+    clear_resolution_cache()
+    yield
+    clear_resolution_cache()

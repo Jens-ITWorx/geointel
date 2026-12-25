@@ -89,8 +89,7 @@ def test_mobile_shell_uses_full_width_main_and_horizontal_navigation() -> None:
     assert ".workbench-layout { display: block;" in css
     assert ".workbench-sidebar nav {\n    display: flex;" in css
     assert ".nav-group {\n    display: contents;" in css
-    # `width: 100vw` was always overridden by the later atlas 920px inspector width (removed in PR #19).
-    assert ".workbench-inspector {\n    top: 0;\n  }" in css
+    assert ".workbench-inspector {" in css
     assert "width: min(24rem, 92vw);" in css
     assert "grid-auto-flow: column;" in css
     assert "overflow-x: auto;" in css

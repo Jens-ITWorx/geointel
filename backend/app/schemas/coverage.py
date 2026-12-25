@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, model_validator
 
 CoverageStatus = Literal["operational", "partial", "not_configured", "unsupported"]
+SelectionCoverageStatus = Literal["full", "partial", "unknown"]
 CoverageAuthority = Literal["authoritative", "official_context", "contextual"]
 CoverageAcquisitionMode = Literal[
     "operator_archive",
@@ -128,4 +129,5 @@ class CoverageResolveResponse(BaseModel):
     intersected_zones: list[str]
     outside_supported_scope: bool
     items: list[CoverageResolutionItem]
+    selection_coverage: dict[str, SelectionCoverageStatus] = Field(default_factory=dict)
     warnings: list[str]

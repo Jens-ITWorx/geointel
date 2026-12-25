@@ -186,6 +186,12 @@ export const datasetsApi = {
     payload: { bbox: VectorSelectionRequest['bbox']; area_id?: string; product_key: string; dataset_ids?: string[] },
   ): Promise<TerrainSelectionResponse> =>
     apiPost<TerrainSelectionResponse>(`/api/v1/projects/${projectId}/datasets/raster/terrain/select`, payload),
+  /** Queue the partitioned terrain statistics; the job's result_json holds the selection response. */
+  queueTerrainPartitions: (
+    projectId: string,
+    payload: { bbox: VectorSelectionRequest['bbox']; area_id?: string; product_key: string; dataset_ids?: string[] },
+  ): Promise<JobRead> =>
+    apiPost<JobRead>(`/api/v1/projects/${projectId}/datasets/raster/terrain/select/jobs`, payload),
   acquireFloodHazard: (projectId: string, payload: FloodHazardAcquireRequest): Promise<JobRead> =>
     apiPost<JobRead>(`/api/v1/projects/${projectId}/datasets/flood-hazard/acquire`, payload),
   listFloodHazardProducts: (projectId: string): Promise<{ items: FloodHazardProductRead[]; total: number }> =>
@@ -201,6 +207,12 @@ export const datasetsApi = {
     payload: { bbox: VectorSelectionRequest['bbox']; area_id?: string; product_key: string; dataset_ids?: string[] },
   ): Promise<FloodHazardSelectionResponse> =>
     apiPost<FloodHazardSelectionResponse>(`/api/v1/projects/${projectId}/datasets/raster/flood-hazard/select`, payload),
+  /** Queue the partitioned flood-hazard statistics; the job's result_json holds the selection response. */
+  queueFloodHazardPartitions: (
+    projectId: string,
+    payload: { bbox: VectorSelectionRequest['bbox']; area_id?: string; product_key: string; dataset_ids?: string[] },
+  ): Promise<JobRead> =>
+    apiPost<JobRead>(`/api/v1/projects/${projectId}/datasets/raster/flood-hazard/select/jobs`, payload),
   listBathymetrySources: (projectId: string): Promise<{ items: BathymetrySourceRead[]; total: number }> =>
     apiGet<{ items: BathymetrySourceRead[]; total: number }>(
       `/api/v1/projects/${projectId}/datasets/bathymetry/sources`,
@@ -234,6 +246,16 @@ export const datasetsApi = {
     apiPost<JobRead>(`/api/v1/projects/${projectId}/datasets/thematic-raster/acquire`, payload),
   listThematicRasterProducts: (projectId: string): Promise<{ items: ThematicRasterProductRead[]; total: number }> =>
     apiGet<{ items: ThematicRasterProductRead[]; total: number }>(`/api/v1/projects/${projectId}/datasets/thematic-raster/products`),
+  acquireFlandersLandCover: (projectId: string, payload: ThematicRasterAcquireRequest): Promise<JobRead> =>
+    apiPost<JobRead>(`/api/v1/projects/${projectId}/datasets/flanders-land-cover/acquire`, payload),
+  listFlandersLandCoverProducts: (projectId: string): Promise<{ items: ThematicRasterProductRead[]; total: number }> =>
+    apiGet<{ items: ThematicRasterProductRead[]; total: number }>(`/api/v1/projects/${projectId}/datasets/flanders-land-cover/products`),
+  selectFlandersLandCover: (
+    projectId: string,
+    datasetId: string,
+    payload: { bbox: VectorSelectionRequest['bbox']; area_id?: string; dataset_ids?: string[] },
+  ): Promise<ThematicRasterSelectionResponse> =>
+    apiPost<ThematicRasterSelectionResponse>(`/api/v1/projects/${projectId}/datasets/${datasetId}/raster/flanders-land-cover/select`, payload),
   acquireWalous: (projectId: string, payload: ThematicRasterAcquireRequest): Promise<JobRead> =>
     apiPost<JobRead>(`/api/v1/projects/${projectId}/datasets/walous/acquire`, payload),
   listWalousProducts: (projectId: string): Promise<{ items: ThematicRasterProductRead[]; total: number }> =>
@@ -241,13 +263,13 @@ export const datasetsApi = {
   selectThematicRaster: (
     projectId: string,
     datasetId: string,
-    payload: { bbox: VectorSelectionRequest['bbox']; area_id?: string },
+    payload: { bbox: VectorSelectionRequest['bbox']; area_id?: string; dataset_ids?: string[] },
   ): Promise<ThematicRasterSelectionResponse> =>
     apiPost<ThematicRasterSelectionResponse>(`/api/v1/projects/${projectId}/datasets/${datasetId}/raster/thematic/select`, payload),
   selectWalous: (
     projectId: string,
     datasetId: string,
-    payload: { bbox: VectorSelectionRequest['bbox']; area_id?: string },
+    payload: { bbox: VectorSelectionRequest['bbox']; area_id?: string; dataset_ids?: string[] },
   ): Promise<ThematicRasterSelectionResponse> =>
     apiPost<ThematicRasterSelectionResponse>(`/api/v1/projects/${projectId}/datasets/${datasetId}/raster/walous/select`, payload),
   refreshMetadata: (projectId: string, datasetId: string): Promise<DatasetCreateResponse> =>

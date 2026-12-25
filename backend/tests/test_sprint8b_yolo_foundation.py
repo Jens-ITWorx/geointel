@@ -425,7 +425,7 @@ def test_yolo_configured_model_reports_configured_with_local_model_and_dependenc
     assert model.operator_review_required is True
     assert model.validated_regions == ["flanders_mol_kempen"]
     assert model.supported_classes == ["building"]
-    assert "Mol and the Kempen" in (model.validation_scope or "")
+    assert "Mol en de Kempen" in (model.validation_scope or "")
 
 
 def test_yolo_dependency_check_uses_real_imports_not_find_spec() -> None:

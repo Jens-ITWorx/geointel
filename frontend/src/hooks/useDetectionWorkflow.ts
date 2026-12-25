@@ -411,7 +411,7 @@ export function useDetectionWorkflow({
       }
     } catch (error) {
       if (!isAbortError(error) && selectedProjectIdRef.current === projectId) {
-        setDetectionRunError(formatError(error, 'Detection run failed'))
+        setDetectionRunError(formatError(error, 'De gebouwherkenning is mislukt.'))
         setDetectionWorkflowStage('failed')
       }
     } finally {
@@ -613,7 +613,7 @@ export function useDetectionWorkflow({
         detectionQaRequestSequence.current === sequence
         && selectedProjectIdRef.current === projectId
       ) {
-        setDetectionQaError(formatError(error, 'Detection QA failed'))
+        setDetectionQaError(formatError(error, 'De kwaliteitscontrole van de gebouwherkenning is mislukt.'))
       }
       return null
     } finally {

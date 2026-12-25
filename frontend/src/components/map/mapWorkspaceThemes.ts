@@ -14,12 +14,11 @@ import type {
   VectorSelectionBBox,
 } from '../../types'
 import type { MapThemeAcquisition } from '../../hooks/useMapThemeSelectionInsights'
-import { getDatasetDisplayName } from '../../lib/datasetDisplay'
+import { getDatasetDisplayName, getSourceNameDisplayName } from '../../lib/datasetDisplay'
 import {
   deduplicateTemporalSnapshots,
   isSelectionBoundedDataset,
   selectedAreaCoverageZones,
-  selectionAnalysisScale,
   selectionDimensions,
   temporalDatasetAreaMatch,
 } from './mapWorkspaceUtils'
@@ -71,6 +70,14 @@ export interface OnDemandMapProduct extends MapThemeAcquisition {
   attribution: string
   limitationMessage: string
   coverageZones: string[]
+  /** Set when the theme combines one official product per region. */
+  perRegion?: boolean
+}
+
+/** Short theme-list label for a product GeoIntel fetches when the selection is analysed. */
+export function onDemandAvailabilityLabel(product: OnDemandMapProduct): string {
+  if (product.perRegion) return 'Opgehaald bij analyse · bron per regio'
+  return `Opgehaald bij analyse · ${getSourceNameDisplayName(product.sourceName) ?? 'officiële bron'}`
 }
 
 export interface PlannedOnDemandMapProduct extends OnDemandMapProduct {
@@ -91,17 +98,9 @@ export function productSupportsSelection(product: OnDemandMapProduct, bbox: Vect
     const height = Math.ceil(bbox.max_y * 960) - Math.floor(bbox.min_y * 960)
     return width <= 800 && height <= 800 && width * height <= 250_000
   }
-  const scale = selectionAnalysisScale(bbox)
-  if (scale === 'overview') return true
-  const dimensions = selectionDimensions(bbox)
-  if (product.kind === 'dhmv' || product.kind === 'spw_terrain' || product.kind === 'flood_hazard') {
-    return dimensions.areaSquareMetres <= 280_000_000
-  }
-  if (product.kind === 'thematic_raster' || product.kind === 'walous') {
-    return dimensions.widthMetres <= 50_000
-      && dimensions.heightMetres <= 50_000
-      && dimensions.areaSquareMetres <= 2_800_000_000
-  }
+  // Every other on-demand product is fetched directly for a detail selection
+  // and as bounded server partitions beyond that. The raster analyses combine
+  // all partitions one at a time, so no selection size is refused here.
   return true
 }
 
@@ -125,7 +124,7 @@ export const DATA_THEMES: DataTheme[] = [
     label: 'Landbedekking',
     shortLabel: 'Landbedekking',
     description: 'Fysieke en biologische bodembedekking uit een officieel regionaal classificatieraster.',
-    tokens: ['land_cover', 'land_cover_use', 'landbedekking', 'walous', 'occupation du sol'],
+    tokens: ['land_cover', 'land_cover_use', 'landbedekking', 'bodembedekking', 'walous', 'occupation du sol'],
   },
   {
     id: 'space_occupation',
@@ -173,7 +172,7 @@ export const DATA_THEMES: DataTheme[] = [
     id: 'soil',
     label: 'Bodem',
     shortLabel: 'Bodemkaart',
-    description: 'Officiele bodemkartering met bodemtype, textuur en drainageklasse waar de geselecteerde zone door een gekoppelde bron wordt gedekt.',
+    description: 'Officiële bodemkartering met bodemtype, textuur en drainageklasse waar de geselecteerde zone door een gekoppelde bron wordt gedekt.',
     tokens: ['soil', 'bodem', 'bodemkaart', 'bodemtype', 'dov_soil_map'],
   },
   {
@@ -300,7 +299,7 @@ export function coverageZoneLabel(zone: string): string {
 
 export const DATA_THEME_MAP_STYLES: Record<DataThemeId, { fill: string; line: string }> = {
   administrative: { fill: '#5f6f7f', line: '#344554' },
-  buildings: { fill: '#d45f3d', line: '#9f3e24' },
+  buildings: { fill: '#c27c0e', line: '#7d4c00' },
   land_cover: { fill: '#4f7b4f', line: '#315c39' },
   space_occupation: { fill: '#be3e33', line: '#8f2c24' },
   open_space: { fill: '#267a46', line: '#175c32' },
@@ -339,8 +338,16 @@ export function datasetSearchText(dataset: DatasetCreateResponse): string {
 }
 
 export function datasetMatchesTheme(dataset: DatasetCreateResponse, theme: DataTheme): boolean {
+  // UrbIS blocks are physical land cover. Layers acquired before this was
+  // corrected still carry the built-up theme in their metadata.
+  if (dataset.source_name === 'urbis' && dataset.source_metadata?.['product_key'] === 'urbis_land_cover_blocks') {
+    return theme.id === 'land_cover'
+  }
   if (dataset.source_metadata?.['aoi_vector_layer_complete'] === true) {
     return dataset.source_metadata['theme'] === theme.id
+  }
+  if (dataset.source_name === 'statbel' && dataset.reference_layer_name === 'statistical_sectors') {
+    return theme.id === 'population'
   }
   // Governed raster products have one unambiguous semantic theme. Matching
   // them by generic substrings (for example "water" in "waterdiepte") would
@@ -357,7 +364,7 @@ export function datasetMatchesTheme(dataset: DatasetCreateResponse, theme: DataT
   if (dataset.source_name === 'department_omgeving_thematic_raster') {
     return dataset.source_metadata?.['theme'] === theme.id
   }
-  if (dataset.source_name === 'spw_walous_land_cover') {
+  if (['spw_walous_land_cover', 'digitaal_vlaanderen_land_cover'].includes(dataset.source_name ?? '')) {
     return theme.id === 'land_cover'
   }
   if (['dov_soil_map', 'spw_cnsw', 'brussels_soil_quality_index'].includes(dataset.source_name ?? '')) {
@@ -384,6 +391,16 @@ export function datasetMatchesTheme(dataset: DatasetCreateResponse, theme: DataT
 export const SCOPED_VECTOR_ZONES = ['flanders', 'wallonia'] as const
 export type ScopedVectorZone = typeof SCOPED_VECTOR_ZONES[number]
 const SCOPED_VECTOR_THEMES = ['roads', 'buildings'] as const
+
+// Regions a stored layer describes. DHMV acquisitions do not record them,
+// but the product covers Flanders and Brussels.
+export function datasetCoverageZones(dataset: DatasetCreateResponse): string[] {
+  const zones = dataset.source_metadata?.['coverage_zones']
+  if (Array.isArray(zones)) return zones.map(String)
+  if (typeof zones === 'string') return [zones]
+  if (dataset.source_name === 'digitaal_vlaanderen_dhmv') return ['flanders', 'brussels']
+  return []
+}
 
 export function scopedVectorZone(dataset: DatasetCreateResponse | null | undefined): ScopedVectorZone | null {
   const metadata = dataset?.source_metadata
@@ -480,6 +497,28 @@ function isInternalOrStaleAoiVector(dataset: DatasetCreateResponse): boolean {
   return metadata?.['aoi_vector_partition'] === true || metadata?.['aoi_vector_area_changed'] === true
 }
 
+/** The dataset's recorded extent in EPSG:4326, when it has one. */
+export function datasetExtentEpsg4326(dataset: DatasetCreateResponse): [number, number, number, number] | null {
+  const recorded = dataset.source_metadata?.['bbox_epsg4326']
+  const bounds = dataset.bounds_json
+  const values = Array.isArray(recorded) && recorded.length === 4
+    ? recorded.map(Number)
+    : bounds && String(dataset.crs ?? '').toUpperCase() === 'EPSG:4326'
+      ? [bounds.min_x ?? bounds.minx, bounds.min_y ?? bounds.miny, bounds.max_x ?? bounds.maxx, bounds.max_y ?? bounds.maxy].map(Number)
+      : null
+  return values && values.every(Number.isFinite) ? values as [number, number, number, number] : null
+}
+
+/** Whether the dataset's recorded WGS84 extent contains the whole selection. */
+export function datasetExtentCoversSelection(dataset: DatasetCreateResponse, selection: VectorSelectionBBox): boolean {
+  const extent = datasetExtentEpsg4326(dataset)
+  if (!extent) return false
+  const [minX, minY, maxX, maxY] = extent
+  const tolerance = 1e-6
+  return minX <= selection.min_x + tolerance && minY <= selection.min_y + tolerance
+    && maxX >= selection.max_x - tolerance && maxY >= selection.max_y - tolerance
+}
+
 export function datasetCoversSelectedArea(
   dataset: DatasetCreateResponse,
   selectedAreaId: string | null,
@@ -506,6 +545,19 @@ export function datasetCoversSelectedArea(
   if (selectedZones && Array.isArray(configuredZones) && configuredZones.length > 0) {
     const datasetZones = configuredZones.map((zone) => String(zone))
     if (!selectedZones.some((zone) => datasetZones.includes(zone))) {
+      return false
+    }
+  }
+  // A stored layer that lies wholly outside the work area is no source for
+  // it, whatever its theme: a Walloon land-cover window left in the project
+  // must not be offered as local land cover for a Flemish town.
+  const extent = datasetExtentEpsg4326(dataset)
+  if (selectedAreaBBox && extent) {
+    const [minX, minY, maxX, maxY] = extent
+    if (
+      maxX < selectedAreaBBox.min_x || minX > selectedAreaBBox.max_x
+      || maxY < selectedAreaBBox.min_y || minY > selectedAreaBBox.max_y
+    ) {
       return false
     }
   }
@@ -581,7 +633,7 @@ export function pickThemeDataset(
       (dataset.source_name === 'inbo_bwk_natura2000' ? 95_000 : 0) +
       (dataset.source_name === 'agentschap_landbouw_zeevisserij_agricultural_parcels' ? 98_000 : 0) +
       (dataset.source_name === 'department_omgeving_thematic_raster' ? 5_000_000 : 0) +
-      (dataset.source_name === 'spw_walous_land_cover' ? 5_000_000 : 0) +
+      (['spw_walous_land_cover', 'digitaal_vlaanderen_land_cover'].includes(dataset.source_name ?? '') ? 5_000_000 : 0) +
       (dataset.source_name === 'digitaal_vlaanderen_buildings_addresses_register' ? 5_000_000 : 0) +
       (dataset.source_name === 'digitaal_vlaanderen_dhmv' ? 5_000_000 : 0) +
       (['spw_terrain', 'brussels_terrain'].includes(dataset.source_name ?? '') ? 5_000_000 : 0) +
@@ -608,6 +660,41 @@ export function pickThemeDataset(
       - (left.feature_count ?? left.vector_summary?.feature_count ?? 0)
   })
   return candidates[0] ?? null
+}
+
+export interface LegendClass {
+  code: string
+  label: string
+  color: string
+}
+
+/**
+ * The official class legend of a categorical raster, limited to the classes in
+ * the stored selection. Null when the dataset does not carry its colour table.
+ */
+export function categoricalLegendClasses(dataset: DatasetCreateResponse | null): LegendClass[] | null {
+  const metadata = dataset?.source_metadata
+  if (metadata?.['metric_kind'] !== 'categorical_area') return null
+  const labels = metadata['class_labels']
+  const colors = metadata['class_colors']
+  if (!labels || typeof labels !== 'object' || !colors || typeof colors !== 'object') return null
+  const labelMap = labels as Record<string, unknown>
+  const colorMap = colors as Record<string, unknown>
+  const present = metadata['classes_present']
+  const codes = Array.isArray(present) ? present.map(String) : Object.keys(colorMap)
+  const classes = codes.flatMap((code) => {
+    const label = labelMap[code]
+    const color = colorMap[code]
+    return typeof label === 'string' && typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)
+      ? [{ code, label, color }]
+      : []
+  })
+  return classes.length ? classes : null
+}
+
+/** Class maps have no lower or higher value, so a value ramp would mislead. */
+export function isCategoricalRaster(dataset: DatasetCreateResponse | null): boolean {
+  return dataset?.source_metadata?.['metric_kind'] === 'categorical_area'
 }
 
 export function themeIdForDataset(dataset: DatasetCreateResponse | null): DataThemeId | null {
@@ -732,6 +819,10 @@ export function formatDatasetObservation(dataset: DatasetCreateResponse): string
     const observationYear = Number(dataset.source_metadata?.['observation_year'])
     return Number.isFinite(observationYear) ? `WALOUS referentiejaar ${observationYear}` : 'WALOUS landbedekking'
   }
+  if (dataset.source_name === 'digitaal_vlaanderen_land_cover') {
+    const observationYear = Number(dataset.source_metadata?.['observation_year'])
+    return Number.isFinite(observationYear) ? `opname ${observationYear}` : 'Bodembedekkingskaart'
+  }
   const period = dataset.source_metadata?.['acquisition_period']
   if (typeof period === 'string' && period.trim()) {
     return `opnameperiode ${period}`
@@ -742,4 +833,14 @@ export function formatDatasetObservation(dataset: DatasetCreateResponse): string
 export function floodScenarioLabel(dataset: DatasetCreateResponse): string {
   const configured = dataset.source_metadata?.['product_display_name']
   return typeof configured === 'string' && configured.trim() ? configured : getDatasetDisplayName(dataset)
+}
+
+/**
+ * Share of the selection that a measured area covers. Cell-based estimates
+ * count whole edge cells, so they can slightly exceed the selection itself;
+ * a share of the selection is never more than all of it.
+ */
+export function selectionShareLabel(areaHa: number, selectionSquareMetres: number): string {
+  const share = Math.min(100, Math.max(0, (areaHa * 10_000) / selectionSquareMetres * 100))
+  return `${share.toLocaleString('nl-BE', { maximumFractionDigits: 1 })}% dekking`
 }

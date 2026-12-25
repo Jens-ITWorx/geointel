@@ -189,3 +189,62 @@ def test_force_deploys_even_a_documentation_only_change(env: dict[str, object]) 
     forced = _run(env, "--force")
     assert forced.returncode == 0, forced.stderr
     assert _calls(env)[-1] == f"deploy {docs}"
+
+
+FAKE_PRUNE = """#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["FAKE_PRUNE_CALLS"], "a") as calls:
+    calls.write(" ".join(sys.argv[1:]) + "\\n")
+if os.path.exists(os.environ["FAKE_PRUNE_FAIL"]):
+    sys.exit(1)
+print(json.dumps({"removable": [{"name": "predeploy-a"}, {"name": "predeploy-b"}]}))
+"""
+
+
+def _with_backups(env: dict[str, object], *, fail: bool = False) -> Path:
+    remote = Path(env["remote"])  # type: ignore[arg-type]
+    (remote / "scripts").mkdir(exist_ok=True)
+    (remote / "scripts" / "prune_release_backups.py").write_text(FAKE_PRUNE, encoding="utf-8")
+    _commit(remote, "add retention tool")
+    tmp = Path(env["tmp"])  # type: ignore[arg-type]
+    backups = tmp / "backups"
+    backups.mkdir()
+    process_env = env["env"]  # type: ignore[assignment]
+    process_env["GEOINTEL_DEPLOY_BACKUPS_PATH"] = str(backups)  # type: ignore[index]
+    process_env["FAKE_PRUNE_CALLS"] = str(tmp / "prune-calls")  # type: ignore[index]
+    process_env["FAKE_PRUNE_FAIL"] = str(tmp / "prune-fail")  # type: ignore[index]
+    if fail:
+        (tmp / "prune-fail").write_text("1", encoding="utf-8")
+    return tmp / "prune-calls"
+
+
+def test_successful_deploy_prunes_backups_beyond_retention(env: dict[str, object]) -> None:
+    calls = _with_backups(env)
+
+    result = _run(env)
+
+    assert result.returncode == 0, result.stderr
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert "--keep 5" in lines[0] and "--apply" not in lines[0]
+    assert "--apply --confirm-delete 2" in lines[1]
+    assert "Removed 2 pre-deploy backup(s)" in result.stdout
+
+
+def test_pruning_failure_does_not_fail_the_deploy(env: dict[str, object]) -> None:
+    _with_backups(env, fail=True)
+
+    result = _run(env)
+
+    assert result.returncode == 0, result.stderr
+    assert "Pruning pre-deploy backups failed" in result.stdout
+
+
+def test_failed_deploy_does_not_prune(env: dict[str, object]) -> None:
+    calls = _with_backups(env)
+    Path(env["env"]["FAKE_DEPLOY_FAIL"]).write_text("1", encoding="utf-8")  # type: ignore[index]
+
+    result = _run(env)
+
+    assert result.returncode != 0
+    assert not calls.exists()

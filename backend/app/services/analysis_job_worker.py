@@ -16,6 +16,7 @@ from uuid import UUID
 
 from app.db.session import SessionLocal
 from app.models import Job
+from app.services.worker_supervision import run_polling_loop
 
 logger = logging.getLogger("geointel.analysis_worker")
 
@@ -163,10 +164,4 @@ class AnalysisJobWorker:
 
     @staticmethod
     async def run(stop_event: asyncio.Event, poll_seconds: float) -> None:
-        while not stop_event.is_set():
-            processed = await asyncio.to_thread(AnalysisJobWorker.run_once)
-            if processed == 0:
-                try:
-                    await asyncio.wait_for(stop_event.wait(), timeout=poll_seconds)
-                except TimeoutError:
-                    pass
+        await run_polling_loop("analysis", AnalysisJobWorker.run_once, stop_event, poll_seconds)

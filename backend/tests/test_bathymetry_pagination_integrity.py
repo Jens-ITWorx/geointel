@@ -126,3 +126,22 @@ def test_watercourse_names_stop_instead_of_looping_forever() -> None:
     assert exc_info.value.code == "BATHYMETRY_PROVIDER_UNSTABLE_PAGINATION"
     # Bounded, and bounded early: it must not have hammered the provider first.
     assert len(provider.requests) <= 3
+
+
+def test_watercourse_names_continue_after_a_full_page_without_the_flag() -> None:
+    """The server may leave ``exceededTransferLimit`` out while more records follow."""
+
+    records = [
+        {"attributes": {"wlasvl.vhag": code, "VHAG_TABEL.naam": f"Beek {code}"}} for code in (1, 2, 3)
+    ]
+
+    def opener(request: Any, **_kwargs: Any) -> _Response:
+        offset = int(parse_qs(urlparse(request.full_url).query)["resultOffset"][0])
+        return _Response({"features": records[offset : offset + 2]})
+
+    names, urls, _hashes = BathymetryProfileAcquisitionService._fetch_watercourse_names(
+        {1, 2, 3}, _settings(), opener
+    )
+
+    assert sorted(names) == [1, 2, 3]
+    assert len(urls) == 2

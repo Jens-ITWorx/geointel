@@ -4,6 +4,10 @@ export function thematicRasterImageUrl(projectId: string, datasetId: string): st
   return `/api/v1/projects/${projectId}/datasets/${datasetId}/raster/thematic/image`
 }
 
+export function flandersLandCoverImageUrl(projectId: string, datasetId: string): string {
+  return `/api/v1/projects/${projectId}/datasets/${datasetId}/raster/flanders-land-cover/image`
+}
+
 export function walousRasterImageUrl(projectId: string, datasetId: string): string {
   return `/api/v1/projects/${projectId}/datasets/${datasetId}/raster/walous/image`
 }

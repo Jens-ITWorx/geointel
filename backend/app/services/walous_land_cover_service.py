@@ -13,11 +13,16 @@ from uuid import UUID
 from geoalchemy2.shape import to_shape
 from pyproj import Transformer
 from shapely.geometry import box, mapping
-from shapely.ops import transform as shapely_transform
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.models import Area, Dataset, Project
+from app.services.raster_partition_stream import (
+    RasterPartitionStream,
+    extent_coverage_ratio,
+    extent_note,
+    load_partition_datasets,
+)
 from app.schemas.thematic_raster import (
     ThematicRasterAcquireRequest,
     ThematicRasterMetric,
@@ -28,6 +33,7 @@ from app.schemas.thematic_raster import (
     WalousAcquisitionResult,
 )
 from app.services.dataset_service import DatasetService
+from app.utils.geometry import project_selection
 
 
 @dataclass(frozen=True)
@@ -266,7 +272,7 @@ class WalousLandCoverService:
     def _scope_geometry(db, project_id: UUID, payload: ThematicRasterAcquireRequest):
         if not db.get(Project, project_id):
             raise AppError(
-                code="PROJECT_NOT_FOUND", message="Project not found", status_code=404
+                code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404
             )
         if payload.bbox.crs.upper() != "EPSG:4326":
             raise AppError(
@@ -296,7 +302,7 @@ class WalousLandCoverService:
         area = db.get(Area, payload.area_id)
         if area is None or area.project_id != project_id:
             raise AppError(
-                code="AREA_NOT_FOUND", message="Area not found", status_code=404
+                code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404
             )
         selection = selection.intersection(to_shape(area.geometry))
         if selection.is_empty or selection.area <= 0:
@@ -333,7 +339,7 @@ class WalousLandCoverService:
         transformer = Transformer.from_crs(
             "EPSG:4326", WalousLandCoverService.SOURCE_CRS, always_xy=True
         )
-        scope_metric = shapely_transform(transformer.transform, scope_4326)
+        scope_metric = project_selection(transformer.transform, scope_4326)
         try:
             with rasterio.open(source_path) as source:
                 if (
@@ -705,7 +711,7 @@ class WalousLandCoverService:
         dataset = db.get(Dataset, dataset_id)
         if not dataset or dataset.project_id != project_id:
             raise AppError(
-                code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404
+                code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404
             )
         if (
             dataset.dataset_type != "raster"
@@ -746,7 +752,7 @@ class WalousLandCoverService:
         area = db.get(Area, payload.area_id)
         if area is None or area.project_id != project_id:
             raise AppError(
-                code="AREA_NOT_FOUND", message="Area not found", status_code=404
+                code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404
             )
         selection = selection.intersection(to_shape(area.geometry))
         if selection.is_empty or selection.area <= 0:
@@ -759,8 +765,14 @@ class WalousLandCoverService:
 
     @staticmethod
     def analyze(
-        db, project_id: UUID, dataset_id: UUID, payload: ThematicRasterSelectionRequest
+        db,
+        project_id: UUID,
+        dataset_id: UUID,
+        payload: ThematicRasterSelectionRequest,
+        *,
+        settings: Settings | None = None,
     ) -> dict[str, Any]:
+        resolved_settings = settings or get_settings()
         dataset, product = WalousLandCoverService._load_dataset(
             db, project_id, dataset_id
         )
@@ -778,12 +790,52 @@ class WalousLandCoverService:
                 message="Rasterio and numpy are required for WALOUS analysis",
                 status_code=503,
             ) from exc
+        if payload.dataset_ids and set(payload.dataset_ids) != {dataset.id}:
+            datasets = load_partition_datasets(
+                db,
+                project_id,
+                payload.dataset_ids,
+                source_name=WalousLandCoverService.PROVIDER,
+                product_key=product.key,
+            )
+            if dataset.id not in {item.id for item in datasets}:
+                raise AppError(
+                    code="RASTER_PARTITION_SOURCE_MISMATCH",
+                    message="The addressed dataset must be one of the requested partitions",
+                    status_code=422,
+                )
+            stream = RasterPartitionStream(
+                datasets,
+                selection_4326,
+                max_pixels_per_partition=resolved_settings.walous_max_pixels,
+            )
+            class_counts = np.zeros(256, dtype="int64")
+            selected_count = 0
+            for window in stream:
+                raw = np.asarray(np.ma.getdata(window.band), dtype="uint8")
+                valid = (
+                    window.selected
+                    & ~np.ma.getmaskarray(window.band)
+                    & (raw != WalousLandCoverService.NODATA)
+                )
+                selected_count += int(window.selected.sum())
+                class_counts += np.bincount(raw[valid], minlength=256)
+            return WalousLandCoverService._response(
+                product,
+                payload,
+                dataset_ids=[item.id for item in datasets],
+                class_counts=class_counts,
+                selected_count=selected_count,
+                coverage_factor=stream.coverage_ratio,
+                cell_area_m2=stream.resolution_x * stream.resolution_y,
+                note=stream.limitation_note(),
+            )
         try:
             with rasterio.open(dataset.storage_path) as source:
                 transformer = Transformer.from_crs(
                     "EPSG:4326", source.crs, always_xy=True
                 )
-                selection_metric = shapely_transform(
+                selection_metric = project_selection(
                     transformer.transform, selection_4326
                 )
                 geometry = selection_metric.intersection(box(*source.bounds))
@@ -809,16 +861,9 @@ class WalousLandCoverService:
                     & ~np.ma.getmaskarray(band)
                     & (raw != WalousLandCoverService.NODATA)
                 )
-                values = raw[valid]
-                selected_count = int(selected.sum())
-                valid_count = int(values.size)
-                if not valid_count:
-                    raise AppError(
-                        code="WALOUS_NO_VALID_DATA",
-                        message="WALOUS contains no valid cells in this selection",
-                        status_code=422,
-                    )
+                class_counts = np.bincount(raw[valid], minlength=256)
                 cell_area_m2 = abs(float(source.res[0]) * float(source.res[1]))
+                extent_ratio = extent_coverage_ratio(selection_metric, geometry)
         except AppError:
             raise
         except Exception as exc:
@@ -828,10 +873,40 @@ class WalousLandCoverService:
                 details={"reason": str(exc)},
                 status_code=500,
             ) from exc
+        return WalousLandCoverService._response(
+            product,
+            payload,
+            dataset_ids=[dataset.id],
+            class_counts=class_counts,
+            selected_count=int(selected.sum()),
+            coverage_factor=extent_ratio,
+            cell_area_m2=cell_area_m2,
+            note=extent_note(extent_ratio),
+        )
+
+    @staticmethod
+    def _response(
+        product: WalousProduct,
+        payload: ThematicRasterSelectionRequest,
+        *,
+        dataset_ids: list[UUID],
+        class_counts,
+        selected_count: int,
+        coverage_factor: float,
+        cell_area_m2: float,
+        note: str | None,
+    ) -> dict[str, Any]:
+        valid_count = int(class_counts.sum())
+        if not valid_count:
+            raise AppError(
+                code="WALOUS_NO_VALID_DATA",
+                message="WALOUS contains no valid cells in this selection",
+                status_code=422,
+            )
 
         def area_for(classes: set[int]) -> float:
             return float(
-                np.count_nonzero(np.isin(values, list(classes)))
+                sum(int(class_counts[value]) for value in classes)
                 * cell_area_m2
                 / 10_000.0
             )
@@ -866,7 +941,9 @@ class WalousLandCoverService:
         ]
         primary = metrics[0]
         return ThematicRasterSelectionResponse(
-            dataset_id=dataset.id,
+            dataset_id=dataset_ids[0],
+            dataset_ids=dataset_ids,
+            partition_count=len(dataset_ids),
             product_key=product.key,
             theme=WalousLandCoverService.THEME,
             metric_kind=WalousLandCoverService.METRIC_KIND,
@@ -874,7 +951,7 @@ class WalousLandCoverService:
             selection_area_id=payload.area_id,
             selected_cell_count=selected_count,
             valid_cell_count=valid_count,
-            coverage_ratio=round(valid_count / max(1, selected_count), 6),
+            coverage_ratio=round(valid_count / max(1, selected_count) * coverage_factor, 6),
             resolution_m=round(math.sqrt(cell_area_m2), 4),
             observation_year=product.observation_year,
             summary=ThematicRasterSelectionSummary(
@@ -898,6 +975,7 @@ class WalousLandCoverService:
                     WalousLandCoverService.LIMITATION,
                     f"{product.accuracy_label}.",
                     product.comparability_note,
+                    note,
                 )
                 if part
             ),

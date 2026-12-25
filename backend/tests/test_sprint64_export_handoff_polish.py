@@ -16,8 +16,8 @@ def test_export_center_surfaces_handoff_readiness_context() -> None:
     assert "Leesbaar rapport" in export_center
     assert "Gebouwanalyse" in export_center
     assert "Segmentatieanalyse" in export_center
-    assert "selectedDetectionRunId || 'geen'" in export_center
-    assert "selectedSegmentationRunId || 'geen'" in export_center
+    assert "selectedDetectionRunId ? 'gekozen analyse' : 'geen'" in export_center
+    assert "selectedSegmentationRunId ? 'gekozen analyse' : 'geen'" in export_center
 
 
 def test_export_handoff_polish_has_responsive_styles() -> None:

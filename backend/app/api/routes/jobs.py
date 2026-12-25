@@ -51,7 +51,7 @@ def read_job(
 ):
     job = JobService.get_job(db, job_id)
     if job.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise HTTPException(status_code=404, detail="Taak niet gevonden.")
     return envelope(job.model_dump())
 
 
@@ -63,5 +63,5 @@ def read_job_status(
 ):
     status_row = JobService.get_job_status(db, job_id)
     if status_row["project_id"] != str(project_id):
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise HTTPException(status_code=404, detail="Taak niet gevonden.")
     return envelope(JobStatus(**status_row).model_dump())

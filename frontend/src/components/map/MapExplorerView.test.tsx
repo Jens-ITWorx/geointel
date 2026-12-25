@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BrusselsProfileDetails, ResultsPanelDismiss, SavedMapAreaSelect, ScopedVectorSourcePicker } from './MapExplorerView'
+import { BrusselsProfileDetails, ResultsPanelDismiss, useRevealNewQualityEvidence, SavedMapAreaSelect, ScopedVectorSourcePicker, ProductZoneCoverageStatus } from './MapExplorerView'
+import { productZoneCoverage } from './mapWorkspaceUtils'
 import type { DatasetCreateResponse } from '../../types'
 
 vi.mock('../GeoMap', () => ({ default: () => null }))
@@ -111,5 +112,41 @@ describe('ScopedVectorSourcePicker', () => {
     rerender(picker([]))
     expect(screen.queryByRole('combobox', { name: label })).toBeNull()
     expect(screen.getByRole('status').textContent).toBe(`Geen gepubliceerde ${layerName}laag voor Vlaanderen, Wallonië.`)
+  })
+})
+
+it('announces actual coverage and clears old zones when coverage is unavailable', () => {
+  const { rerender } = render(<ProductZoneCoverageStatus sourceZoneCoverage={productZoneCoverage(['flanders'], { intersected_zones: ['flanders', 'wallonia'], outside_supported_scope: false })} />)
+  expect(screen.getByRole('status').textContent).toMatch(/Gedeeltelijke bronzonedekking.*Walloni/)
+  rerender(<ProductZoneCoverageStatus sourceZoneCoverage={productZoneCoverage(['flanders'], null)} />)
+  expect(screen.getByRole('status').textContent).toBe('Bronzonedekking niet bevestigd')
+})
+
+describe('useRevealNewQualityEvidence', () => {
+  const evidence = (): GeoJSON.FeatureCollection => ({ type: 'FeatureCollection', features: [] })
+
+  it('opens the review lens only when a different evidence layer arrives', () => {
+    const onNewEvidence = vi.fn()
+    const first = evidence()
+    const { rerender } = renderHook(({ value }) => useRevealNewQualityEvidence(value, onNewEvidence), {
+      initialProps: { value: null as GeoJSON.FeatureCollection | null },
+    })
+    expect(onNewEvidence).not.toHaveBeenCalled()
+
+    rerender({ value: first })
+    expect(onNewEvidence).toHaveBeenCalledOnce()
+
+    rerender({ value: first })
+    rerender({ value: null })
+    expect(onNewEvidence).toHaveBeenCalledOnce()
+
+    rerender({ value: evidence() })
+    expect(onNewEvidence).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not reopen the lens for evidence that was already shown at mount', () => {
+    const onNewEvidence = vi.fn()
+    renderHook(() => useRevealNewQualityEvidence(evidence(), onNewEvidence))
+    expect(onNewEvidence).not.toHaveBeenCalled()
   })
 })

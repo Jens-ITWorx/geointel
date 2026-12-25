@@ -27,10 +27,11 @@ from app.schemas.flood_hazard import (
 )
 from app.services.dataset_service import DatasetService
 from app.services.outbound_request_guard import guarded_opener
+from app.services.area_scope import area_coverage_scope
+from app.utils.geometry import project_selection
 from geoalchemy2.shape import to_shape
 from pyproj import Transformer
 from shapely.geometry import box, mapping
-from shapely.ops import transform as shapely_transform
 
 
 @dataclass(frozen=True)
@@ -166,13 +167,13 @@ class FloodHazardAcquisitionService:
         if width_m < settings.flood_hazard_min_side_m or height_m < settings.flood_hazard_min_side_m:
             raise AppError(
                 code="FLOOD_HAZARD_SELECTION_TOO_SMALL",
-                message=f"Select an area of at least {settings.flood_hazard_min_side_m:g} by {settings.flood_hazard_min_side_m:g} metres",
+                message=f"Kies voor deze bron een gebied van minstens {settings.flood_hazard_min_side_m:g} bij {settings.flood_hazard_min_side_m:g} meter.",
                 status_code=422,
             )
         if width_m > settings.flood_hazard_max_side_m or height_m > settings.flood_hazard_max_side_m:
             raise AppError(
                 code="FLOOD_HAZARD_SELECTION_TOO_LARGE",
-                message=f"Select an area no larger than {settings.flood_hazard_max_side_m:g} by {settings.flood_hazard_max_side_m:g} metres",
+                message=f"Kies voor deze bron een gebied van hoogstens {settings.flood_hazard_max_side_m:g} bij {settings.flood_hazard_max_side_m:g} meter.",
                 details={"width_m": width_m, "height_m": height_m},
                 status_code=422,
             )
@@ -215,7 +216,13 @@ class FloodHazardAcquisitionService:
 
     @staticmethod
     def _wcs_request_url(settings: Settings, product: FloodHazardProduct, bounds: tuple[float, float, float, float], resolution_m: float) -> str:
-        crs = "urn:ogc:def:crs:EPSG::31370"
+        crs = "urn:ogc:def:crs:EPSG::3812"
+        # Cover the full Lambert 72 analysis tile plus a one-cell margin.
+        extent = Transformer.from_crs(31370, 3812, always_xy=True).transform_bounds(*bounds)
+        bounds = tuple(
+            (math.floor(v / resolution_m) - 1 if i < 2 else math.ceil(v / resolution_m) + 1) * resolution_m
+            for i, v in enumerate(extent)
+        )
         query = [
             ("SERVICE", "WCS"),
             ("VERSION", "1.1.0"),
@@ -247,13 +254,13 @@ class FloodHazardAcquisitionService:
     @staticmethod
     def _scope_geometry(db, project_id: UUID, area_id: UUID | None, bbox_epsg4326: list[float]):
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         selection = box(*bbox_epsg4326)
         if area_id is None:
             return selection
         area = db.get(Area, area_id)
         if not area:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         if area.project_id != project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
         intersection = to_shape(area.geometry).intersection(selection)
@@ -426,11 +433,42 @@ class FloodHazardAcquisitionService:
                 memory.close()
 
     @staticmethod
+    def _analysis_tile(content: bytes, bounds: tuple[float, float, float, float], resolution: float) -> bytes:
+        import numpy as np
+        from rasterio.io import MemoryFile
+        from rasterio.transform import from_origin
+        from rasterio.warp import Resampling, reproject
+
+        with MemoryFile(content) as memory, memory.open() as src:
+            if not src.crs or src.crs.to_epsg() != 3812 or src.count != 1:
+                raise AppError(code="FLOOD_HAZARD_INVALID_CRS", message="Expected a single VMM band in Lambert 2008", status_code=502)
+            if not all(math.isclose(v, resolution, rel_tol=0.02, abs_tol=0.05) for v in src.res):
+                raise AppError(code="FLOOD_HAZARD_INVALID_RESOLUTION", message="Unexpected VMM cell size", status_code=502)
+            width = round((bounds[2] - bounds[0]) / resolution)
+            height = round((bounds[3] - bounds[1]) / resolution)
+            transform = from_origin(bounds[0], bounds[3], resolution, resolution)
+            grid = np.empty((height, width), dtype="float32")
+            # VMM encodes dry cells as zero. Reserve NaN for missing coverage.
+            reproject(
+                source=src.read(1), src_transform=src.transform, src_crs=src.crs,
+                destination=grid, dst_transform=transform, dst_crs="EPSG:31370",
+                dst_nodata=np.nan, resampling=Resampling.nearest,
+            )
+            if not np.isfinite(grid).all() or (src.nodata not in (None, 0) and np.any(grid == src.nodata)):
+                raise AppError(code="FLOOD_HAZARD_INCOMPLETE", message="VMM tile does not cover the requested grid", status_code=502)
+            with MemoryFile() as output:
+                with output.open(driver="GTiff", count=1, dtype="float32", width=width, height=height,
+                                 transform=transform, crs="EPSG:31370", nodata=0, compress="deflate") as dst:
+                    dst.write(grid, 1)
+                return output.read()
+
+    @staticmethod
     def _fetch_coverage(prepared: dict[str, Any], settings: Settings, opener: Callable[..., Any] | None = None) -> tuple[bytes, dict[str, Any]]:
         product: FloodHazardProduct = prepared["product"]
+        tiles = FloodHazardAcquisitionService._tile_bounds(prepared)
         request_urls = [
             FloodHazardAcquisitionService._wcs_request_url(settings, product, bounds, prepared["resolution_m"])
-            for bounds in FloodHazardAcquisitionService._tile_bounds(prepared)
+            for bounds in tiles
         ]
         raw_hash = hashlib.sha256()
         coverage_hash = hashlib.sha256()
@@ -453,7 +491,7 @@ class FloodHazardAcquisitionService:
             coverage_hash.update(len(coverage).to_bytes(8, "big"))
             coverage_hash.update(coverage)
             content_types.append(content_type)
-            coverages.append(coverage)
+            coverages.append(FloodHazardAcquisitionService._analysis_tile(coverage, tiles[index], prepared["resolution_m"]))
         mosaic_diagnostics: dict[str, Any] = {}
         mosaic = FloodHazardAcquisitionService._mosaic_geotiffs(
             coverages,
@@ -487,7 +525,7 @@ class FloodHazardAcquisitionService:
                 if not math.isclose(resolution, prepared["resolution_m"], rel_tol=0.02, abs_tol=0.05):
                     raise AppError(code="FLOOD_HAZARD_INVALID_RESOLUTION", message="VMM coverage resolution differs from the governed request", status_code=502)
                 transformer = Transformer.from_crs("EPSG:4326", FloodHazardAcquisitionService.SOURCE_CRS, always_xy=True)
-                scope_metric = shapely_transform(transformer.transform, scope_geometry_4326)
+                scope_metric = project_selection(transformer.transform, scope_geometry_4326)
                 clipped, transform = mask(source, [mapping(scope_metric)], crop=True, filled=False, indexes=[1])
                 source_values = np.ma.asarray(clipped[0], dtype="float32")
                 raw_cm = np.asarray(source_values.filled(0.0), dtype="float32")
@@ -576,6 +614,7 @@ class FloodHazardAcquisitionService:
             source=f"VMM OGRK WCS {product.coverage_id}",
             source_name=FloodHazardAcquisitionService.PROVIDER,
             source_version=FloodHazardAcquisitionService.SOURCE_VERSION,
+            derived_product_key=product.key,
             content_type="image/tiff",
             source_metadata={
                 "provider": FloodHazardAcquisitionService.PROVIDER,
@@ -590,7 +629,9 @@ class FloodHazardAcquisitionService:
                 "coverage_id": product.coverage_id,
                 "native_resolution_m": FloodHazardAcquisitionService.NATIVE_RESOLUTION_M,
                 "analysis_resolution_m": validation["resolution_m"],
-                "source_crs": FloodHazardAcquisitionService.SOURCE_CRS,
+                "source_crs": "EPSG:3812",
+                "analysis_crs": FloodHazardAcquisitionService.SOURCE_CRS,
+                "resampling": "nearest",
                 "source_value_unit": FloodHazardAcquisitionService.SOURCE_VALUE_UNIT,
                 "normalized_value_unit": FloodHazardAcquisitionService.NORMALIZED_VALUE_UNIT,
                 "inundated_pixel_count": validation["inundated_pixel_count"],
@@ -605,7 +646,7 @@ class FloodHazardAcquisitionService:
                 "license_note": FloodHazardAcquisitionService.LICENSE_NOTE,
                 "theme": "flood_hazard",
                 "layer_name": "modelled_flood_depth",
-                "coverage_scope": "municipality" if payload.area_id else "bounded_selection",
+                "coverage_scope": area_coverage_scope(db.get(Area, payload.area_id) if payload.area_id else None),
             },
             provenance_metadata={
                 "acquisition": "explicit_bounded_tiled_wcs_coverage",

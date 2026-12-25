@@ -15,7 +15,7 @@ def test_quality_panel_uses_workbench_summary_and_cards() -> None:
     assert 'className="quality-check-list"' in quality_panel
     assert 'className="quality-check-card"' in quality_panel
     assert "Nog geen bewaarde kwaliteitsresultaten" in quality_panel
-    assert "check.metrics.map" in quality_panel
+    assert "check.metrics.filter((metric) => !CORE_METRIC_ORDER.includes(metric.metric_key)).map" in quality_panel
     assert "fetch(" not in quality_panel
 
 

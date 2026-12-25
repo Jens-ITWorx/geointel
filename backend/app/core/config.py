@@ -68,6 +68,24 @@ class Settings(BaseSettings):
         le=120,
         validation_alias="GEOINTEL_GUEST_COMPUTE_REQUESTS_PER_MINUTE",
     )
+    # Fetching an official source reaches an external service and stores a
+    # snapshot; reading a stored selection takes tens of milliseconds. They
+    # are budgeted apart so a full theme read-out is not paced like heavy
+    # work: reading out every theme for a few hectares needs about 13-16
+    # fetches, which must fit in one window. The global guest concurrency cap
+    # below bounds the server load.
+    guest_acquire_requests_per_minute: int = Field(
+        default=24,
+        ge=1,
+        le=120,
+        validation_alias="GEOINTEL_GUEST_ACQUIRE_REQUESTS_PER_MINUTE",
+    )
+    guest_read_requests_per_minute: int = Field(
+        default=60,
+        ge=1,
+        le=600,
+        validation_alias="GEOINTEL_GUEST_READ_REQUESTS_PER_MINUTE",
+    )
     guest_coverage_requests_per_minute: int = Field(
         default=24,
         ge=1,
@@ -186,7 +204,7 @@ class Settings(BaseSettings):
     )
     grb_min_side_m: float = Field(default=10.0, gt=0, validation_alias="GRB_MIN_SIDE_M")
     grb_max_side_m: float = Field(default=20_000.0, gt=0, validation_alias="GRB_MAX_SIDE_M")
-    grb_page_size: int = Field(default=1000, ge=1, le=1000, validation_alias="GRB_PAGE_SIZE")
+    grb_page_size: int = Field(default=10_000, ge=1, le=10_000, validation_alias="GRB_PAGE_SIZE")
     grb_max_pages: int = Field(default=200, ge=1, le=1000, validation_alias="GRB_MAX_PAGES")
     grb_max_features: int = Field(default=150_000, ge=1, validation_alias="GRB_MAX_FEATURES")
     grb_timeout_seconds: int = Field(default=180, ge=1, le=600, validation_alias="GRB_TIMEOUT_SECONDS")
@@ -198,6 +216,26 @@ class Settings(BaseSettings):
         validation_alias="GRB_MAX_TOTAL_RESPONSE_MB",
     )
     grb_cache_ttl_hours: int = Field(default=24, ge=0, le=8760, validation_alias="GRB_CACHE_TTL_HOURS")
+    # Stored source stock on a fixed EPSG:31370 grid (docs/GRB_FLANDERS_STOCK_PLAN.md).
+    source_stock_enabled: bool = Field(default=True, validation_alias="SOURCE_STOCK_ENABLED")
+    source_stock_cell_size_m: int = Field(default=5_000, ge=1_000, le=20_000, validation_alias="SOURCE_STOCK_CELL_SIZE_M")
+    source_stock_max_age_days: int = Field(default=7, ge=1, le=365, validation_alias="SOURCE_STOCK_MAX_AGE_DAYS")
+    # A published edition, such as the 2021 flood map, only changes with a new release.
+    source_stock_fixed_edition_max_age_days: int = Field(
+        default=30, ge=1, le=365, validation_alias="SOURCE_STOCK_FIXED_EDITION_MAX_AGE_DAYS"
+    )
+    source_stock_live_max_area_km2: float = Field(
+        default=10.0, ge=0, le=10_000, validation_alias="SOURCE_STOCK_LIVE_MAX_AREA_KM2"
+    )
+    source_stock_max_cells_per_selection: int = Field(
+        default=36, ge=1, le=400, validation_alias="SOURCE_STOCK_MAX_CELLS_PER_SELECTION"
+    )
+    source_stock_fill_enabled: bool = Field(default=True, validation_alias="SOURCE_STOCK_FILL_ENABLED")
+    source_stock_window_start_hour: int = Field(default=1, ge=0, le=23, validation_alias="SOURCE_STOCK_WINDOW_START_HOUR")
+    source_stock_window_end_hour: int = Field(default=6, ge=0, le=23, validation_alias="SOURCE_STOCK_WINDOW_END_HOUR")
+    source_stock_timezone: str = Field(default="Europe/Brussels", validation_alias="SOURCE_STOCK_TIMEZONE")
+    source_stock_min_free_gb: float = Field(default=150.0, ge=0, validation_alias="SOURCE_STOCK_MIN_FREE_GB")
+    source_stock_retry_hours: int = Field(default=6, ge=0, le=168, validation_alias="SOURCE_STOCK_RETRY_HOURS")
     official_vector_enabled: bool = Field(default=True, validation_alias="OFFICIAL_VECTOR_ENABLED")
     bwk_wfs_url: str = Field(
         default="https://geo.api.vlaanderen.be/BWK/wfs",
@@ -406,6 +444,29 @@ class Settings(BaseSettings):
     )
     walous_max_side_m: float = Field(default=60_000.0, gt=0, validation_alias="WALOUS_MAX_SIDE_M")
     walous_max_pixels: int = Field(default=36_000_000, ge=1, validation_alias="WALOUS_MAX_PIXELS")
+    flanders_land_cover_enabled: bool = Field(default=True, validation_alias="FLANDERS_LAND_COVER_ENABLED")
+    flanders_land_cover_wcs_url: str = Field(
+        default="https://geo.api.vlaanderen.be/BodemgebruikBodembedekking/wcs",
+        validation_alias="FLANDERS_LAND_COVER_WCS_URL",
+    )
+    flanders_land_cover_analysis_resolution_m: float = Field(
+        default=2.0,
+        ge=1.0,
+        le=10.0,
+        validation_alias="FLANDERS_LAND_COVER_ANALYSIS_RESOLUTION_M",
+    )
+    flanders_land_cover_max_side_m: float = Field(
+        default=20_000.0, gt=0, validation_alias="FLANDERS_LAND_COVER_MAX_SIDE_M"
+    )
+    flanders_land_cover_max_pixels: int = Field(
+        default=36_000_000, ge=1, validation_alias="FLANDERS_LAND_COVER_MAX_PIXELS"
+    )
+    flanders_land_cover_timeout_seconds: int = Field(
+        default=120, ge=1, validation_alias="FLANDERS_LAND_COVER_TIMEOUT_SECONDS"
+    )
+    flanders_land_cover_max_response_mb: int = Field(
+        default=64, ge=1, validation_alias="FLANDERS_LAND_COVER_MAX_RESPONSE_MB"
+    )
     spw_terrain_enabled: bool = Field(default=True, validation_alias="SPW_TERRAIN_ENABLED")
     spw_terrain_source_dir: str = Field(
         default="/app/storage/source-cache/spw-terrain",

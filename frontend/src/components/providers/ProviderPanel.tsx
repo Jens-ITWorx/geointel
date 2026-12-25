@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { AoiOperation, ProviderCapability } from '../../types'
 import { aoiOperationsApi } from '../../services/api'
+import { SourceStockPanel } from './SourceStockPanel'
 
 interface ProviderPanelProps {
   selectedProjectId: string | null
@@ -150,6 +151,8 @@ export function ProviderPanel({
             </ul>
           ) : null}
         </section>
+
+        <SourceStockPanel />
 
         <div className="system-provider-capability-surface" aria-label="Provider capability registry">
           <div className="provider-detail-stack">

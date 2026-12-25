@@ -22,6 +22,7 @@ from app.schemas.coverage import (
     CoverageResolutionItem,
     CoverageResolveResponse,
     CoverageSourceContract,
+    SelectionCoverageStatus,
 )
 from app.services import ngi_topography_snapshot
 from app.services.aoi_operation_service import AoiOperationService
@@ -176,7 +177,7 @@ SOURCE_DEFINITIONS = (
         source_url="https://www.geo.be/catalog/details/fb1e2993-2020-428c-9188-eb5f75e284b9",
         attribution="National Geographic Institute (NGI), AdminVector",
         license_note="CC BY 4.0",
-        limitation_message="Administrative reference geometry; it does not provide thematic land content.",
+        limitation_message="Administratieve referentiegeometrie; ze bevat geen thematische inhoud over het terrein.",
         materialized_layer_names=(
             "belgium_land_boundary",
             "belgium_regions",
@@ -198,8 +199,9 @@ SOURCE_DEFINITIONS = (
         attribution="Statbel",
         license_note="Consult the license of the selected Statbel release.",
         limitation_message=(
-            "National editions require the governed plan-stage-review-apply operator; "
-            "population in partially selected sectors is area-weighted."
+            "Nationale edities worden alleen via de gecontroleerde importprocedure geladen "
+            "(plannen, klaarzetten, nakijken, toepassen). De bevolking van gedeeltelijk geselecteerde "
+            "sectoren wordt naar oppervlakte verdeeld."
         ),
         materialized_layer_names=("population",),
         operational_themes=("population",),
@@ -227,13 +229,14 @@ SOURCE_DEFINITIONS = (
         source_url="https://www.vlaanderen.be/datavindplaats",
         attribution="Digitaal Vlaanderen and the authoritative Flemish source owners",
         license_note="Consult the license and attribution stored with each acquired dataset.",
-        limitation_message="Operational only for bounded products implemented by GeoIntel and materialized in the project.",
+        limitation_message="Alleen bruikbaar voor afgebakende producten die GeoIntel ondersteunt en die in het project zijn opgeslagen.",
         materialized_source_names=(
             "grb",
             "digitaal_vlaanderen_buildings_addresses_register",
             "digitaal_vlaanderen_orthophoto",
             "vmm_flood_hazard",
             "department_omgeving_thematic_raster",
+            "digitaal_vlaanderen_land_cover",
             "inbo_bwk_natura2000",
             "dov_soil_map",
             "agentschap_landbouw_zeevisserij_agricultural_parcels",
@@ -315,9 +318,10 @@ SOURCE_DEFINITIONS = (
         attribution="Service public de Wallonie",
         license_note="Consult the license of each Geoportail Wallonie product.",
         limitation_message=(
-            "Bounded PICC buildings, road axes and hydrography, the legally current flood-hazard polygons, "
-            "SPW orthophotos, CNSW soils, Natura 2000, operator-imported bathymetry and bounded MNT terrain "
-            "are supported within their own documented footprints. SIGEC covers declared agricultural parcels."
+            "Afgebakende PICC-gebouwen, wegassen en hydrografie, de wettelijk geldende overstromingsgevaarzones, "
+            "SPW-orthofoto's, CNSW-bodems, Natura 2000, door de operator geïmporteerde bathymetrie en afgebakend "
+            "MNT-terrein worden ondersteund binnen hun eigen gedocumenteerde dekking. SIGEC dekt aangegeven "
+            "landbouwpercelen."
         ),
         materialized_source_names=(
             "spw_picc", "spw_flood_hazard", "spw_walous_land_cover", "spw_bathymetry", "spw_terrain",
@@ -345,9 +349,9 @@ SOURCE_DEFINITIONS = (
         attribution="Bruxelles Environnement / Leefmilieu Brussel",
         license_note="CC BY 4.0 with attribution and indication of changes.",
         limitation_message=(
-            "Biological valuation is indicative. Soil quality measures examined parcels. "
-            "The 2025 flood hazard map retains pluvial and fluvial zones separately. "
-            "River cross sections index historical measurements on designated non-navigable waterways."
+            "De biologische waardering is indicatief. De bodemkwaliteit geldt voor onderzochte percelen. "
+            "De overstromingsgevaarkaart 2025 houdt pluviale en fluviale zones gescheiden. "
+            "De rivierdwarsprofielen bevatten historische metingen op aangewezen onbevaarbare waterlopen."
         ),
         materialized_source_names=(
             "brussels_biological_value", "brussels_soil_quality_index",
@@ -367,7 +371,7 @@ SOURCE_DEFINITIONS = (
         source_url="https://datastore.brussels/web/data/dataset/1d7bd49d-fe83-4388-af85-6f5dc8ec7909",
         attribution="Paradigm / Brussels UrbIS",
         license_note="CC0 1.0. Paradigm / Brussels UrbIS and clipping/resampling remain recorded as provenance.",
-        limitation_message="Validated tiles from the local Brussels LiDAR flight of 9 October 2021, with heights in TAW.",
+        limitation_message="Gevalideerde tegels uit de Brusselse LiDAR-vlucht van 9 oktober 2021, met hoogten in TAW.",
     ),
     _contract(
         source_name="urbis",
@@ -383,8 +387,9 @@ SOURCE_DEFINITIONS = (
         attribution="Brussels UrbIS",
         license_note="Consult the license of the selected UrbIS dataset.",
         limitation_message=(
-            "Bounded UrbIS buildings, cadastral parcels, street axes, Land Cover blocks and orthophotos are supported. "
-            "Permanent water uses the official WB block class; no separate hydrography network is inferred."
+            "Afgebakende UrbIS-gebouwen, kadastrale percelen, stratenassen, Land Cover-blokken en orthofoto's "
+            "worden ondersteund. Permanent water volgt de officiële WB-blokklasse; er wordt geen apart "
+            "hydrografisch netwerk afgeleid."
         ),
         materialized_source_names=("urbis", "urbis_orthophoto"),
         operational_themes=("buildings", "parcels", "roads", "surface_water", "land_cover_use", "orthophoto"),
@@ -402,7 +407,7 @@ SOURCE_DEFINITIONS = (
         source_url="https://www.vlaanderen.be/datavindplaats/catalogus/orthofotomozaiek-middenschalig-winteropnamen-kleur-2025-vlaanderen",
         attribution="Digitaal Vlaanderen",
         license_note="Consult the usage rights for the Digitaal Vlaanderen geospatial web services.",
-        limitation_message="The 2025 winter edition covers Brussels. Its exact survey day depends on the flight contour.",
+        limitation_message="De wintereditie 2025 dekt Brussel. De exacte opnamedag hangt af van de vluchtcontour.",
     ),
     _contract(
         source_name="rbins_marine_reporting_units",
@@ -425,7 +430,7 @@ SOURCE_DEFINITIONS = (
         ),
         attribution="Royal Belgian Institute of Natural Sciences (RBINS), BMDC",
         license_note="Reuse conditions are retained from the source metadata with every persisted artifact.",
-        limitation_message="The EEZ and continental shelf can share geometry while retaining different legal semantics.",
+        limitation_message="De exclusieve economische zone en het continentaal plat kunnen dezelfde geometrie delen, maar hebben een verschillende juridische betekenis.",
         materialized_layer_names=("marine_legal_scopes",),
     ),
     _contract(
@@ -446,7 +451,7 @@ SOURCE_DEFINITIONS = (
         source_url="https://www.health.belgium.be/en/themes/environment/marine-environment/marine-spatial-plan",
         attribution="Belgian federal Marine Environment service and RBINS",
         license_note="Official source metadata and attribution are retained with the imported snapshot.",
-        limitation_message="The dataset represents the legally current 2026-2034 plan, not live maritime activity.",
+        limitation_message="De dataset geeft het wettelijk geldende plan 2026-2034 weer, niet de actuele activiteit op zee.",
         materialized_layer_names=("marine_spatial_plan_2026",),
     ),
     _contract(
@@ -483,8 +488,8 @@ SOURCE_DEFINITIONS = (
         attribution="Agentschap Maritieme Dienstverlening en Kust (MDK)",
         license_note="Consult the official product license before acquisition.",
         limitation_message=(
-            "Bounded strict-TLS WCS acquisition is implemented but stays disabled until the operator enables it "
-            "with a live-validated coverage id; no depths are synthesized."
+            "De afgebakende WCS-opvraging met strikte TLS is gebouwd, maar blijft uitgeschakeld tot de operator "
+            "ze inschakelt met een live gecontroleerde coverage-id. Er worden geen dieptes verzonnen."
         ),
     ),
 )
@@ -498,6 +503,7 @@ FLANDERS_THEME_DATASETS: dict[str, dict[str, tuple[str, ...]]] = {
     "surface_water": {"grb": ("water",)},
     "land_cover_use": {
         "department_omgeving_thematic_raster": (),
+        "digitaal_vlaanderen_land_cover": (),
         "agentschap_landbouw_zeevisserij_agricultural_parcels": (),
     },
     "nature": {"inbo_bwk_natura2000": ()},
@@ -565,7 +571,7 @@ class CoverageRegistryService:
         if invalid:
             raise AppError(
                 code="COVERAGE_THEME_UNSUPPORTED",
-                message="One or more coverage themes are unsupported",
+                message="Een of meer dekkingsthema's worden niet ondersteund.",
                 status_code=422,
                 details={"unsupported_themes": invalid, "supported_themes": list(THEMES)},
             )
@@ -691,9 +697,9 @@ class CoverageRegistryService:
         zone: str,
         selection: Any,
         published_scopes: dict | None = None,
-    ) -> tuple[list[tuple[Dataset, bool | None]], bool]:
+    ) -> tuple[list[tuple[Dataset, bool | None]], bool, bool]:
         if definition.operational_themes and theme not in definition.operational_themes:
-            return [], False
+            return [], False, False
         matches: list[tuple[Dataset, bool | None]] = []
         bounded_scopes: list[Any] = []
         bounded = definition.contract.acquisition_mode in {"bounded_api", "bounded_raster"}
@@ -762,7 +768,7 @@ class CoverageRegistryService:
                         covers_selection = bbox_covers
             matches.append((dataset, covers_selection))
         if not matches:
-            return [], False
+            return [], False, False
         fully_covered = True
         if bounded:
             fully_covered = bool(bounded_scopes) and not CoverageRegistryService._has_uncovered_area(
@@ -772,7 +778,7 @@ class CoverageRegistryService:
             # A complete feature request covers the inventory, while the
             # inventoried locations are only partially surveyed.
             fully_covered = False
-        return matches, fully_covered
+        return matches, fully_covered, bool(bounded_scopes)
 
     @staticmethod
     def _resolve_item(
@@ -782,7 +788,7 @@ class CoverageRegistryService:
         datasets: list[Dataset],
         selection: Any,
         published_scopes: dict | None = None,
-    ) -> CoverageResolutionItem:
+    ) -> tuple[CoverageResolutionItem, bool]:
         definitions = [
             definition
             for definition in SOURCE_DEFINITIONS
@@ -795,16 +801,17 @@ class CoverageRegistryService:
                 status="unsupported",
                 source_names=[],
                 materialized_dataset_ids=[],
-                limitation_message="No audited source contract supports this theme in the selected zone.",
-            )
+                limitation_message="Geen gecontroleerd broncontract ondersteunt dit thema in de gekozen zone.",
+            ), False
 
         materialized: list[Dataset] = []
         evidence: list[dict[str, Any]] = []
         source_statuses: list[str] = []
         limitations: list[str] = []
+        has_verified_footprint = False
         for definition in definitions:
             integration_status = CoverageRegistryService._runtime_contract(definition).integration_status
-            matches, fully_covered = CoverageRegistryService._matching_datasets(
+            matches, fully_covered, has_footprint = CoverageRegistryService._matching_datasets(
                 datasets,
                 definition,
                 theme,
@@ -812,6 +819,7 @@ class CoverageRegistryService:
                 selection,
                 published_scopes,
             )
+            has_verified_footprint |= has_footprint
             materialized.extend(dataset for dataset, _covers_selection in matches)
             for dataset, covers_selection in matches:
                 metadata = dataset.source_metadata if isinstance(getattr(dataset, "source_metadata", None), dict) else {}
@@ -858,7 +866,7 @@ class CoverageRegistryService:
             materialized_dataset_ids=list(dict.fromkeys(dataset.id for dataset in materialized)),
             evidence=list({str(item["dataset_id"]): item for item in evidence}.values()),
             limitation_message=" ".join(dict.fromkeys(limitations)),
-        )
+        ), has_verified_footprint
 
     @staticmethod
     def resolve(
@@ -869,26 +877,26 @@ class CoverageRegistryService:
         area_id: UUID | None = None,
     ) -> CoverageResolveResponse:
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
 
         requested_themes = CoverageRegistryService.normalize_themes(themes)
         selection = box(bbox.minx, bbox.miny, bbox.maxx, bbox.maxy)
         if area_id is not None:
             area = db.get(Area, area_id)
             if area is None or area.project_id != project_id:
-                raise AppError(code="AREA_NOT_FOUND", message="Saved work area not found", status_code=404)
+                raise AppError(code="AREA_NOT_FOUND", message="Bewaard werkgebied niet gevonden.", status_code=404)
             geometry = CoverageRegistryService._geometry(area.geometry)
             if geometry is None or geometry.is_empty or not geometry.is_valid:
-                raise AppError(code="INVALID_AREA_GEOMETRY", message="Invalid saved work area", status_code=422)
+                raise AppError(code="INVALID_AREA_GEOMETRY", message="Het bewaarde werkgebied is ongeldig.", status_code=422)
             selection = selection.intersection(geometry)
         boundary_areas = CoverageBoundaryService.canonical_areas(db)
         scopes, outside_supported_scope = CoverageRegistryService._intersected_zones(boundary_areas, selection)
         zones = list(scopes)
         if not zones:
             warning = (
-                "The selection does not intersect a persisted Belgium or Belgian North Sea scope."
+                "De selectie valt niet binnen het opgeslagen werkgebied België of Belgische Noordzee."
                 if boundary_areas else
-                "No unambiguous national coverage boundaries are available in the active national workbench."
+                "Er zijn geen eenduidige nationale dekkingsgrenzen beschikbaar in de actieve nationale werkbank."
             )
             return CoverageResolveResponse(
                 project_id=project_id,
@@ -897,6 +905,7 @@ class CoverageRegistryService:
                 intersected_zones=[],
                 outside_supported_scope=True,
                 items=[],
+                selection_coverage=dict.fromkeys(requested_themes, "unknown"),
                 warnings=[warning],
             )
 
@@ -905,7 +914,7 @@ class CoverageRegistryService:
         ).all()
         areas = db.query(Area).filter(Area.project_id == project_id).all()
         published_scopes = CoverageRegistryService._published_scopes(db, datasets, areas)
-        items = [
+        resolved_items = [
             CoverageRegistryService._resolve_item(
                 zone=zone,
                 theme=theme,
@@ -916,12 +925,37 @@ class CoverageRegistryService:
             for zone in zones
             for theme in requested_themes
         ]
+        # A zone-level operational result covers its clipped zone, not
+        # necessarily the whole AOI. A catalogue match is not spatial evidence.
+        # Partial footprints show some proof, but do not promote separate,
+        # individually incomplete source contracts to a complete zone.
+        items = [item for item, _ in resolved_items]
+        verified_zones_by_theme: dict[str, list[Any]] = {}
+        themes_with_footprints: set[str] = set()
+        for item, has_verified_footprint in resolved_items:
+            if item.status == "operational":
+                verified_zones_by_theme.setdefault(item.theme, []).append(scopes[item.zone])
+            elif has_verified_footprint:
+                themes_with_footprints.add(item.theme)
+        selection_coverage: dict[str, SelectionCoverageStatus] = {}
+        for theme in requested_themes:
+            verified_zones = verified_zones_by_theme.get(theme)
+            if not verified_zones:
+                selection_coverage[theme] = "partial" if theme in themes_with_footprints else "unknown"
+            elif CoverageRegistryService._has_uncovered_area(
+                selection, unary_union(verified_zones),
+            ):
+                selection_coverage[theme] = "partial"
+            else:
+                selection_coverage[theme] = "full"
+
         warnings = []
         if outside_supported_scope:
-            warnings.append("Part of the selection lies outside the persisted Belgium and Belgian North Sea scopes.")
+            warnings.append("Een deel van de selectie valt buiten het opgeslagen werkgebied België en Belgische Noordzee.")
         if len(zones) > 1:
             warnings.append(
-                "The selection crosses coverage zones; results remain split and only semantically compatible metrics may be merged."
+                "De selectie overspant meerdere dekkingszones. De resultaten blijven per zone gescheiden en alleen "
+                "inhoudelijk vergelijkbare meetwaarden mogen worden samengevoegd."
             )
         return CoverageResolveResponse(
             project_id=project_id,
@@ -930,5 +964,6 @@ class CoverageRegistryService:
             intersected_zones=zones,
             outside_supported_scope=outside_supported_scope,
             items=items,
+            selection_coverage=selection_coverage,
             warnings=warnings,
         )

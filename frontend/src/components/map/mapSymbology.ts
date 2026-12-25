@@ -6,38 +6,38 @@
  * designsysteem hoorden, en op de donkere operationele ondergrond vielen de
  * donkere varianten volledig weg.
  *
- * Deze waarden horen bij de donkere werkstand en zijn afgestemd op de tokens
- * in geointel-system.css, sectie "Operationeel donker". Ze staan hier als
+ * Deze waarden zijn middentonen die op de lichte en de donkere kaart leesbaar
+ * blijven en horen bij de tokens in geointel-system.css. Ze staan hier als
  * letterlijke waarden omdat MapLibre paint-eigenschappen geen CSS-variabelen
  * kunnen lezen; wijzigt een token, dan wijzigt zijn tegenhanger hier mee.
  */
 
 export const mapSymbology = {
-  /** Officiële grenzen. Komt overeen met --gi-brand-500. */
-  boundary: '#45cfb4',
-  boundaryStrong: '#38c0a5',
+  /** Officiële grenzen. Leisteen, zodat het petrol accent voor de selectie blijft. */
+  boundary: '#5b6b84',
+  boundaryStrong: '#334155',
 
   /** Verandering tussen twee meetmomenten. */
-  added: '#4cc48d',
-  removed: '#ec7d76',
-  modified: '#dda45e',
-  unchanged: '#6fb0dd',
+  added: '#2f9464',
+  removed: '#d64533',
+  modified: '#d08a1d',
+  unchanged: '#4a93c4',
 
-  /** Eigen ingeladen data. Oranje blijft de tegenkleur van het teal-merk. */
-  dataFill: '#fb923c',
-  dataLine: '#f97316',
+  /** Eigen ingeladen data. Oker onderscheidt de gegevens van het selectiekader. */
+  dataFill: '#c27c0e',
+  dataLine: '#7d4c00',
 
-  /** Actieve selectie. Geel leest op elke ondergrond. */
-  selectionFill: '#fde047',
-  selectionLine: '#fbbf24',
+  /** Actieve selectie, in het petrol accent van de werkbank (--gi-mark). */
+  selectionFill: '#1f8a98',
+  selectionLine: '#0e6b7a',
 
   /** Water en bathymetrie. */
   waterFill: '#38bdf8',
   waterLine: '#7dd3fc',
 
   /** Modelresultaten uit beeldanalyse. */
-  detectionFill: '#a78bfa',
-  detectionLine: '#c4b5fd',
+  detectionFill: '#c27c0e',
+  detectionLine: '#7d4c00',
 
   /** Randen van puntsymbolen, tegen elke vulkleur. */
   pointStroke: '#ffffff',
@@ -63,29 +63,30 @@ export type KaartWerkstand = 'dark' | 'light'
 export function basemapPaint(werkstand: KaartWerkstand): Record<string, number> {
   if (werkstand === 'light') {
     return {
-      'raster-saturation': -0.62,
-      'raster-brightness-min': 0.32,
+      'raster-saturation': -0.42,
+      'raster-brightness-min': 0.045,
       'raster-brightness-max': 1,
-      'raster-contrast': -0.14,
-      'raster-hue-rotate': 140,
+      'raster-contrast': 0.04,
+      'raster-hue-rotate': 0,
       'raster-opacity': 0.92,
     }
   }
   return {
-    'raster-saturation': -0.78,
-    'raster-brightness-min': 0.03,
-    'raster-brightness-max': 0.44,
-    'raster-contrast': -0.08,
-    'raster-hue-rotate': 140,
-    'raster-opacity': 0.9,
+    // Keer alleen de ondergrond om voor lichte plaatsnamen op donker terrein.
+    'raster-saturation': -0.84,
+    'raster-brightness-min': 1,
+    'raster-brightness-max': 0.055,
+    'raster-contrast': -0.07,
+    'raster-hue-rotate': 0,
+    'raster-opacity': 0.96,
   }
 }
 
 export function basemapGround(werkstand: KaartWerkstand): string {
-  return werkstand === 'light' ? '#eef2f0' : '#0a100e'
+  return werkstand === 'light' ? '#f2f7fa' : '#232a52'
 }
 
 export function huidigeWerkstand(): KaartWerkstand {
-  if (typeof document === 'undefined') return 'dark'
-  return document.body.dataset.theme === 'light' ? 'light' : 'dark'
+  if (typeof document === 'undefined') return 'light'
+  return document.body.dataset.theme === 'dark' ? 'dark' : 'light'
 }

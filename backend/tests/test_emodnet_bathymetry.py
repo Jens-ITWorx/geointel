@@ -1,4 +1,5 @@
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import numpy as np
@@ -13,21 +14,45 @@ from app.services.emodnet_bathymetry_acquisition_service import (
     EmodnetBathymetryAcquisitionService,
     _bounded_grid,
     _clip_raster,
+    _coverage_url,
+    _url,
     _validate_edition,
 )
 
 
+def test_wcs_native_grid_uses_two_named_subsets():
+    bounds, width, height = _bounded_grid(box(2.631, 51.451, 2.634, 51.453))
+    assert (width, height) == (4, 3)
+    query = parse_qs(urlsplit(_coverage_url(bounds)).query)
+    assert query["version"] == ["2.0.1"]
+    assert query["coverageId"] == ["emodnet__mean"]
+    assert query["subset"] == [
+        "Lat(51.450000000000,51.453125000000)",
+        "Long(2.630208333333,2.634375000000)",
+    ]
+    assert "scaleSize" not in query
+    assert parse_qs(urlsplit(_url("DescribeCoverage")).query)["coverageId"] == query["coverageId"]
+
+
 def test_edition_is_bound_to_describe_coverage_metadata():
-    current = """<CoverageDescription xmlns="http://www.opengis.net/wcs"
+    current = """<CoverageDescriptions xmlns="http://www.opengis.net/wcs/2.0"
+        xmlns:ows="http://www.opengis.net/ows/2.0"
         xmlns:xlink="http://www.w3.org/1999/xlink">
-        <CoverageOffering><metadataLink
-          xlink:href="https://emodnet.ec.europa.eu/catalogue?id=cf51df64-56f9-4a99-b1aa-36b8d7b743a1"/>
-        </CoverageOffering>
-    </CoverageDescription>"""
+        <CoverageDescription><CoverageId>emodnet__mean</CoverageId><ows:Metadata
+          xlink:href="https://sextant.ifremer.fr/geonetwork/srv/eng/csw?id=cf51df64-56f9-4a99-b1aa-36b8d7b743a1"/>
+        </CoverageDescription>
+    </CoverageDescriptions>"""
     _validate_edition(current.encode())
     with pytest.raises(AppError) as error:
         _validate_edition(current.replace("cf51df64", "00000000").encode())
     assert error.value.code == "EMODNET_EDITION_UNVERIFIED"
+    for wrong in (
+        current.replace("emodnet__mean", "emodnet__mean_2022"),
+        current.replace("sextant.ifremer.fr", "example.org"),
+        "<ExceptionReport/>",
+    ):
+        with pytest.raises(AppError, match="2024"):
+            _validate_edition(wrong.encode())
 
 
 def test_coastal_clip_preserves_sign_and_masks_cells_beyond_the_scope():

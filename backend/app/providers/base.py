@@ -80,7 +80,7 @@ class BaseReferenceProvider:
             limitation_message=self.limitation_message,
             attribution=self.attribution,
             license_note=self.license_note,
-            not_configured_reason=None if self.is_configured else "Provider integration is not configured yet",
+            not_configured_reason=None if self.is_configured else "De koppeling met deze gegevensleverancier is nog niet ingesteld.",
         )
 
     @property
@@ -92,5 +92,5 @@ class BaseReferenceProvider:
         return {
             "provider": self.provider_name,
             "status": "not_configured",
-            "message": "Provider integration is not configured yet",
+            "message": "De koppeling met deze gegevensleverancier is nog niet ingesteld.",
         }

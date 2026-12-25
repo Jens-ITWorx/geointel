@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,7 +20,11 @@ from app.models import Area, Dataset, Project
 from app.schemas.grb import GrbAcquireRequest, GrbAcquisitionResult, GrbProductRead
 from app.services.aoi_operation_service import AoiOperationService
 from app.services.dataset_service import DatasetService
+from app.services.geojson_service import geometry_members
+from app.services.source_stock_service import GRB, SourceStockService, StockSelection
 from app.services.outbound_request_guard import guarded_opener
+import numpy as np
+import shapely
 from geoalchemy2.shape import to_shape
 from pyproj import Transformer
 from shapely.geometry import (
@@ -28,7 +33,6 @@ from shapely.geometry import (
     MultiPolygon,
     Polygon,
     box,
-    mapping,
     shape,
 )
 from shapely.ops import unary_union
@@ -199,7 +203,7 @@ class GrbAcquisitionService:
         if not settings.grb_enabled:
             raise AppError(code="GRB_NOT_CONFIGURED", message="Bounded GRB acquisition is disabled", status_code=503)
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         if payload.bbox.crs.upper() != "EPSG:4326":
             raise AppError(code="GRB_INVALID_CRS", message="GRB acquisition requires EPSG:4326", status_code=400)
         values = (payload.bbox.min_x, payload.bbox.min_y, payload.bbox.max_x, payload.bbox.max_y)
@@ -217,13 +221,13 @@ class GrbAcquisitionService:
         if width_m < settings.grb_min_side_m or height_m < settings.grb_min_side_m:
             raise AppError(
                 code="GRB_SELECTION_TOO_SMALL",
-                message=f"Select an area of at least {settings.grb_min_side_m:g} by {settings.grb_min_side_m:g} metres",
+                message=f"Kies voor deze bron een gebied van minstens {settings.grb_min_side_m:g} bij {settings.grb_min_side_m:g} meter.",
                 status_code=422,
             )
         if width_m > settings.grb_max_side_m or height_m > settings.grb_max_side_m:
             raise AppError(
                 code="GRB_SELECTION_TOO_LARGE",
-                message=f"Select an area no larger than {settings.grb_max_side_m:g} by {settings.grb_max_side_m:g} metres",
+                message=f"Kies voor deze bron een gebied van hoogstens {settings.grb_max_side_m:g} bij {settings.grb_max_side_m:g} meter.",
                 details={"width_m": width_m, "height_m": height_m},
                 status_code=422,
             )
@@ -234,7 +238,7 @@ class GrbAcquisitionService:
         else:
             area = db.get(Area, payload.area_id)
             if area is None:
-                raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+                raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
             if area.project_id != project_id:
                 raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
             scope_geometry = to_shape(area.geometry).intersection(selection)
@@ -420,6 +424,70 @@ class GrbAcquisitionService:
                 return urljoin(current_url, str(link["href"]))
         return None
 
+    # Geometry types that need no repair: a valid polygon (or a simple, valid
+    # line) is returned unchanged, up to vertex order, by _extract_dimension.
+    _FAST_TYPES: dict[int, tuple[int, ...]] = {
+        2: (int(shapely.GeometryType.POLYGON), int(shapely.GeometryType.MULTIPOLYGON)),
+        1: (int(shapely.GeometryType.LINESTRING), int(shapely.GeometryType.MULTILINESTRING)),
+    }
+
+    @staticmethod
+    def _page_geometries(
+        source_geometries: list[Any],
+        expected_dimension: int,
+        scope_geometry: Any,
+    ) -> list[tuple[Any, Any, bool] | None]:
+        """Normalise and clip one page of geometries in bulk.
+
+        Returns per input ``(source, retained, clipped)``, ``None`` when the
+        feature lies outside the scope, or raises like the scalar path. Most
+        features are valid and lie fully inside the scope; for those the
+        vectorised Shapely predicates replace four per-feature GEOS round trips
+        and release the GIL. Every other feature takes the original scalar
+        path, so repaired and boundary geometries keep their exact semantics.
+        """
+
+        count = len(source_geometries)
+        if count == 0:
+            return []
+        geometries = np.empty(count, dtype=object)
+        geometries[:] = source_geometries
+        types = shapely.get_type_id(geometries)
+        fast = np.isin(types, GrbAcquisitionService._FAST_TYPES[expected_dimension])
+        fast &= ~shapely.is_empty(geometries)
+        fast[fast] &= shapely.is_valid(geometries[fast])
+        if expected_dimension == 1:
+            fast[fast] &= shapely.is_simple(geometries[fast])
+        shapely.prepare(scope_geometry)
+        hits = np.zeros(count, dtype=bool)
+        inside = np.zeros(count, dtype=bool)
+        hits[fast] = shapely.intersects(scope_geometry, geometries[fast])
+        inside[hits] = shapely.covers(scope_geometry, geometries[hits])
+        boundary = hits & ~inside
+        clipped = np.empty(count, dtype=object)
+        clipped[boundary] = shapely.intersection(geometries[boundary], scope_geometry)
+
+        results: list[tuple[Any, Any, bool] | None] = []
+        for index, geometry in enumerate(source_geometries):
+            if fast[index]:
+                if not hits[index]:
+                    results.append(None)
+                elif inside[index]:
+                    results.append((geometry, geometry, False))
+                else:
+                    retained = GrbAcquisitionService._extract_dimension(clipped[index], expected_dimension)
+                    results.append(None if retained is None else (geometry, retained, True))
+                continue
+            source = GrbAcquisitionService._extract_dimension(geometry, expected_dimension)
+            if source is None:
+                raise AppError(code="GRB_PROVIDER_INVALID_RESPONSE", message="Unexpected GRB geometry dimension", status_code=502)
+            if not source.intersects(scope_geometry):
+                results.append(None)
+                continue
+            retained = GrbAcquisitionService._extract_dimension(source.intersection(scope_geometry), expected_dimension)
+            results.append(None if retained is None else (source, retained, not scope_geometry.covers(source)))
+        return results
+
     @staticmethod
     def _fetch_features(
         product: GrbProduct,
@@ -428,6 +496,7 @@ class GrbAcquisitionService:
         coverage_scope: str,
         settings: Settings,
         opener: Callable[..., Any] | None,
+        stock: StockSelection | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         retained: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
@@ -438,124 +507,175 @@ class GrbAcquisitionService:
         total_response_bytes = 0
         geometry_types: dict[str, int] = {}
         collection_counts: dict[str, int] = {item.name: 0 for item in product.collections}
+        # The next page downloads while the current one is processed.
+        prefetch = ThreadPoolExecutor(max_workers=1, thread_name_prefix="grb-prefetch")
+        issued_pages = 0
 
-        for collection in product.collections:
-            url: str | None = GrbAcquisitionService._collection_url(settings, collection, bbox_values)
-            seen_pages: set[str] = set()
-            while url:
-                url = GrbAcquisitionService._validated_page_url(url, settings, product, bbox_values)
-                if url in seen_pages:
-                    raise AppError(
-                        code="GRB_PROVIDER_PAGINATION_LOOP",
-                        message="The GRB OGC API repeated a pagination URL",
-                        status_code=502,
-                    )
-                if len(request_urls) >= settings.grb_max_pages:
+        def request(
+            next_url: str, seen_pages: set[str]
+        ) -> tuple[str, Future[tuple[dict[str, Any], str, int]]]:
+            nonlocal issued_pages
+            next_url = GrbAcquisitionService._validated_page_url(next_url, settings, product, bbox_values)
+            if next_url in seen_pages:
+                raise AppError(
+                    code="GRB_PROVIDER_PAGINATION_LOOP",
+                    message="The GRB OGC API repeated a pagination URL",
+                    status_code=502,
+                )
+            if issued_pages >= settings.grb_max_pages:
+                raise AppError(
+                    code="GRB_SELECTION_TOO_LARGE",
+                    message="GRB acquisition exceeded the configured page limit",
+                    details={"max_pages": settings.grb_max_pages},
+                    status_code=422,
+                )
+            seen_pages.add(next_url)
+            issued_pages += 1
+            return next_url, prefetch.submit(GrbAcquisitionService._read_page, next_url, settings, opener)
+
+        def consume(collection: GrbCollection, page: list[tuple[str, Any, Any]]) -> None:
+            outcomes = GrbAcquisitionService._page_geometries(
+                [geometry for _, _, geometry in page],
+                collection.geometry_dimension,
+                scope_geometry,
+            )
+            members = iter(geometry_members([outcome[1] for outcome in outcomes if outcome is not None]))
+            for (feature_id, properties_source, _), outcome in zip(page, outcomes, strict=True):
+                if outcome is None:
+                    continue
+                _, retained_geometry, clipped = outcome
+                if len(retained) >= settings.grb_max_features:
                     raise AppError(
                         code="GRB_SELECTION_TOO_LARGE",
-                        message="GRB acquisition exceeded the configured page limit",
-                        details={"max_pages": settings.grb_max_pages},
+                        message="GRB selection exceeds the configured feature limit; draw a smaller rectangle",
+                        details={"max_features": settings.grb_max_features},
                         status_code=422,
                     )
-                seen_pages.add(url)
-                payload, response_hash, response_size = GrbAcquisitionService._read_page(url, settings, opener)
-                request_urls.append(url)
-                response_sha256.append(response_hash)
-                total_response_bytes += response_size
-                if total_response_bytes > settings.grb_max_total_response_mb * 1024 * 1024:
-                    raise AppError(
-                        code="GRB_PROVIDER_RESPONSE_TOO_LARGE",
-                        message="The complete GRB response exceeded the configured transfer limit",
-                        status_code=502,
-                    )
+                properties = dict(properties_source or {})
+                properties.update(
+                    {
+                        "source_name": GrbAcquisitionService.PROVIDER,
+                        "source_collection": collection.name,
+                        "source_feature_id": feature_id,
+                        "reference_layer_name": product.reference_layer_name,
+                        "layer_type": product.layer_type,
+                        "theme": product.key,
+                        "authority_level": GrbAcquisitionService.AUTHORITY_LEVEL,
+                        "coverage_scope": coverage_scope,
+                        "geometry_clipped_to_selection": clipped,
+                        "attribution": GrbAcquisitionService.ATTRIBUTION,
+                    }
+                )
+                retained.append(
+                    {
+                        "type": "Feature",
+                        "id": feature_id,
+                        "geometry": next(members),
+                        "properties": properties,
+                    }
+                )
+                collection_counts[collection.name] += 1
+                geometry_types[retained_geometry.geom_type] = geometry_types.get(retained_geometry.geom_type, 0) + 1
 
-                source_features = payload.get("features")
-                if not isinstance(source_features, list):
-                    raise AppError(
-                        code="GRB_PROVIDER_INVALID_RESPONSE",
-                        message="The GRB FeatureCollection has no valid feature list",
-                        status_code=502,
-                    )
-                if not source_features:
-                    matched = payload.get("numberMatched")
-                    returned = payload.get("numberReturned", 0)
-                    empty_pages_consistent = (
-                        empty_pages_consistent
-                        and (matched in (None, "unknown") or (type(matched) is int and matched == 0))
-                        and type(returned) is int
-                        and returned == 0
-                    )
-                for source_feature in source_features:
-                    candidate_feature_count += 1
-                    if not isinstance(source_feature, dict):
-                        continue
-                    raw_id = str(source_feature.get("id") or "").strip()
-                    if not raw_id:
+        if stock is not None:
+            for collection in product.collections:
+                page = stock.objects_of(collection.name)
+                candidate_feature_count += len(page)
+                consume(collection, page)
+            prefetch.shutdown(wait=False)
+            return retained, {
+                "candidate_feature_count": candidate_feature_count,
+                # Stored tiles are complete: every candidate outside the exact
+                # selection is proof of zero, as for an empty page.
+                "empty_evidence_kind": (
+                    "grb_stock_tiles"
+                    if candidate_feature_count == 0
+                    else "candidates_outside_selection" if not retained else None
+                ),
+                "complete_pages": True,
+                "feature_count": len(retained),
+                "page_count": sum(tile["page_count"] for tile in stock.tiles),
+                "request_urls": [url for tile in stock.tiles for url in tile["request_urls"]],
+                "response_sha256": [digest for tile in stock.tiles for digest in tile["response_sha256"]],
+                "response_size_bytes": sum(tile["response_size_bytes"] for tile in stock.tiles),
+                "collection_feature_counts": collection_counts,
+                "geometry_types": geometry_types,
+                "output_crs": GrbAcquisitionService.OGC_CRS84_URI,
+                "reference_truncated": False,
+            }
+
+        try:
+            for collection in product.collections:
+                seen_pages: set[str] = set()
+                pending: tuple[str, Future[tuple[dict[str, Any], str, int]]] | None = request(
+                    GrbAcquisitionService._collection_url(settings, collection, bbox_values), seen_pages
+                )
+                while pending:
+                    url, future = pending
+                    payload, response_hash, response_size = future.result()
+                    request_urls.append(url)
+                    response_sha256.append(response_hash)
+                    total_response_bytes += response_size
+                    if total_response_bytes > settings.grb_max_total_response_mb * 1024 * 1024:
+                        raise AppError(
+                            code="GRB_PROVIDER_RESPONSE_TOO_LARGE",
+                            message="The complete GRB response exceeded the configured transfer limit",
+                            status_code=502,
+                        )
+
+                    source_features = payload.get("features")
+                    if not isinstance(source_features, list):
                         raise AppError(
                             code="GRB_PROVIDER_INVALID_RESPONSE",
-                            message=f"GRB {collection.name} returned a feature without an official identity",
+                            message="The GRB FeatureCollection has no valid feature list",
                             status_code=502,
                         )
-                    feature_id = f"{collection.name}:{raw_id}"
-                    if feature_id in seen_ids:
-                        continue
-                    seen_ids.add(feature_id)
-                    try:
-                        source_geometry = GrbAcquisitionService._extract_dimension(
-                            shape(source_feature.get("geometry")),
-                            collection.geometry_dimension,
+                    if not source_features:
+                        matched = payload.get("numberMatched")
+                        returned = payload.get("numberReturned", 0)
+                        empty_pages_consistent = (
+                            empty_pages_consistent
+                            and (matched in (None, "unknown") or (type(matched) is int and matched == 0))
+                            and type(returned) is int
+                            and returned == 0
                         )
-                    except Exception as exc:
-                        raise AppError(
-                            code="GRB_PROVIDER_INVALID_GEOMETRY",
-                            message=f"GRB {collection.name} returned invalid geometry",
-                            status_code=502,
-                        ) from exc
-                    if source_geometry is None or not source_geometry.intersects(scope_geometry):
-                        continue
-                    retained_geometry = GrbAcquisitionService._extract_dimension(
-                        source_geometry.intersection(scope_geometry),
-                        collection.geometry_dimension,
-                    )
-                    if retained_geometry is None:
-                        continue
-                    if len(retained) >= settings.grb_max_features:
-                        raise AppError(
-                            code="GRB_SELECTION_TOO_LARGE",
-                            message="GRB selection exceeds the configured feature limit; draw a smaller rectangle",
-                            details={"max_features": settings.grb_max_features},
-                            status_code=422,
-                        )
-                    properties = dict(source_feature.get("properties") or {})
-                    properties.update(
-                        {
-                            "source_name": GrbAcquisitionService.PROVIDER,
-                            "source_collection": collection.name,
-                            "source_feature_id": feature_id,
-                            "reference_layer_name": product.reference_layer_name,
-                            "layer_type": product.layer_type,
-                            "theme": product.key,
-                            "authority_level": GrbAcquisitionService.AUTHORITY_LEVEL,
-                            "coverage_scope": coverage_scope,
-                            "geometry_clipped_to_selection": not scope_geometry.covers(source_geometry),
-                            "attribution": GrbAcquisitionService.ATTRIBUTION,
-                        }
-                    )
-                    retained.append(
-                        {
-                            "type": "Feature",
-                            "id": feature_id,
-                            "geometry": mapping(retained_geometry),
-                            "properties": properties,
-                        }
-                    )
-                    collection_counts[collection.name] += 1
-                    geometry_types[retained_geometry.geom_type] = geometry_types.get(retained_geometry.geom_type, 0) + 1
-                url = GrbAcquisitionService._next_url(payload, url)
+                    next_link = GrbAcquisitionService._next_url(payload, url)
+                    pending = request(next_link, seen_pages) if next_link else None
+
+                    page: list[tuple[str, Any, Any]] = []
+                    for source_feature in source_features:
+                        candidate_feature_count += 1
+                        if not isinstance(source_feature, dict):
+                            raise AppError(code="GRB_PROVIDER_INVALID_RESPONSE", message="Invalid GRB feature", status_code=502)
+                        raw_id = str(source_feature.get("id") or "").strip()
+                        if not raw_id:
+                            raise AppError(
+                                code="GRB_PROVIDER_INVALID_RESPONSE",
+                                message=f"GRB {collection.name} returned a feature without an official identity",
+                                status_code=502,
+                            )
+                        feature_id = f"{collection.name}:{raw_id}"
+                        if feature_id in seen_ids:
+                            continue
+                        seen_ids.add(feature_id)
+                        try:
+                            geometry = shape(source_feature.get("geometry"))
+                        except Exception as exc:
+                            raise AppError(
+                                code="GRB_PROVIDER_INVALID_GEOMETRY",
+                                message=f"GRB {collection.name} returned invalid geometry",
+                                status_code=502,
+                            ) from exc
+                        page.append((feature_id, source_feature.get("properties"), geometry))
+
+                    consume(collection, page)
+        finally:
+            prefetch.shutdown(wait=False, cancel_futures=True)
 
         return retained, {
             "candidate_feature_count": candidate_feature_count,
             "empty_evidence_kind": "ogc_feature_pages" if candidate_feature_count == 0 and empty_pages_consistent else None,
+            "complete_pages": empty_pages_consistent,
             "feature_count": len(retained),
             "page_count": len(request_urls),
             "request_urls": request_urls,
@@ -695,6 +815,14 @@ class GrbAcquisitionService:
             if area is not None and area.name.strip().lower().startswith("gemeente ")
             else "bounded_selection"
         )
+        stock = SourceStockService.selection(
+            db,
+            SourceStockService.product(GRB, product.key),
+            scope_geometry,
+            settings=resolved_settings,
+            opener=opener,
+            force_refresh=payload.force_refresh,
+        )
         features, transfer = GrbAcquisitionService._fetch_features(
             product,
             scope_geometry,
@@ -702,15 +830,39 @@ class GrbAcquisitionService:
             coverage_scope,
             resolved_settings,
             opener,
+            **({"stock": stock} if stock is not None else {}),
         )
         acquired_at = datetime.now(UTC)
-        source_version = acquired_at.date().isoformat()
+        # A stock result is as old as its oldest tile; the version says so.
+        source_fetched_at = (
+            datetime.fromisoformat(stock.oldest_fetched_at) if stock is not None else acquired_at
+        )
+        source_version = source_fetched_at.date().isoformat()
+        stock_provenance = stock.provenance() if stock is not None else {}
+        if aoi_partition_identity is None and not features and transfer.get("complete_pages") and transfer.get("response_sha256"):
+            return {
+                "verified_empty": True,
+                "feature_count": 0,
+                "candidate_feature_count": transfer["candidate_feature_count"],
+                "evidence_kind": "grb_exact_intersection",
+                **stock_provenance,
+                "product_key": product.key,
+                "area_id": str(payload.area_id) if payload.area_id else None,
+                "display_name": product.display_name,
+                "acquired_at": acquired_at.isoformat(),
+                "source_name": GrbAcquisitionService.PROVIDER,
+                "source_version": source_version,
+                "response_sha256": transfer["response_sha256"],
+                "bbox_epsg4326": bbox_values,
+                "request_hash": request_hash,
+            }
         if aoi_partition_identity is not None and not features:
             return {
                 **aoi_partition_identity,
                 "empty": True,
                 "candidate_feature_count": transfer.get("candidate_feature_count"),
                 "empty_evidence_kind": transfer.get("empty_evidence_kind"),
+                **stock_provenance,
                 "display_name": product.display_name,
                 "acquired_at": acquired_at.isoformat(),
                 "source_name": GrbAcquisitionService.PROVIDER,
@@ -788,9 +940,9 @@ class GrbAcquisitionService:
                 reference_layer_name=product.reference_layer_name,
                 temporal_series_key=f"grb:{product.key}:{request_hash[:24]}",
                 observed_at=datetime(
-                    acquired_at.year,
-                    acquired_at.month,
-                    acquired_at.day,
+                    source_fetched_at.year,
+                    source_fetched_at.month,
+                    source_fetched_at.day,
                     tzinfo=UTC,
                 ),
                 temporal_granularity="snapshot",
@@ -798,8 +950,9 @@ class GrbAcquisitionService:
                 source_metadata=source_metadata,
                 provenance_metadata={
                     **(aoi_partition_identity or {}),
-                    "acquisition": "explicit_bounded_ogc_api_features",
+                    "acquisition": "grb_stock_tiles" if stock is not None else "explicit_bounded_ogc_api_features",
                     "acquired_at": acquired_at.isoformat(),
+                    **stock_provenance,
                     "request_hash": request_hash,
                     "request_urls": transfer["request_urls"],
                     "response_sha256": transfer["response_sha256"],

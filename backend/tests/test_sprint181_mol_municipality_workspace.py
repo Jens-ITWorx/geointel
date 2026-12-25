@@ -153,7 +153,7 @@ def test_municipality_workspace_remains_a_regression_fixture_without_frontend_pr
     map_workspace = read_feature("map_workspace")
 
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
-    assert "COPY scripts/provision_mol_municipality_workspace.py" in dockerfile
+    assert " scripts/provision_mol_municipality_workspace.py \\\n" in dockerfile
     assert "PRIMARY_FOCUS_MUNICIPALITY_PROJECT_NAME = 'Mol Municipality Workbench'" in focus
     assert "items.find(isPrimaryFocusMunicipalityProject)" not in project_hook
     assert "return nationalProject.id" in project_hook

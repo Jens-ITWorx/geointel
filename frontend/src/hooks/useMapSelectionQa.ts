@@ -28,7 +28,7 @@ export function useMapSelectionQa({
       return null
     }
     if (!candidateDataset) {
-      setMapSelectionQaError('Save the map selection as a dataset before running QA/QC.')
+      setMapSelectionQaError('Bewaar de kaartselectie eerst als dataset om ze te controleren.')
       return null
     }
     if (!selectedMapQaReferenceDatasetId) {
@@ -53,17 +53,17 @@ export function useMapSelectionQa({
       }
       const job: JobRead = await qaApi.runQa(selectedProjectId, request)
       if (job.status === 'failed') {
-        setMapSelectionQaError(job.error_message || 'Map selection QA/QC failed')
+        setMapSelectionQaError(job.error_message || 'De kwaliteitscontrole van de kaartselectie is mislukt.')
         return null
       }
       const payload = job.result_json
       if (!payload || typeof payload !== 'object') {
-        setMapSelectionQaError('Map selection QA/QC result was not available')
+        setMapSelectionQaError('Het resultaat van de kwaliteitscontrole is niet beschikbaar.')
         return null
       }
       const parsed = payload as unknown as QaComparisonResult
       if (!parsed || typeof parsed.status !== 'string') {
-        setMapSelectionQaError('Map selection QA/QC result format was unexpected')
+        setMapSelectionQaError('Het resultaat van de kwaliteitscontrole heeft een onverwachte vorm.')
         return null
       }
       setMapQaResult(parsed)
@@ -72,7 +72,7 @@ export function useMapSelectionQa({
       await loadProjectData(selectedProjectId)
       return parsed
     } catch (error) {
-      setMapSelectionQaError(formatError(error, 'Map selection QA/QC failed'))
+      setMapSelectionQaError(formatError(error, 'De kwaliteitscontrole van de kaartselectie is mislukt.'))
       return null
     } finally {
       setMapSelectionQaRunning(false)

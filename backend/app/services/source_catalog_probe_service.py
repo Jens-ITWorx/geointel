@@ -777,7 +777,7 @@ class SourceCatalogProbeService:
         settings: Settings | None = None,
     ) -> SourceCatalogProbeReport:
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         active_settings = settings or get_settings()
         generated_at = _utc(now)
         datasets = db.query(Dataset).filter(Dataset.project_id == project_id).all()

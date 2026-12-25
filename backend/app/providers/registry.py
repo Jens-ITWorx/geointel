@@ -43,7 +43,7 @@ class ExternalProviderRegistry:
     def get(self, provider_name: str):
         normalized = provider_name.strip().lower()
         if normalized not in self.providers:
-            raise AppError(code="PROVIDER_NOT_FOUND", message="Provider not found", status_code=404)
+            raise AppError(code="PROVIDER_NOT_FOUND", message="Gegevensleverancier niet gevonden.", status_code=404)
         return self.providers[normalized]
 
     def fetch(self, provider_name: str, project_id: str, area_id: str | None, layers: list[str]) -> dict:

@@ -15,6 +15,8 @@ class AssistantChatMessage(BaseModel):
 
 
 class AssistantQueryRequest(BaseModel):
+    reply_handle: str | None = Field(default=None, pattern=r"^[a-f0-9]{48}$")
+    resume: bool = False
     question: str = Field(min_length=2, max_length=2_000)
     model: str | None = Field(default=None, max_length=255)
     bbox: VectorSelectionBBox | None = None

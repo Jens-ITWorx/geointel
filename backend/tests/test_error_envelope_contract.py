@@ -20,7 +20,7 @@ def test_app_error_uses_top_level_api_error_contract() -> None:
 
     assert response.status_code == 404
     assert_contract_error(response.json(), "PROVIDER_NOT_FOUND")
-    assert response.json()["message"] == "Provider not found"
+    assert response.json()["message"] == "Gegevensleverancier niet gevonden."
 
 
 def test_http_exception_uses_top_level_api_error_contract() -> None:
@@ -45,5 +45,5 @@ def test_validation_error_uses_top_level_api_error_contract() -> None:
 
     assert response.status_code == 422
     assert_contract_error(response.json(), "VALIDATION_ERROR")
-    assert response.json()["message"] == "Validation failed"
+    assert response.json()["message"] == "Validatie mislukt."
     assert isinstance(response.json()["details"], list)

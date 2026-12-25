@@ -43,7 +43,7 @@ def test_shell_preserves_workspace_width_on_standard_desktop_viewports() -> None
 def test_app_wires_dataset_quick_actions_to_existing_workspaces() -> None:
     app = read_feature("shell")
 
-    assert "const openDatasetInMap = (dataset: DatasetCreateResponse) => {" in app
+    assert "const openDatasetInMap = (dataset: DatasetCreateResponse, options?: { navigate?: boolean }) => {" in app
     assert "loadDatasetDetails(selectedProjectId, dataset)" in app
     assert "setMapLayerVisible(true)" in app
     assert "setActiveWorkspace('map')" in app

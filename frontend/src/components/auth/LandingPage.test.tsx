@@ -1,5 +1,5 @@
 import { cleanup, render } from '@testing-library/react'
-import { fireEvent, screen, waitFor } from '@testing-library/dom'
+import { fireEvent, screen, waitFor, within } from '@testing-library/dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LandingPage } from './LandingPage'
 import { login, loginAsGuest } from '../../services/api/auth'
@@ -31,6 +31,16 @@ const guestSession = {
   guest_project_id: '00000000-0000-0000-0000-000000000123',
 }
 
+// De knop in de kop verdwijnt niet wanneer het formulier opengaat; binnen het
+// formulier is 'Inloggen' de verzendknop.
+function openLogin() {
+  fireEvent.click(screen.getByRole('button', { name: 'Inloggen' }))
+}
+
+function submitLogin() {
+  fireEvent.click(within(screen.getByRole('form', { name: 'Inloggen' })).getByRole('button', { name: 'Inloggen' }))
+}
+
 describe('LandingPage', () => {
   beforeEach(() => {
     vi.mocked(login).mockReset()
@@ -44,11 +54,14 @@ describe('LandingPage', () => {
     vi.mocked(login).mockResolvedValue(operatorSession)
     render(<LandingPage onAuthenticated={onAuthenticated} guestAccessEnabled />)
 
-    expect(screen.getByRole('heading', { name: /Van kaartlaag naar aantoonbaar inzicht/i })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 1, name: 'Gebiedsanalyse met officiële bronnen' })).toBeTruthy()
+    expect(screen.getByRole('img', { name: /werkbank van GeoIntel/ })).toBeTruthy()
     expect(screen.getByRole('img', { name: 'ITWorx.tech' })).toBeTruthy()
+    expect(screen.queryByLabelText('Gebruikersnaam')).toBeNull()
+    openLogin()
     fireEvent.change(screen.getByLabelText('Gebruikersnaam'), { target: { value: ' operator ' } })
     fireEvent.change(screen.getByLabelText('Wachtwoord'), { target: { value: 'correct' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Inloggen als operator' }))
+    submitLogin()
 
     await waitFor(() => expect(login).toHaveBeenCalledWith('operator', 'correct'))
     expect(onAuthenticated).toHaveBeenCalledWith(operatorSession)
@@ -59,7 +72,7 @@ describe('LandingPage', () => {
     vi.mocked(loginAsGuest).mockResolvedValue(guestSession)
     render(<LandingPage onAuthenticated={onAuthenticated} guestAccessEnabled />)
 
-    fireEvent.click(screen.getByRole('button', { name: /Als gast verkennen/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Verken als gast' }))
 
     await waitFor(() => expect(loginAsGuest).toHaveBeenCalledOnce())
     expect(login).not.toHaveBeenCalled()
@@ -75,6 +88,7 @@ describe('LandingPage', () => {
 
   it('offers Authentik without removing the local operator recovery login', () => {
     render(<LandingPage onAuthenticated={vi.fn()} authentikEnabled />)
+    openLogin()
 
     const authentik = screen.getByRole('link', { name: 'Aanmelden met Authentik' })
     expect(authentik.getAttribute('href')).toBe('/api/v1/auth/authentik/start')
@@ -85,11 +99,23 @@ describe('LandingPage', () => {
   it('surfaces a useful authentication error without entering the workbench', async () => {
     vi.mocked(login).mockRejectedValue(new Error('Gebruikersnaam of wachtwoord is onjuist.'))
     render(<LandingPage onAuthenticated={vi.fn()} />)
+    openLogin()
 
     fireEvent.change(screen.getByLabelText('Gebruikersnaam'), { target: { value: 'operator' } })
     fireEvent.change(screen.getByLabelText('Wachtwoord'), { target: { value: 'wrong' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Inloggen als operator' }))
+    submitLogin()
 
     expect((await screen.findByRole('alert')).textContent).toContain('Gebruikersnaam of wachtwoord is onjuist.')
   })
+
+  it('returns from the login form to the introduction', () => {
+    render(<LandingPage onAuthenticated={vi.fn()} guestAccessEnabled />)
+    openLogin()
+    fireEvent.click(screen.getByRole('button', { name: 'Terug' }))
+
+    expect(screen.queryByLabelText('Gebruikersnaam')).toBeNull()
+    expect(screen.getByRole('heading', { level: 1, name: 'Gebiedsanalyse met officiële bronnen' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Verken als gast' })).toBeTruthy()
+  })
+
 })

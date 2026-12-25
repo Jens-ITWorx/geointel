@@ -14,6 +14,7 @@ class ReconciliationResult:
     interrupted_analysis_runs: int
     resumed_aoi_partitions: int
     exhausted_aoi_partitions: int
+    requeued_statistics_jobs: int = 0
 
 
 class RuntimeReconciliationService:
@@ -41,6 +42,14 @@ class RuntimeReconciliationService:
         managed_jobs = select(AoiOperationPartition.child_job_id).where(
             AoiOperationPartition.operation_id.in_(managed_operations),
             AoiOperationPartition.child_job_id.is_not(None),
+        )
+        # Selection statistics only read stored partitions: an interrupted run
+        # is simply queued again instead of failing the operator's request.
+        requeued_statistics_jobs = db.query(Job).filter(
+            Job.status == "running", Job.job_type == "selection.statistics"
+        ).update(
+            {Job.status: "queued", Job.started_at: None},
+            synchronize_session=False,
         )
         interrupted_jobs = (
             db.query(Job)
@@ -109,4 +118,5 @@ class RuntimeReconciliationService:
             interrupted_analysis_runs=interrupted_analysis_runs,
             resumed_aoi_partitions=resumed_aoi_partitions,
             exhausted_aoi_partitions=exhausted_aoi_partitions,
+            requeued_statistics_jobs=requeued_statistics_jobs,
         )

@@ -388,5 +388,5 @@ def test_preflight_is_packaged_and_release_checked() -> None:
     dockerfile = (ROOT / "deploy/unraid/Dockerfile.all-in-one").read_text(encoding="utf-8")
     readiness = (ROOT / "scripts/run_readiness_check.sh").read_text(encoding="utf-8")
 
-    assert "COPY scripts/statbel_population_preflight.py" in dockerfile
+    assert " scripts/statbel_population_preflight.py \\\n" in dockerfile
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness

@@ -27,10 +27,10 @@ def test_regional_map_uses_logical_partition_groups_and_exact_analysis() -> None
 
     assert "regionalScopeSelected" in workspace
     assert "rasterPartitionsForDataset" in workspace
-    assert "imageOverlays={activeImageOverlays}" in workspace
+    assert "imageOverlays={visibleImageOverlays}" in workspace
     assert_mentions(workspace, "automatisch", "raster")
-    assert "selectTerrainPartitions" in hook
-    assert "selectFloodHazardPartitions" in hook
+    assert "queueTerrainPartitions" in hook
+    assert "queueFloodHazardPartitions" in hook
     assert "/datasets/raster/terrain/select" in api
     assert "/datasets/raster/flood-hazard/select" in api
     assert "Rasterlaag actief" in app

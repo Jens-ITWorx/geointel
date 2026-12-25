@@ -1,3 +1,5 @@
+import '../workspace-tools.css'
+import { formatScore } from '../../lib/formatScore'
 import type {
   AreaRead,
   DatasetCreateResponse,
@@ -65,7 +67,7 @@ export function OverviewWorkspace({
   const steps: WorkflowStep[] = [
     {
       step: '1',
-      title: 'Werkruimte en gebied',
+      title: selectedProjectId && areas.length > 0 ? 'Werkruimte en gebied' : 'Werkruimte',
       detail: selectedProjectId
         ? `${areas.length} ${areas.length === 1 ? 'gebied' : 'gebieden'} beschikbaar`
         : 'Laad of maak een werkruimte',
@@ -122,8 +124,15 @@ export function OverviewWorkspace({
 
   return (
     <div className="workspace-stack">
+      <nav className="workspace-guidance" aria-label="Gegevens controleren">
+        <strong>Beschikbaarheid en betrouwbaarheid</strong>
+        <a href="#data">Databronnen bekijken</a>
+        <a href="#analysis">Kwaliteit controleren</a>
+        <a href="#exports">Rapporten openen</a>
+      </nav>
       <ProjectAtlasIllustration
-        projectName={selectedProject?.name ?? 'de GeoIntel-werkruimte'}
+        projectName={selectedProject?.name === 'GeoIntel Demo - Building QA' ? 'Demo bebouwing' : selectedProject?.name ?? 'de GeoIntel-werkruimte'}
+        readiness={steps.map(step => step.ready)}
         areaCount={areas.length}
         datasetCount={datasets.length}
         featureCount={activeLayerFeatureCount}
@@ -150,13 +159,13 @@ export function OverviewWorkspace({
           </article>
           <button type="button" className="overview-command-card" onClick={() => onOpenWorkspace('analysis')}>
             <span>Laatste kwaliteitsbewijs</span>
-            <strong>{latestQualityCheck?.score != null ? latestQualityCheck.score.toFixed(3) : 'Nog geen score'}</strong>
+            <strong>{latestQualityCheck?.score != null ? formatScore(latestQualityCheck.score, 3) : 'Nog geen score'}</strong>
             <p>{latestQualityCheck ? `${latestQualityCheck.check_type.replace(/_/g, ' ')} · ${latestQualityCheck.status}` : 'Voer een controle uit wanneer kandidaat- en referentiedata klaarstaan.'}</p>
           </button>
           <button type="button" className="overview-command-card" onClick={() => onOpenWorkspace('data')}>
-            <span>Brondekking</span>
-            <strong>{datasets.length} bronnen</strong>
-            <p>{areas.length > 0 ? `Beschikbaar voor ${areas.length} ${areas.length === 1 ? 'gebied' : 'gebieden'}.` : 'Definieer eerst een werkgebied.'}</p>
+            <span>Ingeladen gegevens</span>
+            <strong>{datasets.length} datasets</strong>
+            <p>{areas.length > 0 ? `Werkruimte met ${areas.length} ${areas.length === 1 ? 'gebied' : 'gebieden'}.` : 'Definieer eerst een werkgebied.'}</p>
           </button>
           <button type="button" className="overview-command-card" onClick={() => onOpenWorkspace('exports')}>
             <span>Laatste resultaat</span>
@@ -165,6 +174,8 @@ export function OverviewWorkspace({
           </button>
         </div>
       </section>
+      <details className="atlas-disclosure">
+        <summary>Platformstatus en gereedheid</summary>
       <WorkbenchStatusStrip
         selectedProject={selectedProject}
         areas={areas}
@@ -174,6 +185,7 @@ export function OverviewWorkspace({
         activeLayerFeatureCount={activeLayerFeatureCount}
         selectedAreaHasGeometry={selectedAreaHasGeometry}
       />
+      </details>
       <SourceFreshnessPanel
         report={sourceFreshness.report}
         loading={sourceFreshness.loading}

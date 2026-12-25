@@ -70,5 +70,5 @@ def test_rc8_runner_and_container_operator_are_release_wired() -> None:
     assert "npm run test:unit" in readiness
     assert '--check frontend/e2e/releaseJourneys.mjs' in readiness
     assert "bash -n scripts/run_rc8_release_journeys.sh" in readiness
-    assert "COPY scripts/provision_release_golden_areas.py" in dockerfile
+    assert " scripts/provision_release_golden_areas.py \\\n" in dockerfile
     assert '"test:e2e": "node e2e/releaseJourneys.mjs"' in package

@@ -54,6 +54,13 @@ describe('buildRasterOverlays', () => {
   it('skips a dataset without usable bounds rather than drawing it wrong', () => {
     const cases = [
       dataset({ source_metadata: {} }),
+      dataset({ source_metadata: { bbox_epsg4326: [null, 51, 4.1, 51.1] } }),
+      dataset({ source_metadata: { bbox_epsg4326: [4, false, 4.1, 51.1] } }),
+      dataset({ source_metadata: { bbox_epsg4326: ['4', 51, 4.1, 51.1] } }),
+      dataset({ source_metadata: { bbox_epsg4326: [4.1, 51, 4, 51.1] } }),
+      dataset({ source_metadata: { bbox_epsg4326: [4, 51, 4.1, 51] } }),
+      dataset({ source_metadata: { bbox_epsg4326: [4, 51, 4.1, 91] } }),
+      dataset({ source_metadata: { bbox_epsg4326: [-181, 51, 4.1, 51.1] } }),
       dataset({ source_metadata: { bbox_epsg4326: [4.0, 51.0] } }),
       dataset({ source_metadata: { bbox_epsg4326: 'not-an-array' } }),
     ]

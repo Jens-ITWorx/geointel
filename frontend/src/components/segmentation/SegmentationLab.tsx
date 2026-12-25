@@ -1,3 +1,4 @@
+import { formatScore } from '../../lib/formatScore'
 import type {
   DatasetCreateResponse,
   JobRead,
@@ -474,8 +475,8 @@ export function SegmentationLab({
                 {segmentationItems.map((segmentation) => (
                   <tr key={segmentation.id}>
                     <td>{segmentationClassLabel(segmentation.class_name)}</td>
-                    <td>{segmentation.confidence?.toFixed(2) ?? 'n.v.t.'}</td>
-                    <td>{segmentation.area_m2?.toFixed(2) ?? 'n.v.t.'}</td>
+                    <td>{segmentation.confidence == null ? 'n.v.t.' : formatScore(segmentation.confidence, 2)}</td>
+                    <td>{segmentation.area_m2 == null ? 'n.v.t.' : formatScore(segmentation.area_m2, 2)}</td>
                     <td>{persistedSegmentationModelLabel(segmentation.model_name)}</td>
                     <td>{segmentation.tile_index == null ? 'n.v.t.' : 'Luchtbeeldtegel'}</td>
                   </tr>
@@ -511,10 +512,10 @@ export function SegmentationLab({
         {segmentationQaResult ? (
           <div className="result-summary-card">
             <p>Status: {segmentationQaResult.status === 'completed' ? 'afgerond' : segmentationQaResult.status}</p>
-            <p>Precisie: {segmentationQaResult.precision?.toFixed(3) ?? 'n.v.t.'}</p>
-            <p>Herkenningsgraad: {segmentationQaResult.recall?.toFixed(3) ?? 'n.v.t.'}</p>
-            <p>F1: {segmentationQaResult.f1_score?.toFixed(3) ?? 'n.v.t.'}</p>
-            <p>Gemiddelde overlap: {segmentationQaResult.mean_iou?.toFixed(3) ?? 'n.v.t.'}</p>
+            <p>Precisie: {segmentationQaResult.precision == null ? 'n.v.t.' : formatScore(segmentationQaResult.precision, 3)}</p>
+            <p>Herkenningsgraad: {segmentationQaResult.recall == null ? 'n.v.t.' : formatScore(segmentationQaResult.recall, 3)}</p>
+            <p>F1: {segmentationQaResult.f1_score == null ? 'n.v.t.' : formatScore(segmentationQaResult.f1_score, 3)}</p>
+            <p>Gemiddelde overlap: {segmentationQaResult.mean_iou == null ? 'n.v.t.' : formatScore(segmentationQaResult.mean_iou, 3)}</p>
             <p>Onterecht gevonden: {segmentationQaResult.false_positives}</p>
             <p>Gemist: {segmentationQaResult.false_negatives}</p>
             <details className="technical-inline-details">

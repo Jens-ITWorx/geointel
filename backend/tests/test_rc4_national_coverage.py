@@ -357,11 +357,13 @@ def test_other_layers_and_invalid_envelopes_cannot_fill_a_building_gap() -> None
             tile("buildings", [5, 50, 6, 51]),
         ],
     )
-    item, = CoverageRegistryService.resolve(
+    result = CoverageRegistryService.resolve(
         session, project_id, CoverageBBox(minx=4, miny=50, maxx=5, maxy=51), ["buildings"],
-    ).items
+    )
+    item, = result.items
     assert item.status == "partial"
     assert item.materialized_dataset_ids == [left.id]
+    assert result.selection_coverage == {"buildings": "partial"}
 
 
 def test_border_selection_measures_each_authority_inside_its_own_zone() -> None:
@@ -384,6 +386,14 @@ def test_border_selection_measures_each_authority_inside_its_own_zone() -> None:
     ]
     assert not response.outside_supported_scope
     assert response.items[1].evidence[0].covers_selection is True
+    assert response.selection_coverage == {"roads": "partial"}
+
+    wider = CoverageRegistryService.resolve(
+        session, project_id, CoverageBBox(minx=3.9, miny=50, maxx=4.5, maxy=51), ["roads"],
+    )
+    assert wider.intersected_zones == ["wallonia"]
+    assert wider.outside_supported_scope
+    assert wider.selection_coverage == {"roads": "partial"}
 
     saved = scope_area("Border selection", box(4, 50, 4.5, 51))
     saved.id, saved.project_id = uuid4(), project_id
@@ -394,6 +404,7 @@ def test_border_selection_measures_each_authority_inside_its_own_zone() -> None:
     assert clipped.intersected_zones == ["wallonia"]
     assert clipped.items[0].status == "operational"
     assert clipped.items[0].evidence[0].covers_selection is True
+    assert clipped.selection_coverage == {"roads": "full"}
 
     walloon.source_metadata["geometry_clipped_to_area"] = True
     legacy = CoverageRegistryService.resolve(
@@ -401,6 +412,7 @@ def test_border_selection_measures_each_authority_inside_its_own_zone() -> None:
     )
     assert legacy.items[0].evidence[0].covers_selection is None
     assert legacy.items[0].status == "partial"
+    assert legacy.selection_coverage == {"roads": "unknown"}
 
     walloon.provenance_metadata = {"coverage_geometry": saved.geometry.__geo_interface__}
     verified = CoverageRegistryService.resolve(
@@ -540,7 +552,7 @@ def test_mixed_land_and_north_sea_selection_remains_split() -> None:
 
     assert result.intersected_zones == ["flanders", "territorial_sea"]
     assert len(result.items) == 4
-    assert any("crosses coverage zones" in warning for warning in result.warnings)
+    assert any("overspant meerdere dekkingszones" in warning for warning in result.warnings)
     bathymetry = next(item for item in result.items if item.zone == "territorial_sea" and item.theme == "bathymetry")
     assert bathymetry.status == "partial"
     assert set(bathymetry.source_names) == {"emodnet_bathymetry", "mdk_bathymetry"}
@@ -673,6 +685,7 @@ def test_free_rectangle_uses_national_scope_and_only_current_project_materializa
     ]
     missing_reference = CoverageRegistryService.resolve(db, project.id, bbox, ["soil"])
     assert missing_reference.outside_supported_scope
+    assert missing_reference.selection_coverage == {"soil": "unknown"}
     assert not missing_reference.items
 
 

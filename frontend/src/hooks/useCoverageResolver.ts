@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { externalApi } from '../services/api'
 import type { CoverageResolveResponse, VectorSelectionBBox } from '../types'
 import {
@@ -13,66 +13,52 @@ interface CoverageResolverOptions {
 }
 
 export function useCoverageResolver({ projectId, areaId, bbox }: CoverageResolverOptions) {
-  const [coverage, setCoverage] = useState<CoverageResolveResponse | null>(null)
-  const [loadingCoverage, setLoadingCoverage] = useState(false)
-  const [coverageError, setCoverageError] = useState<string | null>(null)
-  const [coverageDurationMs, setCoverageDurationMs] = useState<number | null>(null)
+  const minx = bbox?.min_x
+  const miny = bbox?.min_y
+  const maxx = bbox?.max_x
+  const maxy = bbox?.max_y
+  const request = useMemo(() => (
+    projectId && minx !== undefined && miny !== undefined && maxx !== undefined && maxy !== undefined
+      ? { projectId, areaId, bbox: { minx, miny, maxx, maxy } }
+      : null
+  ), [projectId, areaId, minx, miny, maxx, maxy])
+  const [settled, setSettled] = useState<{
+    request: NonNullable<typeof request>
+    coverage: CoverageResolveResponse | null
+    error: string | null
+    duration: number
+  } | null>(null)
 
   useEffect(() => {
-    if (!projectId || !bbox) {
-      setCoverage(null)
-      setCoverageError(null)
-      setLoadingCoverage(false)
-      setCoverageDurationMs(null)
-      return
-    }
+    if (!request) return
     let cancelled = false
-    // A new AOI must never temporarily display the previous AOI's coverage.
-    // Clear immediately; the debounce only postpones the network request.
-    setCoverage(null)
-    setCoverageError(null)
-    setLoadingCoverage(true)
-    setCoverageDurationMs(null)
-    const timer = window.setTimeout(() => {
+    const timer = window.setTimeout(async () => {
       const startedAt = Date.now()
-      externalApi.resolveCoverage({
-        projectId,
-        areaId,
-        bbox: {
-          minx: bbox.min_x,
-          miny: bbox.min_y,
-          maxx: bbox.max_x,
-          maxy: bbox.max_y,
-        },
-      })
-        .then((result) => {
-          if (!cancelled) {
-            setCoverage(result)
-          }
-        })
-        .catch((error) => {
-          if (!cancelled) {
-            setCoverage(null)
-            setCoverageError(error instanceof Error ? error.message : 'Dekking kon niet worden bepaald')
-          }
-        })
-        .finally(() => {
-          if (!cancelled) {
-            setCoverageDurationMs(Date.now() - startedAt)
-            setLoadingCoverage(false)
-          }
-        })
+      let coverage: CoverageResolveResponse | null = null
+      let error: string | null = null
+      try {
+        coverage = await externalApi.resolveCoverage(request)
+      } catch (cause) {
+        error = cause instanceof Error ? cause.message : 'Dekking kon niet worden bepaald'
+      }
+      if (!cancelled) {
+        setSettled({ request, coverage, error, duration: Date.now() - startedAt })
+      }
     }, 250)
     return () => {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [projectId, areaId, bbox?.min_x, bbox?.min_y, bbox?.max_x, bbox?.max_y])
+  }, [request])
 
+  // Effects run after render. Compare the full request, not just its envelope:
+  // a saved polygon and a free rectangle can have identical bounds.
+  const current = settled?.request === request ? settled : null
+  const coverageDurationMs = current?.duration ?? null
   return {
-    coverage,
-    loadingCoverage,
-    coverageError,
+    coverage: current?.coverage ?? null,
+    loadingCoverage: request !== null && current === null,
+    coverageError: current?.error ?? null,
     coverageDurationMs,
     coverageBudgetExceeded: exceedsPerformanceBudget(
       coverageDurationMs,

@@ -11,6 +11,7 @@ import { datasetsApi } from '../services/api/datasets'
 import type { DatasetCreateResponse, MapViewportState } from '../types'
 
 interface ViewportVectorLayerOptions {
+  paused?: boolean
   selectedProjectId: string | null
   selectedDataset: DatasetCreateResponse | null
   featureCount: number | null
@@ -18,6 +19,7 @@ interface ViewportVectorLayerOptions {
 }
 
 export function useViewportVectorLayer({
+  paused = false,
   selectedProjectId,
   selectedDataset,
   featureCount,
@@ -51,6 +53,15 @@ export function useViewportVectorLayer({
   }, [enabled, selectedDataset?.id, selectedProjectId])
 
   useEffect(() => {
+    if (paused) {
+      requestSequence.current += 1
+      setData(null)
+      setLoading(false)
+      setError(null)
+      setTruncated(false)
+      setLoadedFeatureCount(0)
+      return
+    }
     if (!enabled || !selectedProjectId || !selectedDataset || !viewport) {
       return
     }
@@ -98,10 +109,10 @@ export function useViewportVectorLayer({
     return () => {
       window.clearTimeout(timer)
     }
-  }, [enabled, selectedDataset, selectedProjectId, viewport])
+  }, [enabled, paused, selectedDataset, selectedProjectId, viewport])
 
   const statusMessage = useMemo(() => {
-    if (!enabled) {
+    if (!enabled || paused) {
       return null
     }
     if (zoomRequired) {
@@ -117,7 +128,7 @@ export function useViewportVectorLayer({
       return `${loadedFeatureCount.toLocaleString('nl-BE')} kaartobjecten getoond. Zoom verder in om meer detail te zien.`
     }
     return `${loadedFeatureCount.toLocaleString('nl-BE')} van ${(featureCount ?? 0).toLocaleString('nl-BE')} kaartobjecten zichtbaar.`
-  }, [enabled, error, featureCount, layerLabel, loadedFeatureCount, loading, truncated, zoomRequired])
+  }, [paused, enabled, error, featureCount, layerLabel, loadedFeatureCount, loading, truncated, zoomRequired])
 
   return {
     enabled,

@@ -125,13 +125,26 @@ def test_release_waits_for_large_postgis_volume_recovery() -> None:
     assert 'chown -R postgres:postgres "$PGDATA"' not in start_script
 
 
+def test_embedded_postgres_is_sized_for_millions_of_features() -> None:
+    start_script = (ROOT / "deploy" / "unraid" / "all-in-one-start.sh").read_text(encoding="utf-8")
+    run_script = (ROOT / "deploy" / "unraid" / "run-dockerman-container.sh").read_text(encoding="utf-8")
+
+    command = start_script.split("docker-entrypoint.sh postgres", 1)[1].split("&\n", 1)[0]
+    for setting in ("shared_buffers=1GB", "max_wal_size=4GB", "checkpoint_timeout=15min", "wal_compression=lz4"):
+        assert f"-c {setting}" in command
+    assert "--memory 8g" in run_script
+
+
 def test_runtime_configuration_is_validated_before_container_replacement() -> None:
     run_script = (ROOT / "deploy" / "unraid" / "run-dockerman-container.sh").read_text(encoding="utf-8")
 
     validation_index = run_script.index("validate_runtime_config")
-    # The script replaces the container with "docker rm -f"; what matters is
-    # that no removal happens before the runtime config has been validated.
-    replacement_index = run_script.index("docker rm -f geointel")
+    # The script stops and then removes the container; what matters is that
+    # neither happens before the runtime config has been validated.
+    replacement_index = min(
+        run_script.index("docker stop -t"),
+        run_script.index("docker rm -f geointel"),
+    )
 
     assert validation_index < replacement_index
     assert "known-default PostGIS password" in run_script

@@ -11,7 +11,6 @@ from uuid import UUID
 from geoalchemy2.shape import to_shape
 from pyproj import Transformer
 from shapely.geometry import box, mapping
-from shapely.ops import transform as shapely_transform
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
@@ -26,6 +25,13 @@ from app.schemas.flood_hazard import (
 )
 from app.services.flood_hazard_acquisition_service import FloodHazardAcquisitionService
 from app.services.raster_partition_analysis_service import RasterPartitionAnalysisService
+from app.services.raster_partition_stream import (
+    MAX_STREAMED_PARTITIONS,
+    RasterPartitionStream,
+    StreamingDistribution,
+    load_partition_datasets,
+)
+from app.utils.geometry import project_selection
 
 
 @dataclass(frozen=True)
@@ -191,7 +197,7 @@ class FloodHazardAnalysisService:
     def _load_dataset(db, project_id: UUID, dataset_id: UUID) -> Dataset:
         dataset = db.get(Dataset, dataset_id)
         if not dataset or dataset.project_id != project_id:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         if dataset.dataset_type != "raster" or dataset.source_name != FloodHazardAcquisitionService.PROVIDER:
             raise AppError(
                 code="INVALID_FLOOD_HAZARD_DATASET",
@@ -209,7 +215,7 @@ class FloodHazardAnalysisService:
             return selection
         area = db.get(Area, payload.area_id)
         if not area:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         if area.project_id != project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
         intersection = selection.intersection(to_shape(area.geometry))
@@ -247,7 +253,7 @@ class FloodHazardAnalysisService:
                 if source.crs is None:
                     raise AppError(code="INVALID_DATASET_CRS", message="VMM flood-depth raster CRS is missing", status_code=409)
                 transformer = Transformer.from_crs("EPSG:4326", source.crs, always_xy=True)
-                selection_metric = shapely_transform(transformer.transform, selection_4326)
+                selection_metric = project_selection(transformer.transform, selection_4326)
                 analysis_geometry = selection_metric.intersection(box(*source.bounds))
                 if analysis_geometry.is_empty or analysis_geometry.area <= 0:
                     raise AppError(code="FLOOD_HAZARD_SELECTION_OUTSIDE_DATASET", message="Selection does not overlap the persisted flood-depth raster", status_code=422)
@@ -378,16 +384,6 @@ class FloodHazardAnalysisService:
                 status_code=422,
             )
         selection_4326 = FloodHazardAnalysisService._selection_geometry(db, project_id, payload)
-        partition = RasterPartitionAnalysisService.select(
-            db,
-            project_id,
-            source_name=FloodHazardAcquisitionService.PROVIDER,
-            product_key=product.key,
-            selection_geometry_4326=selection_4326,
-            nodata=FloodHazardAcquisitionService.NODATA,
-            max_pixels=resolved_settings.flood_hazard_max_pixels,
-            dataset_ids=payload.dataset_ids,
-        )
         try:
             import numpy as np
         except ImportError as exc:
@@ -396,14 +392,76 @@ class FloodHazardAnalysisService:
                 message="Numpy is required for partitioned flood-hazard analysis",
                 status_code=503,
             ) from exc
-
-        stats = FloodHazardCellStatistics.from_cells(
-            partition.values,
-            partition.selected_cells,
-            nodata=FloodHazardAcquisitionService.NODATA,
-        )
-        values = stats.depth_values
-        cell_area_m2 = partition.resolution_x * partition.resolution_y
+        max_pixels = resolved_settings.flood_hazard_max_pixels
+        nodata = FloodHazardAcquisitionService.NODATA
+        depths = StreamingDistribution(lower=0.0, upper=100.0, step=0.001, exact_limit=max_pixels)
+        try:
+            partition = RasterPartitionAnalysisService.select(
+                db,
+                project_id,
+                source_name=FloodHazardAcquisitionService.PROVIDER,
+                product_key=product.key,
+                selection_geometry_4326=selection_4326,
+                nodata=nodata,
+                max_pixels=max_pixels,
+                dataset_ids=payload.dataset_ids,
+            )
+        except AppError as error:
+            if error.code not in {"RASTER_PARTITION_SELECTION_TOO_LARGE", "RASTER_PARTITION_LIMIT_EXCEEDED"}:
+                raise
+            partition = None
+        if partition is not None:
+            datasets = partition.datasets
+            stats = FloodHazardCellStatistics.from_cells(partition.values, partition.selected_cells, nodata=nodata)
+            depths.add(stats.depth_values)
+            resolution_x, resolution_y = partition.resolution_x, partition.resolution_y
+            cell_selection_warning = partition.cell_selection_warning
+            assembly_note = (
+                f"De selectie werd exact berekend over {len(datasets)} persistente gemeentelijke rasterpartities."
+            )
+        else:
+            # Past the mosaic budget, walk the partitions one at a time.
+            datasets = (
+                load_partition_datasets(
+                    db,
+                    project_id,
+                    payload.dataset_ids,
+                    source_name=FloodHazardAcquisitionService.PROVIDER,
+                    product_key=product.key,
+                )
+                if payload.dataset_ids
+                else RasterPartitionAnalysisService._candidate_datasets(
+                    db,
+                    project_id,
+                    source_name=FloodHazardAcquisitionService.PROVIDER,
+                    product_key=product.key,
+                    bbox=tuple(float(value) for value in selection_4326.bounds),
+                    max_partitions=MAX_STREAMED_PARTITIONS,
+                )
+            )
+            stream = RasterPartitionStream(datasets, selection_4326, max_pixels_per_partition=max_pixels)
+            selected_cell_count = valid_cell_count = inundated_cell_count = 0
+            for window in stream:
+                band = np.ma.asarray(window.band, dtype="float64")
+                # Masked cells read as NaN: selected, but not modelled.
+                part = FloodHazardCellStatistics.from_cells(band.filled(np.nan), window.selected, nodata=nodata)
+                selected_cell_count += part.selected_cell_count
+                valid_cell_count += part.valid_cell_count
+                inundated_cell_count += part.inundated_cell_count
+                depths.add(part.depth_values)
+            # Cells outside every partition were never modelled either.
+            if stream.coverage_ratio > 0:
+                selected_cell_count = round(selected_cell_count / stream.coverage_ratio)
+            stats = FloodHazardCellStatistics(
+                selected_cell_count=selected_cell_count,
+                valid_cell_count=valid_cell_count,
+                inundated_cell_count=inundated_cell_count,
+                depth_values=np.asarray([], dtype="float64"),
+            )
+            resolution_x, resolution_y = stream.resolution_x, stream.resolution_y
+            cell_selection_warning = None
+            assembly_note = stream.limitation_note()
+        cell_area_m2 = resolution_x * resolution_y
 
         def metric(key: str, label: str, value: float, unit: str, method: str) -> FloodHazardMetric:
             return FloodHazardMetric(
@@ -418,24 +476,30 @@ class FloodHazardAnalysisService:
         if stats.inundated_cell_count:
             metrics.extend(
                 [
-                    metric("modelled_depth_mean_m", "Gemiddelde gemodelleerde maximumdiepte", values.mean(), "m", "mean_positive_depth_cells"),
-                    metric("modelled_depth_p90_m", "90e percentiel gemodelleerde maximumdiepte", np.percentile(values, 90), "m", "percentile_90_positive_depth_cells"),
-                    metric("modelled_depth_max_m", "Hoogste gemodelleerde maximumdiepte", values.max(), "m", "maximum_positive_depth_cells"),
+                    metric("modelled_depth_mean_m", "Gemiddelde gemodelleerde maximumdiepte", depths.mean(), "m", "mean_positive_depth_cells"),
+                    metric(
+                        "modelled_depth_p90_m",
+                        "90e percentiel gemodelleerde maximumdiepte",
+                        depths.percentile(90),
+                        "m",
+                        depths.method("percentile_90_positive_depth_cells"),
+                    ),
+                    metric("modelled_depth_max_m", "Hoogste gemodelleerde maximumdiepte", depths.maximum, "m", "maximum_positive_depth_cells"),
                     metric(
                         "modelled_max_depth_area_integral_m3",
                         "Diepte-oppervlakte-integraal (geen gelijktijdig volume)",
-                        values.sum() * cell_area_m2,
+                        depths.total * cell_area_m2,
                         "m3",
                         "sum_local_max_depth_times_cell_area",
                     ),
                 ]
             )
         primary = metrics[0]
-        first_dataset = partition.datasets[0]
+        first_dataset = datasets[0]
         response = FloodHazardSelectionResponse(
             dataset_id=first_dataset.id,
-            dataset_ids=[dataset.id for dataset in partition.datasets],
-            partition_count=len(partition.datasets),
+            dataset_ids=[dataset.id for dataset in datasets],
+            partition_count=len(datasets),
             product_key=product.key,
             mechanism=product.mechanism,
             climate_context=product.climate_context,
@@ -451,7 +515,7 @@ class FloodHazardAnalysisService:
             inundated_fraction=(
                 None if stats.inundated_fraction is None else round(stats.inundated_fraction, 6)
             ),
-            resolution_m=round(max(partition.resolution_x, partition.resolution_y), 4),
+            resolution_m=round(max(resolution_x, resolution_y), 4),
             summary=FloodHazardSelectionSummary(
                 metric_label=primary.metric_label,
                 metric_value=primary.metric_value,
@@ -460,12 +524,9 @@ class FloodHazardAnalysisService:
                 primary_metric_key=primary.metric_key,
                 metrics=metrics,
             ),
-            coverage_warning=FloodHazardAnalysisService._combined_warning(stats, partition.cell_selection_warning),
+            coverage_warning=FloodHazardAnalysisService._combined_warning(stats, cell_selection_warning),
             unsupported_metrics=FloodHazardAnalysisService.UNSUPPORTED_METRICS,
-            limitation_message=(
-                f"{FloodHazardAnalysisService.LIMITATION} De selectie werd exact berekend over "
-                f"{len(partition.datasets)} persistente gemeentelijke rasterpartities."
-            ),
+            limitation_message=f"{FloodHazardAnalysisService.LIMITATION} {assembly_note}",
             generated_at=datetime.now(UTC).isoformat(),
         )
         return response.model_dump(mode="json")

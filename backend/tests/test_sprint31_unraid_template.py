@@ -74,6 +74,10 @@ def test_unraid_template_exposes_every_operator_owned_runtime_setting() -> None:
         "GEOINTEL_MODELS_PATH",
         "GEOINTEL_POSTGIS_DATA_PATH",
         "GEOINTEL_STORAGE_PATH",
+        # A docker run option of the release script, not a container setting.
+        "GEOINTEL_STOP_TIMEOUT_SECONDS",
+        # The release script joins this Docker network; not a container setting.
+        "GEOINTEL_PROXY_NETWORK",
     }
 
     assert runtime_variables - template_variables == bridged_or_internal
@@ -116,14 +120,20 @@ def test_unraid_all_in_one_runtime_starts_embedded_postgis_backend_and_nginx() -
     assert 'GEOINTEL_POSTGRES_PASSWORD="${GEOINTEL_POSTGRES_PASSWORD:-geointel}"' not in start_script
     assert 'POSTGRES_PASSWORD="${GEOINTEL_POSTGRES_PASSWORD:-${POSTGRES_PASSWORD:-geointel}}"' in start_script
     assert 'CMD ["/usr/local/bin/geointel-all-in-one-start"]' in dockerfile
-    assert "/usr/local/bin/docker-entrypoint.sh postgres &" in start_script
+    assert "/usr/local/bin/docker-entrypoint.sh postgres \\\n" in start_script
     assert "python -m alembic upgrade head" in start_script
     assert "uvicorn app.main:app --host 127.0.0.1 --port 8000 &" in start_script
-    assert 'exec nginx -g "daemon off;"' in start_script
+    assert 'nginx -g "daemon off;" &' in start_script
+    assert 'exec nginx' not in start_script
+    assert 'wait -n "$nginx_pid" "$postgres_pid"' in start_script
+    assert 'kill -INT "$postgres_pid"' in start_script
     assert "docker run -d" in dockerman_script
     assert "--label net.unraid.docker.managed=dockerman" in dockerman_script
     assert "migrate_compose_volume_if_needed" in dockerman_script
+    assert 'docker stop -t "$GEOINTEL_STOP_TIMEOUT_SECONDS" geointel' in dockerman_script
     assert "docker rm -f geointel" in dockerman_script
+    assert dockerman_script.index("docker stop -t") < dockerman_script.index("docker rm -f geointel")
+    assert '--stop-timeout "$GEOINTEL_STOP_TIMEOUT_SECONDS"' in dockerman_script
     assert "proxy_pass http://127.0.0.1:8000/api/" in nginx_config
     assert "proxy_pass http://127.0.0.1:8000/health/ready" in nginx_config
     assert "location = /geointel-icon.png" in nginx_config

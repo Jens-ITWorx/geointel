@@ -54,7 +54,7 @@ def get_source_registry_entry(source_key: str, db: Session = Depends(get_db)) ->
     normalized_key = source_key.strip().lower()
     source = db.query(SourceRegistry).filter(SourceRegistry.source_key == normalized_key).one_or_none()
     if source is None:
-        raise AppError(code="SOURCE_REGISTRY_ENTRY_NOT_FOUND", message="Source registry entry was not found", status_code=404)
+        raise AppError(code="SOURCE_REGISTRY_ENTRY_NOT_FOUND", message="Bronregistratie niet gevonden.", status_code=404)
     snapshots = (
         db.query(SourceSnapshot)
         .filter(SourceSnapshot.source_registry_id == source.id)
@@ -78,10 +78,10 @@ def get_dataset_provenance(
     db: Session = Depends(get_db),
 ) -> dict:
     if db.get(Project, project_id) is None:
-        raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+        raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
     dataset = db.get(Dataset, dataset_id)
     if dataset is None or dataset.project_id != project_id:
-        raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+        raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
 
     source = db.get(SourceRegistry, dataset.source_registry_id) if dataset.source_registry_id else None
     snapshot = db.get(SourceSnapshot, dataset.source_snapshot_id) if dataset.source_snapshot_id else None

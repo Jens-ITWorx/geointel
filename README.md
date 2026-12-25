@@ -20,7 +20,7 @@ The built-in **Geel Building QA** demo compares a synthetic candidate layer with
 
 | Map workbench | Quality review |
 | --- | --- |
-| ![Area selection and source layers](docs/assets/portfolio/geointel-workbench-map.png) | ![QA/QC results and object evidence](docs/assets/portfolio/geointel-workbench-quality.png) |
+| ![Drawn area with building coverage and the insights panel](docs/assets/portfolio/geointel-workbench-map.png) | ![Saved quality check with its score, status and history](docs/assets/portfolio/geointel-workbench-quality.png) |
 
 The mobile workbench keeps the same analysis context on a narrow screen.
 

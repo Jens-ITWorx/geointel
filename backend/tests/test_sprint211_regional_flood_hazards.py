@@ -170,5 +170,5 @@ def test_regional_flood_operator_is_packaged() -> None:
     docs = (ROOT / "scripts" / "README.md").read_text(encoding="utf-8")
 
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
-    assert "COPY scripts/provision_regional_flood_hazards.py" in dockerfile
+    assert " scripts/provision_regional_flood_hazards.py \\\n" in dockerfile
     assert "provision_regional_flood_hazards.py" in docs

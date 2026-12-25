@@ -17,6 +17,15 @@ function dataset(overrides: Partial<DatasetCreateResponse> = {}): DatasetCreateR
 }
 
 describe('dataset selection labels', () => {
+  it('shows a winter mosaic year without an invented acquisition day', () => {
+    const label = getDatasetSelectionLabel(dataset({
+      name: 'orthofoto_2025_a123bc.tif', temporal_granularity: 'year',
+      observed_at: '2025-01-01T00:00:00Z', source_version: '2025',
+      source_metadata: { product_display_name: 'Winterluchtbeeld 2025' },
+    }))
+    expect(label).toContain('Winterluchtbeeld 2025')
+    expect(label).not.toMatch(/jan|\.tif|jaargang/)
+  })
   it.each([
     ['pluvial', 'Hevige neerslag'],
     ['fluvial', 'Waterlopen'],

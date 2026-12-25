@@ -33,10 +33,8 @@ def test_status_strip_has_compact_section_surface_contracts() -> None:
 def test_overview_action_callout_is_visually_secondary() -> None:
     css = read_frontend_styles()
 
-    assert ".overview-action-copy" in css
     assert ".overview-quick-actions" in css
     assert ".quick-action-button" in css
-    # The gradient was always overridden by the atlas panel surface (removed in PR #19).
     assert ".overview-actions" in css
     assert "background: var(--atlas-surface);" in css
     assert "border-left: 4px solid var(--accent);" in css

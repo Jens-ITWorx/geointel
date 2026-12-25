@@ -4,7 +4,7 @@ import type { DatasetCreateResponse } from '../types'
 import { getDatasetDisplayName } from '../lib/datasetDisplay'
 import { terrainImageUrl } from '../lib/terrainImage'
 import { floodHazardImageUrl } from '../lib/floodHazardImage'
-import { thematicRasterImageUrl, walousRasterImageUrl } from '../lib/thematicRaster'
+import { flandersLandCoverImageUrl, thematicRasterImageUrl, walousRasterImageUrl } from '../lib/thematicRaster'
 import { bathymetryRasterImageUrl } from '../lib/bathymetryRaster'
 
 /**
@@ -33,14 +33,14 @@ interface RasterOverlayRequest {
   label: (dataset: DatasetCreateResponse) => string
 }
 
-/** A bbox is only usable if the source actually published four numbers for it. */
+/** Raster placement requires a non-empty WGS84 rectangle in west/south/east/north order. */
 function overlayBounds(dataset: DatasetCreateResponse): [number, number, number, number] | null {
   const bounds = dataset.source_metadata?.['bbox_epsg4326']
   if (!Array.isArray(bounds) || bounds.length !== 4) return null
-  const numbers = bounds.map(Number)
-  return numbers.some((value) => !Number.isFinite(value))
-    ? null
-    : (numbers as [number, number, number, number])
+  if (!bounds.every((value) => typeof value === 'number' && Number.isFinite(value))) return null
+  const [west, south, east, north] = bounds
+  if (west < -180 || east > 180 || south < -90 || north > 90 || west >= east || south >= north) return null
+  return [west, south, east, north]
 }
 
 export function buildRasterOverlays({
@@ -74,7 +74,7 @@ export function pickActiveOverlays({
 }
 
 /** Sources drawn as a continuous value ramp, which is what the legend explains. */
-const VALUE_RAMP_SOURCES = ['department_omgeving_thematic_raster', 'spw_walous_land_cover']
+const VALUE_RAMP_SOURCES = ['department_omgeving_thematic_raster', 'spw_walous_land_cover', 'digitaal_vlaanderen_land_cover']
 
 export function isValueRampRasterSource(dataset: DatasetCreateResponse | null | undefined): boolean {
   return VALUE_RAMP_SOURCES.includes(dataset?.source_name ?? '')
@@ -116,6 +116,13 @@ export function useMapImageOverlays({
         sourceNames: ['spw_walous_land_cover'],
         opacity: 0.82,
         url: (id) => walousRasterImageUrl(selectedProjectId, id),
+        label: getDatasetDisplayName,
+      }),
+      buildRasterOverlays({
+        datasets: singleDataset,
+        sourceNames: ['digitaal_vlaanderen_land_cover'],
+        opacity: 0.82,
+        url: (id) => flandersLandCoverImageUrl(selectedProjectId, id),
         label: getDatasetDisplayName,
       }),
       buildRasterOverlays({

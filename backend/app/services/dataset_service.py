@@ -14,7 +14,7 @@ import uuid
 
 from fastapi import UploadFile
 from starlette.concurrency import run_in_threadpool
-from shapely.geometry import MultiPoint, shape
+from shapely.geometry import MultiPoint
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
@@ -48,7 +48,12 @@ from app.schemas.dataset import (
     DatasetVectorSummary,
     DatasetVersionRead,
 )
-from app.services.geojson_service import parse_geojson_payload, load_dataset_text
+from app.services.geojson_service import (
+    geometry_of,
+    load_dataset_text,
+    parse_geojson_payload,
+    remember_geometries,
+)
 from app.services.raster_service import extract_raster_metadata
 from app.services.source_registry_service import SourceRegistryService
 from app.services.storage_service import StorageService
@@ -258,7 +263,7 @@ class _PartitionedGeoJsonRecords:
                             )
                         source_feature_ids.add(normalized_id)
                 try:
-                    geometry = shape(feature.get("geometry"))
+                    geometry = geometry_of(feature.get("geometry"))
                 except Exception as exc:
                     raise AppError(
                         code="GEOMETRY_PARSE_FAILED",
@@ -575,20 +580,26 @@ class DatasetService:
         area_id: UUID | None,
         reference_layer_name: str | None,
         source_version: str | None,
+        derived_product_key: str | None = None,
     ) -> str:
-        return cls._stable_hash(
-            {
-                "project_id": str(project_id),
-                "source_key": source_key,
-                "checksum_sha256": checksum_sha256.lower(),
-                "dataset_type": dataset_type,
-                "dataset_role": dataset_role,
-                "area_id": str(area_id) if area_id else None,
-                "reference_layer_name": reference_layer_name or None,
-                "source_version": source_version or None,
-                "ingest_contract": "phase2-source-provenance-v1",
-            }
-        )
+        identity: dict[str, Any] = {
+            "project_id": str(project_id),
+            "source_key": source_key,
+            "checksum_sha256": checksum_sha256.lower(),
+            "dataset_type": dataset_type,
+            "dataset_role": dataset_role,
+            "area_id": str(area_id) if area_id else None,
+            "reference_layer_name": reference_layer_name or None,
+            "source_version": source_version or None,
+            "ingest_contract": "phase2-source-provenance-v1",
+        }
+        # Several products can be derived from one source edition, such as
+        # forest and agriculture from the same land-use raster. Where an
+        # area holds neither, both files are byte-identical; the product
+        # keeps them apart. Imports without a derived product keep their key.
+        if derived_product_key:
+            identity["derived_product_key"] = derived_product_key
+        return cls._stable_hash(identity)
 
     @staticmethod
     def _contract_metadata(
@@ -646,7 +657,7 @@ class DatasetService:
                 )
             properties = feature.get("properties") if isinstance(feature.get("properties"), dict) else {}
             try:
-                geometry = shape(feature.get("geometry"))
+                geometry = geometry_of(feature.get("geometry"))
             except Exception as exc:
                 raise AppError(
                     code="SOURCE_SCHEMA_GEOMETRY_INVALID",
@@ -935,7 +946,45 @@ class DatasetService:
             .limit(limit)
             .all()
         )
-        return [DatasetService._to_response(row) for row in rows], total
+        responses = [DatasetService._to_response(row) for row in rows]
+        for response in responses:
+            response.provenance_metadata = DatasetService.compact_list_provenance(response.provenance_metadata)
+        return responses, total
+
+    # Per-request audit trails written by the official-source acquisitions: one
+    # entry per WFS/WCS/ArcGIS request. A province selection can hold thousands
+    # of request URLs, which made these lists about 85% of the project dataset
+    # list. The list reports how many entries each trail holds; the dataset
+    # detail endpoint keeps returning the full trail.
+    LIST_OMITTED_PROVENANCE_TRAILS = (
+        "request_urls",
+        "tile_request_urls",
+        "profile_query_urls",
+        "watercourse_name_query_urls",
+        "response_sha256",
+        "response_content_types",
+        "response_size_bytes",
+    )
+
+    @staticmethod
+    def compact_list_provenance(provenance: dict | None) -> dict | None:
+        """Provenance for the dataset list, without the per-request trails.
+
+        Every omitted trail is named in ``list_omitted_trails`` with its number
+        of entries, so a reader can tell an omitted trail from a missing one.
+        """
+        if not isinstance(provenance, dict):
+            return provenance
+        omitted = {
+            key: len(value)
+            for key in DatasetService.LIST_OMITTED_PROVENANCE_TRAILS
+            if isinstance(value := provenance.get(key), list)
+        }
+        if not omitted:
+            return provenance
+        compact = {key: value for key, value in provenance.items() if key not in omitted}
+        compact["list_omitted_trails"] = omitted
+        return compact
 
     @staticmethod
     def _extract_vector_summary(dataset_type: str, metadata_json: dict) -> DatasetVectorSummary | None:
@@ -1011,6 +1060,7 @@ class DatasetService:
         source_crs: str | None,
         source_metadata: dict[str, Any] | None,
         metadata: dict[str, Any],
+        derived_product_key: str | None = None,
     ) -> tuple[Any | None, Any | None]:
         if not cls._registry_persistence_available(db):
             return None, None
@@ -1022,6 +1072,10 @@ class DatasetService:
         if not isinstance(resolution, dict):
             resolution = {"status": "unknown"}
         snapshot_key = f"{source_key}:{source_version or 'unversioned'}:{checksum_sha256.lower()}"
+        if derived_product_key:
+            # Products derived from one source edition can be byte-identical,
+            # yet each keeps its own evidence (see _ingest_key).
+            snapshot_key = f"{snapshot_key}:{derived_product_key}"
         snapshot = SourceRegistryService.record_snapshot(
             db,
             source_key=source_key,
@@ -1177,7 +1231,7 @@ class DatasetService:
         source_version: str | None = None,
     ) -> DatasetCreateResponse:
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
 
         filename = DatasetService._validate_upload_filename(file.filename)
         canonical_type = DatasetService._canonical_dataset_type(dataset_type)
@@ -1372,11 +1426,11 @@ class DatasetService:
                 source_version=source_version,
             )
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         if area_id is not None:
             area = db.get(Area, area_id)
             if not area:
-                raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+                raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
             if area.project_id != project_id:
                 raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
 
@@ -1471,11 +1525,13 @@ class DatasetService:
                         payload = json.loads(raw.decode("utf-8"))
                     except UnicodeDecodeError as exc:
                         raise AppError(code="INVALID_UPLOAD", message="Upload must be UTF-8 encoded", status_code=400) from exc
+                    remember_geometries(payload)
                     raw_metadata = parse_geojson_payload(payload)
                     source_crs = str(raw_metadata.get("crs") or "").strip() or None
                     canonical_vector_payload = VectorFeatureService.canonicalize_geojson_payload(
                         payload,
                         source_crs=source_crs or DatasetService.CANONICAL_VECTOR_CRS,
+                        keep_members=not DatasetService._vector_storage_requires_canonicalization(source_crs),
                     )
                     metadata = parse_geojson_payload(canonical_vector_payload)
                     metadata.update(
@@ -1738,11 +1794,11 @@ class DatasetService:
         content_type: str = "application/geo+json",
     ) -> DatasetCreateResponse:
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         if area_id is not None:
             area = db.get(Area, area_id)
             if not area:
-                raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+                raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
             if area.project_id != project_id:
                 raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
         if not content:
@@ -1856,11 +1912,11 @@ class DatasetService:
         content_type: str = "image/tiff",
     ) -> DatasetCreateResponse:
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         if area_id is not None:
             area = db.get(Area, area_id)
             if not area:
-                raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+                raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
             if area.project_id != project_id:
                 raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
         if not content:
@@ -1959,6 +2015,7 @@ class DatasetService:
         temporal_granularity: str | None,
         source_version: str | None,
         content_type: str,
+        derived_product_key: str | None = None,
     ) -> DatasetCreateResponse:
         """Persist an adapter-owned source through one governed ingestion path.
 
@@ -1969,11 +2026,11 @@ class DatasetService:
         reviewable.
         """
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         if area_id is not None:
             area = db.get(Area, area_id)
             if not area:
-                raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+                raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
             if area.project_id != project_id:
                 raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
         if not content:
@@ -2013,6 +2070,7 @@ class DatasetService:
             area_id=area_id,
             reference_layer_name=reference_layer_name if normalized_role == "reference" else None,
             source_version=temporal["source_version"],
+            derived_product_key=derived_product_key,
         )
         existing = DatasetService._find_existing_ingest(db, project_id, ingest_key)
         if existing is not None:
@@ -2058,11 +2116,13 @@ class DatasetService:
                     payload = json.loads(content.decode("utf-8"))
                 except UnicodeDecodeError as exc:
                     raise AppError(code="INVALID_UPLOAD", message="Vector artifact must be UTF-8 encoded", status_code=400) from exc
+                remember_geometries(payload)
                 raw_metadata = parse_geojson_payload(payload)
                 source_crs = str(raw_metadata.get("crs") or "").strip() or None
                 canonical_vector_payload = VectorFeatureService.canonicalize_geojson_payload(
                     payload,
                     source_crs=source_crs or DatasetService.CANONICAL_VECTOR_CRS,
+                    keep_members=not DatasetService._vector_storage_requires_canonicalization(source_crs),
                 )
                 metadata = parse_geojson_payload(canonical_vector_payload)
                 metadata.update(
@@ -2148,6 +2208,7 @@ class DatasetService:
             source_crs=source_crs,
             source_metadata=governed_source_metadata,
             metadata=metadata,
+            derived_product_key=derived_product_key,
         )
         contract_metadata = DatasetService._contract_metadata(
             metadata=metadata,
@@ -2401,6 +2462,7 @@ class DatasetService:
         temporal_granularity: str | None = None,
         source_version: str | None = None,
         content_type: str = "image/tiff",
+        derived_product_key: str | None = None,
     ) -> DatasetCreateResponse:
         if not DatasetService._registry_persistence_available(db):
             return DatasetService._import_raster_bytes_legacy(
@@ -2441,6 +2503,7 @@ class DatasetService:
             temporal_granularity=temporal_granularity,
             source_version=source_version,
             content_type=content_type,
+            derived_product_key=derived_product_key,
         )
 
     @staticmethod
@@ -2475,10 +2538,10 @@ class DatasetService:
                 status_code=503,
             )
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         area = db.get(Area, area_id)
         if not area:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         if area.project_id != project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
         if not partition_paths:
@@ -3026,7 +3089,7 @@ class DatasetService:
     def get_dataset(db: Session, dataset_id: UUID) -> Dataset:
         dataset = db.get(Dataset, dataset_id)
         if not dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         return dataset
 
     @staticmethod

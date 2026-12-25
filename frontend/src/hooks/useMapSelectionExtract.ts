@@ -19,46 +19,51 @@ export function useMapSelectionExtract({
   isVectorDatasetType,
 }: MapSelectionExtractOptions) {
   const [selection, setSelection] = useState<{ bbox: VectorSelectionBBox; areaId?: string } | null>(null)
-  const setMapSelectionBbox = useCallback((bbox: VectorSelectionBBox | null, areaId?: string) => {
-    setSelection(bbox ? { bbox, areaId } : null)
-  }, [])
   const [mapSelectionResult, setMapSelectionResult] = useState<VectorSelectionResponse | null>(null)
   const [mapSelectionLoading, setMapSelectionLoading] = useState(false)
   const [mapSelectionError, setMapSelectionError] = useState<string | null>(null)
   const requestSequence = useRef(0)
 
-  useEffect(() => {
-    requestSequence.current += 1
-    setMapSelectionBbox(null)
-    setMapSelectionLoading(false)
-  }, [selectedProjectId])
-
-  useEffect(() => {
+  const invalidate = useCallback(() => {
     requestSequence.current += 1
     setMapSelectionResult(null)
     setMapSelectionError(null)
     setMapSelectionLoading(false)
-  }, [selectedProjectId, selectedDataset?.id])
+  }, [])
+
+  const setMapSelectionBbox = useCallback((bbox: VectorSelectionBBox | null, areaId?: string) => {
+    invalidate()
+    setSelection(bbox ? { bbox, areaId } : null)
+  }, [invalidate])
+
+  useEffect(() => { setSelection(null) }, [selectedProjectId])
+  useEffect(() => {
+    invalidate()
+    return () => { requestSequence.current += 1 }
+  }, [invalidate, selectedProjectId, selectedDataset?.id])
 
   const runMapSelectionExtract = async (bbox: VectorSelectionBBox, areaId?: string) => {
+    setMapSelectionBbox(bbox, areaId)
     if (!selectedProjectId || !selectedDataset) {
-      setMapSelectionError('Open a vector dataset before extracting a map area.')
+      setMapSelectionError('Open eerst een vectorbron om een gebied uit te snijden.')
       return null
     }
     const terrainDataset = selectedDataset.dataset_type === 'raster' && ['digitaal_vlaanderen_dhmv', 'spw_terrain', 'brussels_terrain'].includes(selectedDataset.source_name ?? '')
     const floodHazardDataset = selectedDataset.dataset_type === 'raster' && selectedDataset.source_name === 'vmm_flood_hazard'
-    const thematicRasterDataset = selectedDataset.dataset_type === 'raster' && selectedDataset.source_name === 'department_omgeving_thematic_raster'
+    const thematicRasterDataset = selectedDataset.dataset_type === 'raster' && ['department_omgeving_thematic_raster', 'spw_walous_land_cover', 'digitaal_vlaanderen_land_cover'].includes(selectedDataset.source_name ?? '')
     const bathymetryRasterDataset = selectedDataset.dataset_type === 'raster' && ['spw_bathymetry', 'emodnet_bathymetry'].includes(selectedDataset.source_name ?? '')
     if (!isVectorDatasetType(selectedDataset.dataset_type) && !terrainDataset && !floodHazardDataset && !thematicRasterDataset && !bathymetryRasterDataset) {
       setMapSelectionError('Gebiedsanalyse ondersteunt een vectorlaag of een beheerd thematisch raster.')
       return null
     }
 
-    const sequence = requestSequence.current + 1
-    requestSequence.current = sequence
+    const selectThematic = selectedDataset.source_name === 'spw_walous_land_cover'
+      ? datasetsApi.selectWalous
+      : selectedDataset.source_name === 'digitaal_vlaanderen_land_cover'
+        ? datasetsApi.selectFlandersLandCover
+        : datasetsApi.selectThematicRaster
+    const sequence = requestSequence.current
     setMapSelectionLoading(true)
-    setMapSelectionError(null)
-    setMapSelectionBbox(bbox, areaId)
     try {
       const response = terrainDataset
         ? terrainSelectionToMapSelection(await datasetsApi.selectTerrain(selectedProjectId, selectedDataset.id, {
@@ -71,7 +76,7 @@ export function useMapSelectionExtract({
               area_id: areaId,
             }))
           : thematicRasterDataset
-            ? thematicRasterSelectionToMapSelection(await datasetsApi.selectThematicRaster(selectedProjectId, selectedDataset.id, {
+            ? thematicRasterSelectionToMapSelection(await selectThematic(selectedProjectId, selectedDataset.id, {
                 bbox: { ...bbox, crs: 'EPSG:4326' },
                 area_id: areaId,
               }))
@@ -95,7 +100,7 @@ export function useMapSelectionExtract({
         return null
       }
       setMapSelectionResult(null)
-      setMapSelectionError(formatError(error, 'Area extraction failed'))
+      setMapSelectionError(formatError(error, 'Het gebied kon niet worden uitgesneden.'))
       return null
     } finally {
       if (requestSequence.current === sequence) {
@@ -104,13 +109,7 @@ export function useMapSelectionExtract({
     }
   }
 
-  const resetMapSelectionExtract = () => {
-    requestSequence.current += 1
-    setMapSelectionBbox(null)
-    setMapSelectionResult(null)
-    setMapSelectionError(null)
-    setMapSelectionLoading(false)
-  }
+  const resetMapSelectionExtract = () => setMapSelectionBbox(null)
 
   return {
     mapSelectionBbox: selection?.bbox ?? null,

@@ -14,24 +14,21 @@ describe('useWorkbenchTheme', () => {
     window.localStorage.clear()
   })
 
-  it('begint donker, ook wanneer het besturingssysteem licht meldt', () => {
-    // Browsers melden standaard 'light', ook als de gebruiker nooit iets
-    // instelde. Daarop afgaan zou vrijwel iedereen in de lichte werkstand
-    // zetten terwijl donker de gekozen richting is.
+  it('begint licht, zoals een gedrukt kaartblad', () => {
     const { result } = renderHook(() => useWorkbenchTheme())
-    expect(result.current.theme).toBe('dark')
-    expect(document.body.dataset.theme).toBe('dark')
+    expect(result.current.theme).toBe('light')
+    expect(document.body.dataset.theme).toBe('light')
   })
 
   it('schakelt om en zet het attribuut op body', () => {
     const { result } = renderHook(() => useWorkbenchTheme())
     act(() => result.current.toggleTheme())
-    expect(result.current.theme).toBe('light')
-    expect(document.body.dataset.theme).toBe('light')
-
-    act(() => result.current.toggleTheme())
     expect(result.current.theme).toBe('dark')
     expect(document.body.dataset.theme).toBe('dark')
+
+    act(() => result.current.toggleTheme())
+    expect(result.current.theme).toBe('light')
+    expect(document.body.dataset.theme).toBe('light')
   })
 
   it('onthoudt de keuze voor een volgende sessie', () => {
@@ -39,10 +36,10 @@ describe('useWorkbenchTheme', () => {
     act(() => eerste.result.current.toggleTheme())
     eerste.unmount()
 
-    expect(window.localStorage.getItem(SLEUTEL)).toBe('light')
+    expect(window.localStorage.getItem(SLEUTEL)).toBe('dark')
 
     const tweede = renderHook(() => useWorkbenchTheme())
-    expect(tweede.result.current.theme).toBe('light')
+    expect(tweede.result.current.theme).toBe('dark')
   })
 
   it('blijft werken wanneer opslag geblokkeerd is', () => {
@@ -54,7 +51,7 @@ describe('useWorkbenchTheme', () => {
       const { result } = renderHook(() => useWorkbenchTheme())
       act(() => result.current.toggleTheme())
       // Niet kunnen bewaren mag het omschakelen niet blokkeren.
-      expect(result.current.theme).toBe('light')
+      expect(result.current.theme).toBe('dark')
     } finally {
       window.localStorage.setItem = origineel
     }

@@ -120,7 +120,7 @@ describe('apiGet deelt verzoeken', () => {
       .mockResolvedValue(antwoord({ items: [] }))
     vi.stubGlobal('fetch', fetchSpy)
 
-    await expect(apiGet('/api/v1/detection/models')).rejects.toThrow('netwerk weg')
+    await expect(apiGet('/api/v1/detection/models')).rejects.toThrow('De server is niet bereikbaar')
     await vi.advanceTimersByTimeAsync(400)
     await expect(apiGet('/api/v1/detection/models')).resolves.toEqual({ items: [] })
     expect(fetchSpy).toHaveBeenCalledTimes(2)

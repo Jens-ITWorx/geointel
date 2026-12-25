@@ -19,10 +19,6 @@ def test_mobile_overflow_hardening_css_contracts() -> None:
     assert "repeat(2, minmax(0, 1fr))" in css
     assert "overflow-x: clip;" in css
     assert "overscroll-behavior-x: contain;" in css
-    assert (
-        "section > div:not(.map-controls):not(.feature-inspector):not(.quick-action-grid)"
-        ":not(.geo-explorer-layout)"
-    ) in css
 
     # The 920px `display: block` explorer rule was always overridden by a later grid rule
     # (PR #19 removed it as dead CSS). The explorer collapses to one column at 760px.

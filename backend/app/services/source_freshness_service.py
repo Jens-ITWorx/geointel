@@ -312,7 +312,7 @@ class SourceFreshnessService:
     @staticmethod
     def audit_project(db: Session, project_id: UUID, *, now: datetime | None = None) -> SourceFreshnessReport:
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         datasets = db.query(Dataset).filter(Dataset.project_id == project_id).all()
         dataset_ids = [dataset.id for dataset in datasets]
         versions = (

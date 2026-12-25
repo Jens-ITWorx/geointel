@@ -26,8 +26,9 @@ def test_quality_panel_renders_metric_evidence_cards_and_raw_metrics() -> None:
     assert "quality-metric-card" in quality_panel
     assert "quality-metric-card-critical" in quality_panel
     assert "Gemeten kwaliteit" in quality_panel
-    assert "Alle meetwaarden" in quality_panel
-    assert "check.metrics.map" in quality_panel
+    assert "Overige meetwaarden" in quality_panel
+    assert "!CORE_METRIC_ORDER.includes(metric.metric_key)" in quality_panel
+    assert "Alle meetwaarden" not in quality_panel
 
 
 def test_quality_metric_styles_are_dense_and_responsive() -> None:

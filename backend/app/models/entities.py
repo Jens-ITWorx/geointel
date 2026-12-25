@@ -4,7 +4,20 @@ import uuid
 from datetime import datetime
 
 from geoalchemy2 import Geometry
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Float, Index, JSON, String, Text, UniqueConstraint, func, text
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    LargeBinary,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.sql.sqltypes import Integer
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -786,3 +799,66 @@ class AoiOperationPartition(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class SourceStockTile(Base):
+    """One fetched cell of a stored source stock (see docs/GRB_FLANDERS_STOCK_PLAN.md).
+
+    A tile holds every object the provider returned for the cell's bounding
+    box at ``fetched_at``, with the request receipt. ``payload`` holds the
+    objects in the form of ``source_stock_codec``; it is only loaded when
+    asked for. Tiles are rebuildable from the source and are not datasets:
+    they never appear in a project.
+    """
+
+    __tablename__ = "source_stock_tiles"
+    __table_args__ = (
+        CheckConstraint("status IN ('ready', 'failed')", name="ck_source_stock_tiles_status"),
+        UniqueConstraint("provider", "product_key", "cell_id", name="uq_source_stock_tile_cell"),
+        Index("ix_source_stock_tiles_refresh", "provider", "product_key", "fetched_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False)
+    product_key: Mapped[str] = mapped_column(String(40), nullable=False)
+    cell_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    cell_size_m: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    source_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    feature_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    page_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    response_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    request_bbox_epsg4326: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    request_urls: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    response_sha256: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    payload: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class SourceStockFeature(Base):
+    """One provider object of a tile stored before tiles had a payload.
+
+    Only read for tiles without a payload. The stock job turns those tiles
+    into payloads and then empties this table; nothing writes to it.
+    """
+
+    __tablename__ = "source_stock_features"
+    __table_args__ = (
+        Index("ix_source_stock_features_tile", "tile_id"),
+        Index("ix_source_stock_features_geometry", "geometry", postgresql_using="gist"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tile_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("source_stock_tiles.id", ondelete="CASCADE"), nullable=False
+    )
+    collection: Mapped[str] = mapped_column(String(40), nullable=False)
+    feature_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    properties_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    geometry: Mapped[str] = mapped_column(Geometry("Geometry", srid=4326, spatial_index=False), nullable=False)

@@ -113,6 +113,9 @@ function copyLoadedFonts(target: Window): void {
 }
 
 function syncSecondaryTheme(target: Window): void {
+  for (const key of ['motion', 'contrast']) {
+    target.document.body.dataset[key] = document.body.dataset[key] ?? 'off'
+  }
   const theme = document.body.dataset.theme
   if (theme === 'light' || theme === 'dark') target.document.body.dataset.theme = theme
   else delete target.document.body.dataset.theme
@@ -293,7 +296,7 @@ export function useSecondaryDisplay() {
     }
     sync()
     const observer = new MutationObserver(sync)
-    observer.observe(document.body, { attributes: true, attributeFilter: ['data-theme'] })
+    observer.observe(document.body, { attributes: true, attributeFilter: ['data-theme', 'data-contrast', 'data-motion'] })
     return () => observer.disconnect()
   }, [container])
 

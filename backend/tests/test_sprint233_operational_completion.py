@@ -420,9 +420,9 @@ def test_frontend_fetches_canonical_workspace_outside_default_project_page() -> 
 def test_theme_failures_name_the_source_and_reason() -> None:
     hook = read_feature("map_workspace")
 
-    assert "queries[index]?.dataset?.name" in hook
-    assert "queries[index]?.acquisition?.displayName" in hook
-    assert "reason: formatError(item.reason" in hook
+    assert "queries.forEach(({ themeId, queryKey, dataset, acquisition }, index)" in hook
+    assert "dataset: dataset?.name ?? acquisition?.displayName ?? themeId" in hook
+    assert "reason: formatError(outcome.reason" in hook
     assert "failure.dataset}: ${failure.reason}" in hook
 
 

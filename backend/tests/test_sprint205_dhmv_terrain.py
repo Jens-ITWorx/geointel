@@ -660,4 +660,4 @@ def test_dhmv_operator_is_packaged_and_release_checked() -> None:
     assert "water_depth_m" in operator
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "COPY . /app" in backend_dockerfile
-    assert "COPY scripts/provision_mol_dhmv.py /app/scripts/provision_mol_dhmv.py" in all_in_one_dockerfile
+    assert " scripts/provision_mol_dhmv.py \\\n" in all_in_one_dockerfile

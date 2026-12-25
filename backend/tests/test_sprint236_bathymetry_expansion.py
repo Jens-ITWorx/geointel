@@ -429,7 +429,7 @@ def test_expansion_scripts_are_packaged_and_readiness_checked() -> None:
         "provision_flanders_bathymetry_profiles.py",
         "probe_mdk_bathymetry.py",
     ):
-        assert f"COPY scripts/{script}" in dockerfile
+        assert f" scripts/{script} \\\n" in dockerfile
         assert "-m compileall -q backend/app backend/scripts scripts" in readiness
 
     sources = {

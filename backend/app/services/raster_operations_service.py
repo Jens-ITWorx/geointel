@@ -25,6 +25,7 @@ from app.services.tile_manifest_service import (
     TileManifestService,
     canonical_manifest_json,
 )
+from app.utils.geometry import project_selection
 
 
 def _import_rasterio():
@@ -72,7 +73,7 @@ class RasterOperationsService:
     def _load_dataset(db, dataset_id: uuid.UUID) -> Dataset:
         dataset = db.get(Dataset, dataset_id)
         if not dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         RasterOperationsService._require_raster_dataset(dataset)
         source_path = Path(dataset.storage_path)
         if not source_path.exists():
@@ -328,6 +329,8 @@ class RasterOperationsService:
 
         try:
             transformer = pyproj.Transformer.from_crs(area.original_crs, source_crs_str, always_xy=True)
+            if pyproj.CRS.from_user_input(area.original_crs).is_geographic:
+                return project_selection(transformer.transform, area_geom)
             return shapely_transform(transformer.transform, area_geom)
         except Exception as exc:
             raise AppError(code="INVALID_CRS", message="Unable to align area CRS to raster CRS", status_code=400) from exc
@@ -920,7 +923,7 @@ class RasterOperationsService:
 
         area = db.get(Area, area_id)
         if not area:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         if area.project_id != dataset.project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to dataset project", status_code=400)
 

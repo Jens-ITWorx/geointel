@@ -14,8 +14,8 @@ const pipelineStages = [
   { key: 'imagery', label: 'Orthofoto', title: 'Gegeorefereerd bronbeeld', detail: 'CRS, resolutie en ruimtelijke dekking blijven bij de dataset bewaard.', icon: Image },
   { key: 'tiles', label: 'Beeldtegels', title: 'Beeld opgedeeld in controleerbare tegels', detail: 'Elke tegel houdt zijn overlap en herkomst bij, zodat elke detectie terug te voeren is op de bronpixel.', icon: Boxes },
   { key: 'gpu', label: 'Berekening', title: 'De herkenning draait lokaal', detail: 'De analyse gebruikt de GPU van de server. Is die niet beschikbaar, dan stopt de analyse in plaats van een resultaat te maken waarop u niet kunt bouwen.', icon: Cpu },
-  { key: 'detections', label: 'Detecties', title: 'Gegeorefereerde gebouwobjecten', detail: 'Confidence, modelversie, brontegel en geometrie worden als reproduceerbaar resultaat bewaard.', icon: ScanSearch },
-  { key: 'quality', label: 'QA-bewijs', title: 'Controle vóór vrijgave', detail: 'Precision, recall, IoU en foutbewijs bepalen of een resultaat alleen verkennend of operationeel bruikbaar is.', icon: BadgeCheck },
+  { key: 'detections', label: 'Detecties', title: 'Gegeorefereerde gebouwobjecten', detail: 'Zekerheid, modelversie, brontegel en geometrie worden als reproduceerbaar resultaat bewaard.', icon: ScanSearch },
+  { key: 'quality', label: 'QA-bewijs', title: 'Controle vóór vrijgave', detail: 'Precisie, herkenningsgraad, overlap (IoU) en foutbewijs bepalen of een resultaat alleen verkennend of operationeel bruikbaar is.', icon: BadgeCheck },
 ] as const
 
 export function AiPipelineIllustration({
@@ -89,7 +89,7 @@ export function AiPipelineIllustration({
             aria-selected={selectedIndex === index}
             aria-controls={panelId}
             tabIndex={selectedIndex === index ? 0 : -1}
-            className={readiness[index] ? 'ai-pipeline-stage ai-pipeline-stage-ready' : 'ai-pipeline-stage'}
+            className={readiness[index] ? 'ai-pipeline-stage ai-pipeline-stage-ready' : index === firstIncomplete ? 'ai-pipeline-stage ai-pipeline-stage-next' : 'ai-pipeline-stage'}
             onClick={() => setSelectedIndex(index)}
             onKeyDown={(event) => handleTabKeyDown(event, index)}
           >

@@ -1,22 +1,21 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { datasetsApi, externalApi } from '../services/api'
 import { formatError } from '../lib/formatError'
 import type {
   BathymetrySourceRead,
   BrusselsTerrainProductRead,
-  CoverageResolveResponse,
   DhmvProductRead,
   SpwTerrainProductRead,
   FloodHazardProductRead,
   GrbProductRead,
   OfficialVectorProductRead,
   ThematicRasterProductRead,
-  VectorSelectionBBox,
 } from '../types'
 
 export interface OfficialMapProducts {
   thematic: ThematicRasterProductRead[]
   walous: ThematicRasterProductRead[]
+  flandersLandCover: ThematicRasterProductRead[]
   dhmv: DhmvProductRead[]
   spwTerrain: SpwTerrainProductRead[]
   brusselsTerrain: BrusselsTerrainProductRead[]
@@ -29,6 +28,7 @@ export interface OfficialMapProducts {
 const EMPTY_PRODUCTS: OfficialMapProducts = {
   thematic: [],
   walous: [],
+  flandersLandCover: [],
   dhmv: [],
   spwTerrain: [],
   brusselsTerrain: [],
@@ -41,12 +41,15 @@ const EMPTY_PRODUCTS: OfficialMapProducts = {
 export function useOfficialMapProducts(selectedProjectId: string | null) {
   const [products, setProducts] = useState<OfficialMapProducts>(EMPTY_PRODUCTS)
   const [loading, setLoading] = useState(false)
+  const [catalogError, setCatalogError] = useState<string | null>(null)
+  const sequence = useRef(0)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
+    setProducts(EMPTY_PRODUCTS)
+    setCatalogError(null)
     if (!selectedProjectId) {
-      setProducts(EMPTY_PRODUCTS)
       setLoading(false)
       setError(null)
       return () => {
@@ -56,7 +59,7 @@ export function useOfficialMapProducts(selectedProjectId: string | null) {
 
     setLoading(true)
     setError(null)
-    void Promise.all([
+    void Promise.allSettled([
       datasetsApi.listThematicRasterProducts(selectedProjectId),
       datasetsApi.listWalousProducts(selectedProjectId),
       datasetsApi.listDhmvProducts(selectedProjectId),
@@ -66,27 +69,28 @@ export function useOfficialMapProducts(selectedProjectId: string | null) {
       datasetsApi.listGrbProducts(selectedProjectId),
       datasetsApi.listOfficialVectorProducts(selectedProjectId),
       datasetsApi.listBathymetrySources(selectedProjectId),
+      datasetsApi.listFlandersLandCoverProducts(selectedProjectId),
     ])
-      .then(([thematic, walous, dhmv, spwTerrain, brusselsTerrain, floodHazard, grb, officialVector, bathymetry]) => {
-        if (!cancelled) {
-          setProducts({
-            thematic: thematic.items,
-            walous: walous.items,
-            dhmv: dhmv.items,
-            spwTerrain: spwTerrain.items,
-            brusselsTerrain: brusselsTerrain.items,
-            floodHazard: floodHazard.items,
-            grb: grb.items,
-            officialVector: officialVector.items,
-            bathymetry: bathymetry.items,
-          })
-        }
-      })
-      .catch((requestError) => {
-        if (!cancelled) {
-          setProducts(EMPTY_PRODUCTS)
-          setError(formatError(requestError, 'De officiële regionale kaartcatalogi konden niet worden geladen.'))
-        }
+      .then((results) => {
+        if (cancelled) return
+        const names = ['Vlaamse themakaarten', 'WALOUS', 'DHMV', 'Waals terrein', 'Brussels terrein',
+          'overstroming', 'GRB', 'officiële vectorlagen', 'waterbodem', 'Bodembedekkingskaart']
+        const unavailable = results.flatMap((result, index) => result.status === 'rejected' ? [names[index]] : [])
+        setCatalogError(unavailable.length ? `Catalogi niet bereikbaar: ${unavailable.join(', ')}.` : null)
+        const items = <T>(result: PromiseSettledResult<{ items: T[] }>) =>
+          result.status === 'fulfilled' ? result.value.items : []
+        setProducts({
+          thematic: items(results[0]),
+          walous: items(results[1]),
+          dhmv: items(results[2]),
+          spwTerrain: items(results[3]),
+          brusselsTerrain: items(results[4]),
+          floodHazard: items(results[5]),
+          grb: items(results[6]),
+          officialVector: items(results[7]),
+          bathymetry: items(results[8]),
+          flandersLandCover: items(results[9]),
+        })
       })
       .finally(() => {
         if (!cancelled) {
@@ -96,6 +100,7 @@ export function useOfficialMapProducts(selectedProjectId: string | null) {
 
     return () => {
       cancelled = true
+      sequence.current += 1
     }
   }, [selectedProjectId])
 
@@ -105,15 +110,18 @@ export function useOfficialMapProducts(selectedProjectId: string | null) {
         setError('Selecteer eerst een werkruimte.')
         return null
       }
+      const id = ++sequence.current
       try {
         const coverage = await externalApi.resolveCoverage({
           projectId: selectedProjectId,
           bbox,
           areaId,
         })
+        if (id !== sequence.current) return null
         setError(null)
         return coverage
       } catch (requestError) {
+        if (id !== sequence.current) return null
         setError(formatError(requestError, 'De regionale databronnen konden niet veilig worden bepaald.'))
         return null
       }
@@ -121,48 +129,10 @@ export function useOfficialMapProducts(selectedProjectId: string | null) {
     [selectedProjectId],
   )
 
-  const resolveCoveragePartitions = useCallback(
-    async (bboxes: VectorSelectionBBox[], areaId?: string): Promise<Array<{
-      bbox: VectorSelectionBBox
-      coverage: CoverageResolveResponse
-    }> | null> => {
-      if (!selectedProjectId) {
-        setError('Selecteer eerst een werkruimte.')
-        return null
-      }
-      try {
-        const resolved: Array<{
-          bbox: VectorSelectionBBox
-          coverage: CoverageResolveResponse
-        }> = []
-        for (let offset = 0; offset < bboxes.length; offset += 4) {
-          const batch = bboxes.slice(offset, offset + 4)
-          resolved.push(...await Promise.all(batch.map(async (bbox) => ({
-            bbox,
-            coverage: await externalApi.resolveCoverage({
-              projectId: selectedProjectId,
-              areaId,
-              bbox: {
-                minx: bbox.min_x,
-                miny: bbox.min_y,
-                maxx: bbox.max_x,
-                maxy: bbox.max_y,
-              },
-            }),
-          }))))
-        }
-        setError(null)
-        return resolved
-      } catch (requestError) {
-        setError(formatError(
-          requestError,
-          'De regionale dekking kon niet voor alle bronpartities worden bepaald.',
-        ))
-        return null
-      }
-    },
-    [selectedProjectId],
-  )
+  const cancelCoverage = useCallback(() => {
+    sequence.current += 1
+    setError(null)
+  }, [])
 
-  return { products, loading, error, resolveCoverage, resolveCoveragePartitions }
+  return { products, loading, error: error ?? catalogError, resolveCoverage, cancelCoverage }
 }

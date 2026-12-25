@@ -68,7 +68,7 @@ def test_an_empty_intersection_is_an_explicit_error_not_a_silent_zero() -> None:
         ChangeDetectionService.restrict_to_selection([_feature("out", OUTSIDE)], SELECTION, label="Source")
 
     assert exc_info.value.code == "CHANGE_DETECTION_SELECTION_EMPTY"
-    assert "Source" in exc_info.value.message
+    assert "brondataset" in exc_info.value.message
 
 
 def test_the_preview_is_capped_while_the_counts_stay_complete() -> None:

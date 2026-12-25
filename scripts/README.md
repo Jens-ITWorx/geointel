@@ -107,6 +107,14 @@ one band, native 1 m cells and representative elevation samples, writes
 source/archive SHA-256 evidence and removes the archive after successful
 extraction unless `--keep-archive` is supplied.
 
+The official GeoTIFF stores full-width strips of five rows, so every bounded
+window decompresses strips across the whole of Wallonia. The provisioner
+rewrites a stripped source once as 512 x 512 tiles (deflate, floating-point
+predictor), checks that grid, nodata and sampled cell values are unchanged, and
+records the extracted checksum as `extracted_sha256` next to the served
+`source_sha256`. Running it again on an already provisioned stripped file
+performs only this rewrite; it needs free space for one compressed copy.
+
 ## Runtime verification
 
 Inspect interrupted runtime state without changing it:

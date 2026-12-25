@@ -64,6 +64,7 @@ describe('map workspace selection guards', () => {
       },
     } as unknown as VectorSelectionResponse
     expect(resultMetricLabel(result)).toBe('14,24 ha')
+    expect(resultMetricLabel({ ...result, summary: { ...result.summary!, is_estimate: true } })).toBe('≈ 14,24 ha')
   })
 
   it('maps national work areas to regional provider zones without merging sources', () => {

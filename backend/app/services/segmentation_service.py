@@ -83,7 +83,7 @@ class SegmentationService:
             sam_adapter_class=sam_adapter_class,
         )
         if model is None:
-            raise AppError(code="SEGMENTATION_MODEL_NOT_FOUND", message="Segmentation model not found", status_code=404)
+            raise AppError(code="SEGMENTATION_MODEL_NOT_FOUND", message="Segmentatiemodel niet gevonden.", status_code=404)
         if model.model_id == "fixture-segmenter" and parameters.get("fixture_mode") is not True:
             raise AppError(
                 code="FIXTURE_MODE_REQUIRED",
@@ -250,7 +250,7 @@ class SegmentationService:
     def get_run(db, analysis_run_id: uuid.UUID) -> SegmentationRunRead:
         run = db.get(AnalysisRun, analysis_run_id)
         if not run or run.analysis_type != "segmentation":
-            raise AppError(code="SEGMENTATION_RUN_NOT_FOUND", message="Segmentation run not found", status_code=404)
+            raise AppError(code="SEGMENTATION_RUN_NOT_FOUND", message="Segmentatierun niet gevonden.", status_code=404)
         return SegmentationRunRead.model_validate(run)
 
     @staticmethod
@@ -293,7 +293,7 @@ class SegmentationService:
         if analysis_run_id is not None:
             run = db.get(AnalysisRun, analysis_run_id)
             if not run or run.analysis_type != "segmentation":
-                raise AppError(code="SEGMENTATION_RUN_NOT_FOUND", message="Segmentation run not found", status_code=404)
+                raise AppError(code="SEGMENTATION_RUN_NOT_FOUND", message="Segmentatierun niet gevonden.", status_code=404)
         rows = SegmentationService._query_segmentation_rows(
             db,
             analysis_run_id=analysis_run_id,
@@ -319,7 +319,7 @@ class SegmentationService:
     def get_segmentation(db, segmentation_id: uuid.UUID) -> SegmentationRead:
         segmentation = db.get(Segmentation, segmentation_id)
         if not segmentation:
-            raise AppError(code="SEGMENTATION_NOT_FOUND", message="Segmentation not found", status_code=404)
+            raise AppError(code="SEGMENTATION_NOT_FOUND", message="Segmentatie niet gevonden.", status_code=404)
         return SegmentationRead.model_validate(segmentation)
 
     @staticmethod
@@ -372,10 +372,10 @@ class SegmentationService:
     ) -> dict[str, Any]:
         run = db.get(AnalysisRun, analysis_run_id)
         if not run or run.analysis_type != "segmentation":
-            raise AppError(code="SEGMENTATION_RUN_NOT_FOUND", message="Segmentation run not found", status_code=404)
+            raise AppError(code="SEGMENTATION_RUN_NOT_FOUND", message="Segmentatierun niet gevonden.", status_code=404)
         reference_dataset = db.get(Dataset, reference_dataset_id)
         if not reference_dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message="Reference dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Referentiedataset niet gevonden.", status_code=404)
         if reference_dataset.project_id != run.project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Reference dataset does not belong to segmentation project", status_code=400)
         if reference_dataset.dataset_type not in {"vector", "geojson"}:
@@ -383,7 +383,7 @@ class SegmentationService:
 
         candidate_dataset = db.get(Dataset, run.dataset_id)
         if not candidate_dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message="Segmentation source dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Brondataset van de segmentatie niet gevonden.", status_code=404)
         run_parameters = run.parameters_json if isinstance(run.parameters_json, dict) else {}
         fixture_parameters = run_parameters.get("parameters_json")
         fixture_mode = bool(
@@ -653,10 +653,10 @@ class SegmentationService:
     def _validate_run_request(db, *, project_id: uuid.UUID, dataset_id: uuid.UUID) -> Dataset:
         project = db.get(Project, project_id)
         if not project:
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         dataset = db.get(Dataset, dataset_id)
         if not dataset or dataset.project_id != project_id:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         if dataset.dataset_type != "raster":
             raise AppError(
                 code="INVALID_DATASET_TYPE",
@@ -776,7 +776,7 @@ class SegmentationService:
         manifest = DetectionService._load_tile_manifest(tile_manifest_path, settings.yolo_max_tiles, settings)
         dataset = db.get(Dataset, dataset_id)
         if dataset is None:
-            raise AppError(code="DATASET_NOT_FOUND", message="Dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message="Dataset niet gevonden.", status_code=404)
         manifest_binding = TileManifestService.validate_for_inference(
             db,
             dataset,

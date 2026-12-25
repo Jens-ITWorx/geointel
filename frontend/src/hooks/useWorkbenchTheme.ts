@@ -7,27 +7,22 @@ const OPSLAGSLEUTEL = 'geointel.workbench-theme.v1'
 /**
  * De werkstand van de werkbank.
  *
- * Donker is de standaard: de werkbank staat tegen luchtbeelden en
- * satellietdata aan, en een lichte schil daarnaast laat de kaart altijd
- * verliezen. Maar donker-alleen is geen antwoord voor wie op een fel verlichte
- * locatie werkt of een scherm deelt met een beamer, dus de keuze blijft.
+ * Licht is de standaard: de werkbank is opgezet als een kaartblad, met de kaart
+ * als kleurrijkste vlak. Donker blijft een bewuste keuze voor wie 's avonds of
+ * in een donkere ruimte werkt.
  *
- * De keuze wordt per browser bewaard. Wie niets kiest krijgt donker. Het
- * voorkeurssignaal van het besturingssysteem telt bewust niet mee: browsers
- * melden standaard 'light', ook als de gebruiker nooit iets ingesteld heeft,
- * en dan zou vrijwel iedereen in de lichte werkstand landen terwijl donker de
- * gekozen richting van dit product is. Licht is een bewuste keuze, geen
- * gevolg van een standaardwaarde elders.
+ * De keuze wordt per browser bewaard. Het voorkeurssignaal van het
+ * besturingssysteem telt niet mee, zodat iedereen hetzelfde vertrekpunt krijgt.
  */
 function beginwaarde(): WorkbenchTheme {
-  if (typeof window === 'undefined') return 'dark'
+  if (typeof window === 'undefined') return 'light'
   try {
     const bewaard = window.localStorage.getItem(OPSLAGSLEUTEL)
     if (bewaard === 'light' || bewaard === 'dark') return bewaard
   } catch {
     // Privémodus of geblokkeerde opslag: dan geldt gewoon de standaard.
   }
-  return 'dark'
+  return 'light'
 }
 
 export function useWorkbenchTheme(): { theme: WorkbenchTheme; toggleTheme: () => void } {

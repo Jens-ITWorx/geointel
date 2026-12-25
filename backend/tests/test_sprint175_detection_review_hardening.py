@@ -118,7 +118,7 @@ def test_false_positive_audit_builds_reviewable_persisted_evidence(tmp_path: Pat
     )
     assert script.exists()
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
-    assert "COPY scripts/audit_detection_false_positive_evidence.py" in dockerfile
+    assert " scripts/audit_detection_false_positive_evidence.py \\\n" in dockerfile
 
     features = [
         _evidence_feature(

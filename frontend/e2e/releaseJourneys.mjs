@@ -229,8 +229,14 @@ async function runApiJourneys(api, goldenManifest, evidence) {
   }
 
   // The bounded export itself runs on a governed national source snapshot.
-  const nationalDatasets = await apiCall(api, 'GET', `/api/v1/projects/${nationalProject.id}/datasets?limit=200`)
-  const exportDataset = nationalDatasets.items.find(
+  // A working national project holds more datasets than one page; read them all.
+  const nationalItems = []
+  for (let offset = 0; ; offset += 200) {
+    const page = await apiCall(api, 'GET', `/api/v1/projects/${nationalProject.id}/datasets?limit=200&offset=${offset}`)
+    nationalItems.push(...page.items)
+    if (page.items.length < 200 || nationalItems.length >= page.total) break
+  }
+  const exportDataset = nationalItems.find(
     (dataset) => dataset.source_name === 'grb'
       && dataset.dataset_type === 'vector'
       && dataset.provenance_status === 'complete'
@@ -402,9 +408,15 @@ async function runBrowserJourneys(baseUrl, browserData, goldenManifest, outputDi
     if (await areaSelect.count()) {
       await areaSelect.selectOption(browserData.molArea.source_area_id)
     } else {
+      // The explorer header keeps the active work-area status for assistive
+      // technology but hides it visually; read it from the DOM.
       const activeArea = page.locator('.municipality-search-status strong')
-      await activeArea.waitFor({ state: 'visible', timeout: 15_000 })
-      assert(/Mol/.test(await activeArea.innerText()), 'Mol project does not activate the Mol work area')
+      await page.waitForFunction(
+        () => /Mol/.test(document.querySelector('.municipality-search-status strong')?.textContent ?? ''),
+        undefined,
+        { timeout: 15_000 },
+      ).catch(() => undefined)
+      assert(/Mol/.test(await activeArea.textContent() ?? ''), 'Mol project does not activate the Mol work area')
     }
     const forestTheme = page.getByRole('button', { name: /^Bos & groen/ })
     await waitUntilEnabled(forestTheme)

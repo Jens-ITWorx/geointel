@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BrusselsTerrainProductRead, CoverageResolveResponse, OfficialVectorProductRead, SpwTerrainProductRead, ThematicRasterProductRead } from '../../types'
+import type { BathymetrySourceRead, BrusselsTerrainProductRead, CoverageResolveResponse, OfficialVectorProductRead, SpwTerrainProductRead, TemporalComparisonResponse, ThematicRasterProductRead } from '../../types'
 import type { MapWorkspaceProps } from './mapWorkspaceProps'
 import { DATA_THEMES } from './mapWorkspaceThemes'
 import { useMapWorkspaceViewModel } from './useMapWorkspaceViewModel'
@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => {
       products: {
         thematic: [],
         walous: [],
+        flandersLandCover: [],
         dhmv: [],
         spwTerrain: [],
         brusselsTerrain: [],
@@ -37,12 +38,13 @@ const mocks = vi.hoisted(() => {
       loading: false,
       error: null,
       resolveCoverage: vi.fn(),
-      resolveCoveragePartitions: vi.fn(),
+      cancelCoverage: vi.fn(),
     },
     temporal: {
-      temporalComparison: null,
+      temporalComparison: null as TemporalComparisonResponse | null,
+      temporalRequest: null as import("../../lib/temporalEvidence").TemporalRequestContext | null,
       temporalComparisonLoading: false,
-      temporalComparisonError: null,
+      temporalComparisonError: null as string | null,
       compareTemporalSnapshots: vi.fn(),
       clearTemporalComparison,
     },
@@ -167,6 +169,55 @@ describe('useMapWorkspaceViewModel', () => {
     expect(vm.featureSummaryEntries).toEqual([])
     expect(vm.areaSelectionPreviewFeatures).toEqual([])
     expect(vm.resultsPanelOpen).toBe(false)
+  })
+
+  it('never draws the current layer as historical evidence before a comparison', () => {
+    const current: GeoJSON.FeatureCollection = {
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [5, 51] } }],
+    }
+    const props = makeProps({ mapFeatureCollection: current })
+    const { result } = renderHook(() => useMapWorkspaceViewModel(props))
+    expect(result.current.explorerMapFeatureCollection).toBe(current)
+    act(() => result.current.setExplorerMode('evolution'))
+    expect(result.current.explorerMapFeatureCollection).toBeNull()
+  })
+
+  it('exports only evidence for the active rectangle and saved-area identity', async () => {
+    const bbox = { min_x: 4, min_y: 50, max_x: 5, max_y: 51 }
+    const selected = makeProps({ selectedProjectId: 'p1', mapSelectionBbox: bbox, mapSelectionAreaId: 'area-a' })
+    const fixture = {
+      earlier: { id: 'old', name: 'Oud', observed_at: '2018-01-01' },
+      later: { id: 'new', name: 'Nieuw', observed_at: '2021-01-01' },
+      selection_bbox: bbox, selection_area_id: 'area-a',
+      geojson: { type: 'FeatureCollection', features: [] }, object_changes: { available: false },
+    } as unknown as TemporalComparisonResponse
+    mocks.temporal.temporalComparison = fixture
+    try {
+      const { result, rerender } = renderHook(({ props }) => useMapWorkspaceViewModel(props), { initialProps: { props: selected } })
+      act(() => {
+        result.current.setExplorerMode('evolution')
+        result.current.setEarlierDatasetId('old')
+        result.current.setLaterDatasetId('new')
+      })
+      expect(result.current.temporalComparison).toBe(fixture)
+      await act(async () => { await result.current.persistActiveResultAndOpenDownloads() })
+      expect(selected.onPersistMapResult).toHaveBeenCalledWith(expect.objectContaining({
+        earlier_dataset_id: 'old', later_dataset_id: 'new', area_id: 'area-a',
+      }))
+
+      mocks.temporal.temporalRequest = { earlier: 'old', later: 'new', bbox, areaId: 'area-a' }
+      mocks.temporal.temporalComparisonError = 'Old-area failure'
+      rerender({ props: { ...selected, mapSelectionAreaId: 'area-b' } })
+      expect(result.current.temporalComparison).toBeNull()
+      expect(result.current.temporalComparisonError).toBeNull()
+      await act(async () => { await result.current.persistActiveResultAndOpenDownloads() })
+      expect(selected.onPersistMapResult).toHaveBeenCalledTimes(1)
+    } finally {
+      mocks.temporal.temporalComparison = null
+      mocks.temporal.temporalRequest = null
+      mocks.temporal.temporalComparisonError = null
+    }
   })
 
   it('labels the active scope from the selected project', () => {
@@ -385,7 +436,36 @@ describe('useMapWorkspaceViewModel', () => {
     }
   })
 
-  it.each([true, false, null])('checks each PICC water product against its own coverage evidence (%s)', async (covers) => {
+  it.each(['operational', 'partial'])('checks national Statbel before loading historical density (%s)', async status => {
+    const products: unknown[] = mocks.official.products.thematic
+    products.push({ key: 'density', theme: 'population', display_name: 'Density 2019' })
+    try {
+      const props = makeProps({
+        selectedProjectId: 'national',
+        availableMapDatasets: [{
+          id: 'sectors', project_id: 'national', name: 'Statbel', source: 'statbel',
+          source_name: 'statbel', reference_layer_name: 'statistical_sectors', dataset_type: 'vector', status: 'ready',
+        }],
+      })
+      mocks.official.resolveCoverage.mockResolvedValueOnce({
+        intersected_zones: ['flanders'], items: [{
+          zone: 'flanders', theme: 'population', status, materialized_dataset_ids: ['sectors'],
+          evidence: [{ dataset_id: 'sectors', source_name: 'statbel', covers_selection: null }],
+        }],
+      })
+      const { result } = renderHook(() => useMapWorkspaceViewModel(props))
+      act(() => result.current.toggleAllThemes())
+      await act(async () => result.current.analyzeSelection({ min_x: 5.109, min_y: 51.183, max_x: 5.112, max_y: 51.185 }))
+      const queries = mocks.insights.loadThemeInsights.mock.lastCall?.[1] ?? []
+      expect(queries).toContainEqual(expect.objectContaining({ dataset: expect.objectContaining({ id: 'sectors' }) }))
+      expect(queries).toHaveLength(status === 'operational' ? 1 : 2)
+    } finally {
+      products.length = 0
+    }
+  })
+
+  it.each([true, false, null, 'single'])('checks each PICC water product against its own coverage evidence (%s)', async (mode) => {
+    const covers = mode === 'single' ? true : mode
     const bbox = { min_x: 4.88, min_y: 50.39, max_x: 4.885, max_y: 50.395 }
     const products = mocks.official.products.officialVector as OfficialVectorProductRead[]
     const keys = ['spw_picc_waterways', 'spw_picc_water_surfaces']
@@ -408,12 +488,70 @@ describe('useMapWorkspaceViewModel', () => {
         }],
       })
       const { result } = renderHook(() => useMapWorkspaceViewModel(props))
-      act(() => result.current.toggleAllThemes())
+      if (mode === 'single') {
+        act(() => result.current.selectDataTheme(DATA_THEMES.find(theme => theme.id === 'water')!))
+      } else {
+        act(() => result.current.toggleAllThemes())
+      }
       await act(async () => result.current.analyzeSelection(bbox))
       const queries = mocks.insights.loadThemeInsights.mock.lastCall?.[1] ?? []
       const acquisitions = queries.flatMap((query: { acquisition?: { productKey: string } }) =>
         query.acquisition ? [query.acquisition.productKey] : [])
       expect(acquisitions).toEqual(covers ? [keys[1]] : keys)
+    } finally {
+      products.length = 0
+    }
+  })
+
+  it('drops a smaller stored snapshot once another source measures the whole selection', async () => {
+    // 2 km over central Brussels: too large for the UrbIS terrain request,
+    // so DHMV measures it. An older 200 m UrbIS terrain clip must not be
+    // reported beside it as if it described the selection.
+    const bbox = { min_x: 4.34, min_y: 50.84, max_x: 4.37, max_y: 50.86 }
+    const dhmv = mocks.official.products.dhmv as unknown[]
+    dhmv.push({ key: 'dtm_1m', display_name: 'DHMV II DTM', configured: true })
+    try {
+      const props = makeProps({
+        selectedProjectId: 'national',
+        availableMapDatasets: [{
+          id: 'old-clip', project_id: 'national', name: 'UrbIS DTM', source: 'brussels_terrain',
+          source_name: 'brussels_terrain', dataset_type: 'raster', status: 'ready',
+          source_metadata: { product_key: 'urbis_dtm_2021', coverage_zones: ['brussels'], bbox_epsg4326: [4.35, 50.846, 4.353, 50.848] },
+        }],
+      })
+      mocks.official.resolveCoverage.mockResolvedValueOnce({
+        intersected_zones: ['brussels'], items: [{
+          zone: 'brussels', theme: 'elevation', status: 'partial', materialized_dataset_ids: ['old-clip'],
+          evidence: [{ dataset_id: 'old-clip', source_name: 'brussels_terrain', covers_selection: false }],
+          source_names: ['brussels_terrain'], limitation_message: '',
+        }],
+      })
+      const { result } = renderHook(() => useMapWorkspaceViewModel(props))
+      act(() => result.current.selectDataTheme(DATA_THEMES.find(theme => theme.id === 'elevation')!))
+      await act(async () => result.current.analyzeSelection(bbox))
+      const queries = mocks.insights.loadThemeInsights.mock.lastCall?.[1] ?? []
+      expect(queries).toEqual([expect.objectContaining({
+        themeId: 'elevation', acquisition: expect.objectContaining({ kind: 'dhmv', coverageZone: 'brussels' }),
+      })])
+    } finally {
+      dhmv.length = 0
+    }
+  })
+
+  it('starts all themes without waiting for React to commit the selection', async () => {
+    const bbox = { min_x: 2.71, min_y: 51.45, max_x: 2.72, max_y: 51.46 }
+    const products = mocks.official.products.bathymetry as BathymetrySourceRead[]
+    products.push({ key: 'emodnet_mean_lat_2024', acquisition_supported: true, configured: true } as BathymetrySourceRead)
+    try {
+      mocks.official.resolveCoverage.mockResolvedValueOnce({
+        intersected_zones: ['belgian_north_sea', 'territorial_sea', 'continental_shelf'], items: [],
+      })
+      const { result } = renderHook(() => useMapWorkspaceViewModel(makeProps({ selectedProjectId: 'sea' })))
+      await act(async () => result.current.analyzeAllThemes(bbox, 'offshore'))
+      expect(result.current.selectedThemes).toHaveLength(DATA_THEMES.length)
+      expect(mocks.insights.loadThemeInsights).toHaveBeenCalledWith(bbox, [
+        expect.objectContaining({ themeId: 'bathymetry', acquisition: expect.objectContaining({ kind: 'emodnet_bathymetry' }) }),
+      ], 'offshore')
     } finally {
       products.length = 0
     }
@@ -431,6 +569,21 @@ describe('useMapWorkspaceViewModel', () => {
     mocks.official.resolveCoverage.mockResolvedValueOnce({ intersected_zones: [], items: [] })
     await act(async () => result.current.analyzeSelection(bbox))
     expect(result.current.rectangleCoverageFailed).toBe(false)
+  })
+
+  it('shows an automatically chosen layer without opening the map view', () => {
+    const props = makeProps({
+      selectedProjectId: 'national',
+      availableMapDatasets: [{
+        id: 'sectors', project_id: 'national', name: 'Statbel', source: 'statbel',
+        source_name: 'statbel', reference_layer_name: 'statistical_sectors', dataset_type: 'vector', status: 'ready',
+      }],
+    } as never)
+    renderHook(() => useMapWorkspaceViewModel(props))
+    expect(props.onOpenDatasetInMap).toHaveBeenCalled()
+    for (const call of (props.onOpenDatasetInMap as ReturnType<typeof vi.fn>).mock.calls) {
+      expect(call[1]).toEqual({ navigate: false })
+    }
   })
 
   it('does not activate a theme that has no dataset or on-demand product', () => {

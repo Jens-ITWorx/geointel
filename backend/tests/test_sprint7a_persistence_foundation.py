@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -436,6 +437,7 @@ def test_qa_route_persists_quality_check_domain_record(monkeypatch) -> None:
             reference_dataset_id=reference_dataset_id,
             iou_threshold=0.5,
         ),
+        request=SimpleNamespace(state=SimpleNamespace(auth_principal=None)),
         db=db,
     )
 

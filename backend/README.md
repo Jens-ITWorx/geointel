@@ -1686,6 +1686,19 @@ Use `--fetch-only` to retain and validate source evidence without importing.
 The operator never writes directly to PostGIS. Soil drainage and related map
 classes represent the 1949-1971 survey and are not current observations.
 
+## Flemish land cover (Bodembedekkingskaart)
+
+For Flanders the land-cover theme uses the Digitaal Vlaanderen
+Bodembedekkingskaart (BBK, 1 m, survey 2021) through its public WCS. Nothing
+needs to be provisioned: a bounded selection is read in EPSG:31370 tiles,
+mapped to the 16 legend classes by exact colour match and persisted as a
+governed raster Dataset. An unknown colour stops the acquisition instead of
+being guessed. Settings: `FLANDERS_LAND_COVER_ENABLED`,
+`FLANDERS_LAND_COVER_WCS_URL`, `FLANDERS_LAND_COVER_ANALYSIS_RESOLUTION_M`
+(default 2 m), `FLANDERS_LAND_COVER_MAX_SIDE_M`,
+`FLANDERS_LAND_COVER_MAX_PIXELS`, `FLANDERS_LAND_COVER_TIMEOUT_SECONDS` and
+`FLANDERS_LAND_COVER_MAX_RESPONSE_MB`.
+
 ## Waterinfo station histories
 
 Run the explicit operator after the regional workspace and Mol Area exist:
@@ -2033,3 +2046,10 @@ install, checksum-verified backup, isolated restore/upgrade, rollback,
 Belgium/North Sea browser journeys, SBOM, vulnerability evidence, SSH-signed
 release manifest and final verification commands are defined in
 `docs/RELEASE_RUNBOOK.md`.
+
+## Optional ModelForge gateway
+
+Configure a dedicated application bearer in `ITWORX_AI_TOKEN` and set `ITWORX_AI_URL` to an HTTPS origin or the isolated Docker service `http://itworx-ai-gateway:8080`. Keep credentials outside version control. The gateway owns fallback and applications never retry private requests on a public route. Remove both variables to revert.
+Keep the local assistant enabled. The gateway must advertise local.text@1 at GET /v1/models. Project geometry, dataset context and conversation history always use this local capability.
+
+In automatic mode the two initial summary and estimate shortcuts may use public.text@1 for a short introduction from predefined theme names and estimate flags only. The server attaches measurements, sources and dates locally. Coordinates, unrecognized themes, free questions, source attribution, data gaps and conversation history stay local. Select local.text@1 to disable public processing. A missing or invalid introduction uses local generation.

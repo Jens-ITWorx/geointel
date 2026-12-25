@@ -130,15 +130,15 @@ def test_kempen_scope_operator_is_packaged_and_exposed_in_map_flow() -> None:
     )
     app = read_feature("shell")
 
-    assert "COPY scripts/geographic_scopes.py" in dockerfile
-    assert "COPY scripts/provision_geographic_scope.py" in dockerfile
+    assert " scripts/geographic_scopes.py \\\n" in dockerfile
+    assert " scripts/provision_geographic_scope.py \\\n" in dockerfile
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "Immutable scope dataset" in (ROOT / "scripts/provision_geographic_scope.py").read_text(encoding="utf-8")
     assert "Kempen (28 gemeenten)" in workspace
     assert 'aria-label="Regio"' not in workspace
     assert 'aria-label="Ingeladen regiobereik"' in workspace
-    assert 'aria-label="Optioneel een gemeente zoeken"' in workspace
-    assert 'placeholder="Gemeentenaam of NIS-code"' in workspace
+    assert 'aria-label="Optioneel een gemeente, provincie of gewest zoeken"' in workspace
+    assert 'placeholder="Gemeente, provincie, gewest of NIS-code"' in workspace
     assert "projects={projects}" in app
     map_props = app.split("<MapWorkspace", maxsplit=1)[1].split("/>", maxsplit=1)[0]
     assert "onSelectProject={selectProject}" not in map_props

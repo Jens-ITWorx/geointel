@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -7,12 +8,12 @@ from typing import Any
 import json
 import logging
 
+import numpy as np
+import shapely
 from pyproj import Transformer, CRS
 from pyproj.exceptions import CRSError
-from shapely.geometry import shape
+from shapely.geometry import mapping, shape
 from shapely.geometry.base import BaseGeometry
-from shapely.ops import unary_union
-from shapely.ops import transform as _transform_geometry
 from shapely.validation import make_valid
 
 
@@ -27,6 +28,81 @@ RFC7946_CRS_ASSUMPTION = (
     "No CRS member was present; coordinates were interpreted as EPSG:4326 "
     "(WGS 84 lon/lat) as mandated by RFC 7946 section 4."
 )
+
+
+class ParsedGeometry(dict):
+    """A GeoJSON geometry member that remembers its parsed geometry.
+
+    An import reads every geometry for the metadata, the canonical form, the
+    data contract and the database rows. Building it from its coordinate lists
+    each time took longer than fetching the source. The member itself stays as
+    it was read, so it serialises unchanged.
+    """
+
+    __slots__ = ("geometry",)
+
+    def __init__(self, member: dict[str, Any], geometry: BaseGeometry) -> None:
+        super().__init__(member)
+        self.geometry = geometry
+
+
+def geometry_of(member: Any) -> BaseGeometry:
+    """The geometry of a GeoJSON geometry member; raises as ``shape`` does."""
+
+    return member.geometry if isinstance(member, ParsedGeometry) else shape(member)
+
+
+def remember_geometries(payload: Any) -> None:
+    """Parse the geometries of a freshly read collection once, in place.
+
+    A member that cannot be parsed stays as it is, so the step that needs it
+    still reports it.
+    """
+
+    features = payload.get("features") if isinstance(payload, dict) else None
+    for feature in features if isinstance(features, list) else ():
+        member = feature.get("geometry") if isinstance(feature, dict) else None
+        if not member or type(member) is not dict:
+            continue
+        try:
+            feature["geometry"] = ParsedGeometry(member, shape(member))
+        except Exception:
+            continue
+
+
+def geometry_array(geometries: list[Any]) -> np.ndarray:
+    array = np.empty(len(geometries), dtype=object)
+    array[:] = geometries
+    return array
+
+
+def geometry_members(geometries: Sequence[BaseGeometry]) -> list[dict[str, Any]]:
+    """``mapping`` for a page of geometries, with one coordinate read.
+
+    Lines and polygons without holes, nearly every official object, are cut
+    from one coordinate array. Every other geometry goes through ``mapping``.
+    """
+
+    array = geometry_array(list(geometries))
+    types = shapely.get_type_id(array)
+    lines = types == shapely.GeometryType.LINESTRING
+    simple = lines | ((types == shapely.GeometryType.POLYGON) & (shapely.get_num_interior_rings(array) == 0))
+    simple &= (shapely.get_coordinate_dimension(array) == 2) & ~shapely.is_empty(array)
+    coordinates = list(map(tuple, shapely.get_coordinates(array[simple]).tolist()))
+    ends = np.zeros(len(array), dtype=np.int64)
+    ends[simple] = np.cumsum(shapely.get_num_coordinates(array[simple]))
+    members: list[dict[str, Any]] = []
+    start = 0
+    for geometry, line, bulk, end in zip(array, lines.tolist(), simple.tolist(), ends.tolist(), strict=True):
+        if not bulk:
+            members.append(mapping(geometry))
+            continue
+        points = tuple(coordinates[start:end])
+        start = end
+        members.append(
+            {"type": "LineString", "coordinates": points} if line else {"type": "Polygon", "coordinates": (points,)}
+        )
+    return members
 
 
 def parse_geojson_payload(raw_text: str | dict[str, Any]) -> dict[str, Any]:
@@ -45,10 +121,8 @@ def parse_geojson_payload(raw_text: str | dict[str, Any]) -> dict[str, Any]:
     if not isinstance(features, list):
         raise ValueError("FeatureCollection features is invalid")
 
-    geometry_types: set[str] = set()
-    geometries = []
+    parsed: list[BaseGeometry] = []
     invalid_features = 0
-    z_dimension_features = 0
     polygon_area_m2: float | None = None
     crs_assumed = None
     for feature in features:
@@ -58,22 +132,21 @@ def parse_geojson_payload(raw_text: str | dict[str, Any]) -> dict[str, Any]:
         if not geometry:
             continue
         try:
-            geom = shape(geometry)
+            parsed.append(geometry_of(geometry))
         except Exception as exc:
             raise ValueError("Invalid feature geometry") from exc
-        if not geom.is_valid:
-            geom = make_valid(geom)
-            if not geom.is_valid:
-                invalid_features += 1
-                raise ValueError("Invalid geometry remains after repair")
-        if geom.has_z:
-            z_dimension_features += 1
-        geometry_types.add(str(geom.geom_type))
-        geometries.append(geom)
 
-    if geometries:
-        unioned = unary_union(geometries)
-        bounds = unioned.bounds
+    geometries = geometry_array(parsed)
+    for position in np.flatnonzero(~shapely.is_valid(geometries)):
+        geometries[position] = make_valid(geometries[position])
+        if not geometries[position].is_valid:
+            raise ValueError("Invalid geometry remains after repair")
+    z_dimension_features = int(shapely.has_z(geometries).sum())
+    _, examples = np.unique(shapely.get_type_id(geometries), return_index=True)
+    geometry_types = {str(geometries[position].geom_type) for position in examples}
+
+    if len(geometries):
+        bounds = shapely.total_bounds(geometries)
         bounds_json = {
             "min_x": float(bounds[0]),
             "min_y": float(bounds[1]),
@@ -124,17 +197,17 @@ def load_dataset_text(file_path: str) -> str:
     return Path(file_path).read_text(encoding="utf-8")
 
 
-def _approximate_polygon_area_m2(geometries: list[BaseGeometry], crs: str | None) -> float | None:
+def _approximate_polygon_area_m2(geometries: Sequence[BaseGeometry], crs: str | None) -> float | None:
     return _approximate_polygon_area_m2_with_reason(geometries, crs)[0]
 
 
 def _approximate_polygon_area_m2_with_reason(
-    geometries: list[BaseGeometry],
+    geometries: Sequence[BaseGeometry],
     crs: str | None,
 ) -> tuple[float | None, str | None]:
     """Return the Lambert 72 polygon area and, when it is unavailable, why."""
 
-    if not geometries:
+    if not len(geometries):
         return 0.0, None
     polygons = [geometry for geometry in geometries if geometry.geom_type.lower() in {"polygon", "multipolygon"}]
     if not polygons:
@@ -146,8 +219,13 @@ def _approximate_polygon_area_m2_with_reason(
         return None, f"Approximate area not computed: {exc}"
     try:
         transformer = Transformer.from_crs(source_crs, CRS.from_epsg(31370), always_xy=True)
-        projected = [_transform_polygon_for_area(geometry, transformer) for geometry in polygons]
-        area = sum(item.area for item in projected)
+
+        def project(coordinates: np.ndarray) -> np.ndarray:
+            return np.column_stack(transformer.transform(coordinates[:, 0], coordinates[:, 1]))
+
+        # One projection call for all polygons: per polygon it took seconds
+        # on a selection of 50,000 buildings.
+        area = sum(shapely.area(shapely.transform(geometry_array(polygons), project)).tolist())
     except Exception as exc:
         logger.warning("GeoJSON area reprojection from %s to EPSG:31370 failed", source_crs, exc_info=True)
         return None, (
@@ -178,11 +256,3 @@ def _crs_to_epsg(value: str | None) -> str | CRS:
         return CRS.from_user_input(value)
     except CRSError as exc:
         raise ValueError(f"CRS {value!r} is not recognised") from exc
-
-
-def _transform_polygon_for_area(geometry: BaseGeometry, transformer: Transformer):
-    if geometry.is_empty:
-        return geometry
-    if geometry.geom_type.lower() in {"polygon", "multipolygon"}:
-        return _transform_geometry(transformer.transform, geometry)
-    return geometry

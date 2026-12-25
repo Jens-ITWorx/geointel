@@ -1,0 +1,77 @@
+.atlas-trend {
+  margin-block: 0.75rem;
+  padding-block: 0.65rem;
+  border-block: 1px solid var(--gi-line);
+  color: var(--gi-ink-950);
+  font-size: 0.775rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.atlas-trend .atlas-trend-heading,
+.atlas-trend .atlas-trend-reading,
+.atlas-trend .atlas-trend-dates {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+}
+
+.atlas-trend-heading span:last-child,
+.atlas-trend-dates,
+.atlas-trend-source {
+  color: var(--gi-ink-600);
+  font-size: 0.725rem;
+}
+
+.atlas-trend-reading,
+.atlas-trend-source {
+  margin-top: 0.4rem;
+}
+
+.atlas-trend .atlas-trend-reading strong {
+  color: var(--atlas-brass, var(--gi-ink-950));
+  font-size: 1rem;
+  font-weight: 500;
+}
+
+.atlas-trend-plot {
+  height: clamp(6.5rem, 14vh, 9.5rem);
+  margin-block: 0.375rem;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+
+.atlas-trend-plot:focus-visible {
+  outline: 2px solid var(--gi-brand-600);
+  outline-offset: 2px;
+}
+
+.atlas-trend-plot svg {
+  display: block;
+  stroke: var(--gi-line);
+  pointer-events: none;
+}
+
+.atlas-trend-segment,
+.atlas-trend-plot circle {
+  stroke: var(--gi-brand-600);
+  stroke-width: 1.75;
+  fill: var(--gi-surface);
+}
+
+.atlas-trend-guides {
+  stroke: var(--atlas-brass, var(--gi-ink-950));
+  stroke-dasharray: 3 4;
+  opacity: 0;
+}
+
+.atlas-trend-plot:is(:hover, :focus, :active) .atlas-trend-guides {
+  opacity: 0.85;
+}
+
+.atlas-trend-plot .atlas-trend-active {
+  stroke: var(--gi-surface);
+  fill: var(--atlas-brass, var(--gi-ink-950));
+}

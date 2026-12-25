@@ -165,7 +165,7 @@ def test_false_negative_visual_review_uses_persisted_manifest_and_requires_decis
     )
     assert renderer.exists()
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
-    assert f"COPY scripts/{renderer.name}" in dockerfile
+    assert f" scripts/{renderer.name} \\\n" in dockerfile
 
     portfolio_path, storage_root = _write_portfolio(tmp_path)
     output_dir = tmp_path / "review"

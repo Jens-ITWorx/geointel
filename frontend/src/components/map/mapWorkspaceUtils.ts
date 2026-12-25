@@ -1,5 +1,6 @@
 import { featureCollectionBounds } from '../../lib/geojsonBounds'
 import type {
+  AreaRead,
   DatasetCreateResponse,
   ProjectRead,
   VectorSelectionBBox,
@@ -39,6 +40,19 @@ export function isMunicipalityAreaName(areaName: string | null | undefined): boo
 
 export function productCoversZones(productZones: string[], selectedZones: string[] | null): boolean {
   return selectedZones === null || selectedZones.some((zone) => productZones.includes(zone))
+}
+
+export function productZoneCoverage<Zone extends string>(
+  productZones: readonly string[],
+  selection: { intersected_zones: readonly Zone[]; outside_supported_scope: boolean } | null,
+) {
+  if (!selection || !productZones.length) return { status: 'unknown', missing: [] } as const
+  const zones = [...new Set(selection.intersected_zones)]
+  const missing = zones.filter((zone) => !productZones.includes(zone))
+  if (!zones.length) return { status: selection.outside_supported_scope ? 'outside' : 'unknown', missing } as const
+  if (missing.length === zones.length) return { status: 'outside', missing } as const
+  if (missing.length || selection.outside_supported_scope) return { status: 'partial', missing } as const
+  return { status: 'full', missing } as const
 }
 
 export function isSelectionBoundedDataset(
@@ -253,7 +267,7 @@ export function resultMetricLabel(result: VectorSelectionResponse): string {
     return resultCountLabel(result)
   }
   const maximumFractionDigits = result.summary.metric_unit === 'inwoners' ? 0 : 2
-  return `${result.summary.metric_value.toLocaleString('nl-BE', { maximumFractionDigits })} ${result.summary.metric_unit}`
+  return `${result.summary.is_estimate ? '≈ ' : ''}${result.summary.metric_value.toLocaleString('nl-BE', { maximumFractionDigits })} ${result.summary.metric_unit}`
 }
 
 export function selectionMetricLabel(metric: VectorSelectionMetric): string {
@@ -331,6 +345,19 @@ export function getFeatureCollectionBBox(collection: GeoJSON.FeatureCollection |
     max_y: bounds.maxY,
     crs: 'EPSG:4326',
   }
+}
+
+/**
+ * The bounds of a stored area. The area list may carry a simplified display
+ * outline, so the exact bounds the server reports take precedence; a
+ * selection built from them matches the server's own bounds exactly.
+ */
+export function getAreaBBox(area: Pick<AreaRead, 'bbox' | 'geometry'> | null | undefined): VectorSelectionBBox | null {
+  const bbox = area?.bbox
+  if (Array.isArray(bbox) && bbox.length === 4 && bbox.every((value) => Number.isFinite(value))) {
+    return { min_x: bbox[0], min_y: bbox[1], max_x: bbox[2], max_y: bbox[3], crs: 'EPSG:4326' }
+  }
+  return area?.geometry ? getFeatureBBox({ type: 'Feature', properties: {}, geometry: area.geometry }) : null
 }
 
 export function getFeatureBBox(feature: GeoJSON.Feature | null): VectorSelectionBBox | null {

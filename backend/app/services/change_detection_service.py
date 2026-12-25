@@ -18,6 +18,17 @@ from app.schemas.analysis import ChangeDetectionSummary
 from app.services.vector_operations_service import VectorOperationsService
 
 
+_DATASET_NAMES = {"Source": "Brondataset", "Target": "Doeldataset"}
+
+
+def _dataset_name(label: str) -> str:
+    return _DATASET_NAMES.get(label, "Dataset")
+
+
+def _dataset_label(label: str) -> str:
+    return f"De {_dataset_name(label).lower()}"
+
+
 class ChangeDetectionService:
     SUPPORTED_GEOMETRY_TYPES = {"Polygon", "MultiPolygon"}
 
@@ -36,13 +47,13 @@ class ChangeDetectionService:
         preview_limit: int = 2_000,
     ) -> ChangeDetectionSummary:
         if source_dataset_id == target_dataset_id:
-            raise AppError(code="INVALID_PARAMETERS", message="Source and target datasets must differ", status_code=400)
+            raise AppError(code="INVALID_PARAMETERS", message="De brondataset en de doeldataset moeten verschillen.", status_code=400)
         if iou_threshold < 0 or iou_threshold > 1:
-            raise AppError(code="INVALID_PARAMETERS", message="iou_threshold must be between 0 and 1", status_code=400)
+            raise AppError(code="INVALID_PARAMETERS", message="De IoU-drempel (iou_threshold) moet tussen 0 en 1 liggen.", status_code=400)
         if modified_threshold < 0 or modified_threshold > iou_threshold:
             raise AppError(
                 code="INVALID_PARAMETERS",
-                message="modified_threshold must be between 0 and iou_threshold",
+                message="De drempel voor gewijzigde objecten (modified_threshold) moet tussen 0 en de IoU-drempel liggen.",
                 status_code=400,
             )
 
@@ -55,9 +66,9 @@ class ChangeDetectionService:
         target_features, target_warnings = ChangeDetectionService._load_features(db, target_dataset, selection_geometry)
 
         if not source_features:
-            raise AppError(code="EMPTY_VECTOR_DATASET", message="Source dataset has no comparable vector features", status_code=422)
+            raise AppError(code="EMPTY_VECTOR_DATASET", message="De brondataset bevat geen vergelijkbare vectorobjecten.", status_code=422)
         if not target_features:
-            raise AppError(code="EMPTY_VECTOR_DATASET", message="Target dataset has no comparable vector features", status_code=422)
+            raise AppError(code="EMPTY_VECTOR_DATASET", message="De doeldataset bevat geen vergelijkbare vectorobjecten.", status_code=422)
 
         source_features = ChangeDetectionService.restrict_to_selection(source_features, selection_geometry, label="Source")
         target_features = ChangeDetectionService.restrict_to_selection(target_features, selection_geometry, label="Target")
@@ -148,7 +159,7 @@ class ChangeDetectionService:
 
         area = db.get(Area, area_id)
         if area is None or area.project_id != project_id:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         area_geometry = to_shape(area.geometry)
         if selection is None:
             return area_geometry
@@ -156,7 +167,7 @@ class ChangeDetectionService:
         if intersection.is_empty or intersection.area <= 0:
             raise AppError(
                 code="CHANGE_DETECTION_SELECTION_OUTSIDE_AREA",
-                message="Selection does not overlap the selected work area",
+                message="De selectie overlapt het gekozen werkgebied niet.",
                 status_code=422,
             )
         return intersection
@@ -193,7 +204,7 @@ class ChangeDetectionService:
         if not kept:
             raise AppError(
                 code="CHANGE_DETECTION_SELECTION_EMPTY",
-                message=f"{label} dataset has no features inside this selection",
+                message=f"{_dataset_label(label)} bevat geen objecten binnen deze selectie.",
                 status_code=422,
             )
         return kept
@@ -299,9 +310,9 @@ class ChangeDetectionService:
     def _get_project_vector_dataset(db: Session, dataset_id: UUID, project_id: UUID, label: str) -> Dataset:
         dataset = db.get(Dataset, dataset_id)
         if not dataset:
-            raise AppError(code="DATASET_NOT_FOUND", message=f"{label} dataset not found", status_code=404)
+            raise AppError(code="DATASET_NOT_FOUND", message=f"{_dataset_name(label)} niet gevonden.", status_code=404)
         if dataset.project_id != project_id:
-            raise AppError(code="INVALID_DATASET_SCOPE", message=f"{label} dataset does not belong to this project", status_code=400)
+            raise AppError(code="INVALID_DATASET_SCOPE", message=f"{_dataset_label(label)} hoort niet bij dit project.", status_code=400)
         VectorOperationsService._require_vector_dataset(dataset)
         return dataset
 
@@ -329,7 +340,11 @@ class ChangeDetectionService:
         if rows:
             return [ChangeDetectionService._row_to_feature(row) for row in rows], warnings
 
-        warnings.append(f"Dataset {dataset.id} has no persisted vector_features; falling back to stored GeoJSON artifact")
+        name = getattr(dataset, "name", None)
+        subject = f"Dataset {name}" if name else "Deze dataset"
+        warnings.append(
+            f"{subject} heeft geen opgeslagen vectorobjecten; het bewaarde GeoJSON-bestand wordt gebruikt."
+        )
         _payload, raw_features = VectorOperationsService._load_dataset_payload(dataset)
         extracted = VectorOperationsService._extract_geometries(raw_features)
         return [
@@ -359,15 +374,15 @@ class ChangeDetectionService:
     @staticmethod
     def _valid_comparable_geometry(geometry: BaseGeometry) -> BaseGeometry:
         if geometry.is_empty:
-            raise AppError(code="INVALID_GEOMETRY", message="Empty geometry cannot be compared", status_code=400)
+            raise AppError(code="INVALID_GEOMETRY", message="Een lege geometrie kan niet worden vergeleken.", status_code=400)
         if not geometry.is_valid:
             geometry = make_valid(geometry)
         if geometry.is_empty or not geometry.is_valid:
-            raise AppError(code="INVALID_GEOMETRY", message="Geometry cannot be repaired for comparison", status_code=400)
+            raise AppError(code="INVALID_GEOMETRY", message="De geometrie kan niet worden hersteld voor de vergelijking.", status_code=400)
         if geometry.geom_type not in ChangeDetectionService.SUPPORTED_GEOMETRY_TYPES:
             raise AppError(
                 code="UNSUPPORTED_GEOMETRY",
-                message="Change detection supports Polygon and MultiPolygon geometries only",
+                message="Wijzigingsdetectie ondersteunt alleen vlakken (Polygon en MultiPolygon).",
                 details={"geometry_type": geometry.geom_type},
                 status_code=422,
             )

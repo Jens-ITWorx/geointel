@@ -130,7 +130,7 @@ def test_cleanup_script_is_packaged_and_readiness_checked() -> None:
     dockerfile = (ROOT / "deploy/unraid/Dockerfile.all-in-one").read_text(encoding="utf-8")
     readiness = (ROOT / "scripts/run_readiness_check.sh").read_text(encoding="utf-8")
 
-    assert "COPY scripts/archive_technical_projects.py" in dockerfile
+    assert " scripts/archive_technical_projects.py \\\n" in dockerfile
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
 
 

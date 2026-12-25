@@ -151,7 +151,7 @@ class QualityEvidenceService:
     ) -> dict[str, Any]:
         quality_check = db.get(QualityCheck, quality_check_id)
         if not quality_check or quality_check.project_id != project_id:
-            raise AppError(code="QUALITY_CHECK_NOT_FOUND", message="Quality check not found", status_code=404)
+            raise AppError(code="QUALITY_CHECK_NOT_FOUND", message="Kwaliteitscontrole niet gevonden.", status_code=404)
 
         findings = quality_check.findings_json or {}
         warnings: list[str] = []

@@ -99,6 +99,8 @@ class JobService:
 
     @staticmethod
     def create_job(db, payload: JobCreate) -> JobRead:
+        if payload.job_type in {"assistant.reply", "selection.statistics"}:
+            raise AppError("RESERVED_JOB", "Dit taaktype is gereserveerd.", status_code=400)
         job = Job(
             id=uuid.uuid4(),
             job_type=payload.job_type,
@@ -184,7 +186,7 @@ class JobService:
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[JobRead], int]:
-        query = db.query(Job)
+        query = db.query(Job).filter(Job.job_type != "assistant.reply")
         if project_id is not None:
             query = query.filter(Job.project_id == project_id)
         if dataset_id is not None:
@@ -196,8 +198,8 @@ class JobService:
     @staticmethod
     def _get_job(db, job_id: uuid.UUID) -> Job:
         job = db.get(Job, job_id)
-        if not job:
-            raise AppError(code="JOB_NOT_FOUND", message="Job not found", status_code=404)
+        if not job or job.job_type == "assistant.reply":
+            raise AppError(code="JOB_NOT_FOUND", message="Taak niet gevonden.", status_code=404)
         return job
 
     @staticmethod

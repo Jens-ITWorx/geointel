@@ -9,6 +9,7 @@ from shapely.geometry import box, mapping
 from shapely.ops import transform
 
 from app.core.config import Settings
+from app.core.errors import AppError
 from app.services.official_vector_acquisition_service import (
     _TO_WGS84,
     OfficialVectorAcquisitionService,
@@ -108,3 +109,67 @@ def test_bounded_brussels_wfs_preserves_hazard_origin_and_native_class(origin, h
     assert product.primary_metric["metric_key"] == f"brussels_flood_{origin}_hazard_area"
     assert [metric["filter_values"] for metric in product.selection_metrics] == [["T25"], ["T100"], ["T1000"]]
     assert all(metric["filter_property"] == "class" for metric in product.selection_metrics)
+
+
+def test_brussels_selection_above_one_request_is_split_into_verified_quadrants():
+    """The pluvial map holds more polygons than one Brussels WFS request returns.
+
+    The rectangle is split into quadrants until every part fits; a polygon on
+    a seam is requested in both parts and counted once.
+    """
+    product = OfficialVectorAcquisitionService._product("brussels_flood_hazard_pluvial_2025")
+    metric_scope = box(148000, 170000, 149000, 171000)
+    scope = transform(_TO_WGS84.transform, metric_scope)
+    polygons = {
+        1: box(148100, 170100, 148200, 170200),  # south-west
+        2: box(148700, 170100, 148800, 170200),  # south-east
+        3: box(148450, 170300, 148550, 170400),  # on the vertical seam, south
+        4: box(148100, 170700, 148200, 170800),  # north-west
+    }
+    requests = []
+
+    def opener(request, **_kwargs):
+        params = parse_qs(urlparse(request.full_url).query)
+        requests.append(params)
+        bounds = [float(value) for value in params["bbox"][0].split(",")[:4]]
+        inside = sorted(gid for gid, polygon in polygons.items() if polygon.intersects(box(*bounds)))
+        if params.get("resultType") == ["hits"]:
+            hits = f'<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs" numberOfFeatures="{len(inside)}" />'
+            return ProviderResponse(hits.encode(), "text/xml")
+        assert params["maxFeatures"] == [str(len(inside))]
+        payload = {
+            "type": "FeatureCollection",
+            "crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::31370"}},
+            "features": [{
+                "type": "Feature", "id": f"{product.collection}.{gid}",
+                "geometry": mapping(polygons[gid]),
+                "properties": {"gid": gid, "class": "T100", "code_alea": "2"},
+            } for gid in inside],
+        }
+        return ProviderResponse(json.dumps(payload).encode(), "application/geo+json")
+
+    features, transfer = OfficialVectorAcquisitionService._fetch_features(
+        product, scope, metric_scope, "brussels", Settings(_env_file=None, official_vector_page_size=2), opener,
+    )
+
+    assert sorted(feature["properties"]["gid"] for feature in features) == [1, 2, 3, 4]
+    # Whole rectangle and four quadrants counted, three non-empty parts fetched.
+    assert transfer["brussels_request_parts"] == 3
+    assert transfer["page_count"] == len(requests) == 1 + 4 + 3
+    assert transfer["candidate_feature_count"] == 5
+
+
+def test_brussels_selection_that_cannot_be_split_is_refused():
+    product = OfficialVectorAcquisitionService._product("brussels_flood_hazard_pluvial_2025")
+    metric_scope = box(148000, 170000, 149000, 171000)
+    scope = transform(_TO_WGS84.transform, metric_scope)
+
+    def opener(_request, **_kwargs):
+        hits = '<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs" numberOfFeatures="3" />'
+        return ProviderResponse(hits.encode(), "text/xml")
+
+    with pytest.raises(AppError) as exc:
+        OfficialVectorAcquisitionService._fetch_features(
+            product, scope, metric_scope, "brussels", Settings(_env_file=None, official_vector_page_size=2), opener,
+        )
+    assert exc.value.code == "OFFICIAL_VECTOR_SELECTION_TOO_LARGE"

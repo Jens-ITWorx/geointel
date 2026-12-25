@@ -104,7 +104,7 @@ def test_provider_api_envelopes_and_invalid_provider() -> None:
     invalid_response = client.get("/api/v1/external/providers/unknown")
     assert invalid_response.status_code == 404
     assert invalid_response.json()["error"] == "PROVIDER_NOT_FOUND"
-    assert invalid_response.json()["message"] == "Provider not found"
+    assert invalid_response.json()["message"] == "Gegevensleverancier niet gevonden."
 
 
 def test_provider_import_api_points_grb_to_governed_bounded_endpoint() -> None:

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 
+import pytest
 from shapely.geometry import box, mapping, shape
 from tests.frontend_contract import read_feature
 
@@ -42,6 +43,14 @@ class FakeResponse:
         return self.payload
 
 
+class HitsResponse(FakeResponse):
+    def __init__(self, count):
+        self.content = (
+            '<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs/2.0" '
+            f'numberMatched="{count}" numberReturned="0"/>'
+        ).encode("utf-8")
+
+
 class FakeSession:
     def __init__(self, responses):
         self.responses = list(responses)
@@ -61,6 +70,48 @@ def source_feature(feature_id: str, geometry, landuse_class: str = "bebouwing"):
         "geometry": mapping(geometry),
         "properties": {"KLASSE": landuse_class},
     }
+
+
+def test_source_request_uses_an_exact_window_and_a_fixed_order() -> None:
+    module = load_script()
+    definition = next(item for item in module.THEMES if item.key == "water")
+    filter_xml = module.wfs_filter_xml(definition, (5.0, 51.1, 5.2, 51.3))
+    request = {"collection": "HistLandgebruik:Lgbrk1778", "filter_xml": filter_xml, "page_size": 200}
+    page = module.wfs_request_xml(**request, start_index=200)
+    count = module.wfs_request_xml(**request, start_index=0, hits=True)
+
+    # An approximate bounding box lets the pages of this service skip objects.
+    assert "<fes:Intersects>" in page and "EPSG:31370" in page and "BBOX" not in page
+    assert "count='200' startIndex='200'" in page and "<fes:SortBy>" in page and "UIDN" in page
+    assert "resultType='hits'" in count and "startIndex" not in count and "SortBy" not in count
+    west, south, east, south_again = (
+        float(value) for value in filter_xml.split("<gml:posList>")[1].split()[:4]
+    )
+    assert 190_000 < west < east < 220_000 and south == south_again and 190_000 < south < 210_000
+
+
+def test_partition_refuses_an_incomplete_source_answer(tmp_path: Path) -> None:
+    module = load_script()
+    payload = {
+        "type": "FeatureCollection",
+        "features": [source_feature("Lgbrk1778.1", box(4.95, 51.02, 5.05, 51.08))],
+    }
+    with pytest.raises(RuntimeError, match="1 of 2 matched"):
+        module.prepare_partition(
+            FakeSession([FakeResponse(payload), HitsResponse(2)]),
+            output_root=tmp_path,
+            year=1778,
+            definition=next(item for item in module.THEMES if item.key == "buildings"),
+            scope_key="kempen-transport-region",
+            member=module.ScopeMember("Mol", "13025"),
+            boundary=box(5.0, 51.0, 5.1, 51.1),
+            page_size=50,
+            max_features=100,
+            simplify_tolerance_degrees=0.0,
+            timeout=30,
+            force=False,
+        )
+    assert not list(tmp_path.rglob("*.manifest.json"))
 
 
 def test_member_boundaries_require_every_approved_municipality(tmp_path: Path) -> None:
@@ -94,7 +145,7 @@ def test_partition_retains_exact_source_response_and_clips_to_municipality(tmp_p
         "type": "FeatureCollection",
         "features": [source_feature("Lgbrk1778.1", box(4.95, 51.02, 5.05, 51.08))],
     }
-    session = FakeSession([FakeResponse(payload)])
+    session = FakeSession([FakeResponse(payload), HitsResponse(1)])
 
     manifest = module.prepare_partition(
         session,
@@ -243,7 +294,7 @@ def test_regional_historical_operator_is_packaged_and_release_checked() -> None:
     app = read_feature("shell")
     workspace = read_feature("map_workspace")
 
-    assert "COPY scripts/provision_regional_historical_landuse.py" in dockerfile
+    assert " scripts/provision_regional_historical_landuse.py \\\n" in dockerfile
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "onSetContextSourceLabel={setMapContextSourceLabel}" in app
     assert "analysisMode === 'evolution' ? activeTemporalSeriesGroup?.label" in workspace

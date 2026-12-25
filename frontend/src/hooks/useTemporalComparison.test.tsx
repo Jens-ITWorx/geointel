@@ -22,6 +22,16 @@ const bbox: VectorSelectionBBox = {
   crs: 'EPSG:4326',
 }
 
+function comparison(earlier: string, area: string | null = null): TemporalComparisonResponse {
+  return {
+    earlier: { id: earlier, name: 'Oud', observed_at: '2018-01-01' },
+    later: { id: 'later', name: 'Nieuw', observed_at: '2021-01-01' },
+    selection_bbox: bbox,
+    selection_area_id: area,
+    warnings: [],
+  } as unknown as TemporalComparisonResponse
+}
+
 describe('useTemporalComparison', () => {
   it('fails locally when no project is active', async () => {
     const { result } = renderHook(() => useTemporalComparison(null))
@@ -44,13 +54,8 @@ describe('useTemporalComparison', () => {
   })
 
   it('persists the compatible comparison result in hook state', async () => {
-    const comparison = {
-      project_id: 'project-1',
-      earlier_dataset_id: 'earlier',
-      later_dataset_id: 'later',
-      warnings: [],
-    } as unknown as TemporalComparisonResponse
-    mocks.compare.mockResolvedValueOnce(comparison)
+    const data = comparison('earlier', 'area-1')
+    mocks.compare.mockResolvedValueOnce(data)
     const { result } = renderHook(() => useTemporalComparison('project-1'))
 
     let response: TemporalComparisonResponse | null = null
@@ -58,8 +63,8 @@ describe('useTemporalComparison', () => {
       response = await result.current.compareTemporalSnapshots('earlier', 'later', bbox, 'area-1')
     })
 
-    expect(response).toEqual(comparison)
-    expect(result.current.temporalComparison).toEqual(comparison)
+    expect(response).toEqual(data)
+    expect(result.current.temporalComparison).toEqual(data)
     expect(result.current.temporalComparisonError).toBeNull()
     expect(mocks.compare).toHaveBeenCalledWith('project-1', {
       earlier_dataset_id: 'earlier',
@@ -75,8 +80,8 @@ describe('useTemporalComparison', () => {
     mocks.compare.mockImplementation(() => new Promise<TemporalComparisonResponse>((resolve) => {
       resolvers.push(resolve)
     }))
-    const older = { earlier_dataset_id: 'older' } as unknown as TemporalComparisonResponse
-    const newer = { earlier_dataset_id: 'newer' } as unknown as TemporalComparisonResponse
+    const older = comparison('older')
+    const newer = comparison('newer')
     const { result } = renderHook(() => useTemporalComparison('project-1'))
 
     let olderRequest: Promise<TemporalComparisonResponse | null>
@@ -99,4 +104,27 @@ describe('useTemporalComparison', () => {
     expect(result.current.temporalComparison).toEqual(newer)
     expect(result.current.temporalComparisonLoading).toBe(false)
   })
+  it('rejects a response for a different area with an identical rectangle', async () => {
+    mocks.compare.mockResolvedValueOnce(comparison('earlier', 'old-area'))
+    const { result } = renderHook(() => useTemporalComparison('project-1'))
+    await act(async () => {
+      expect(await result.current.compareTemporalSnapshots('earlier', 'later', bbox, 'new-area')).toBeNull()
+    })
+    expect(result.current.temporalComparison).toBeNull()
+    expect(result.current.temporalComparisonError).toContain('komt niet overeen')
+  })
+
+  it('clears the previous comparison as soon as a new request starts', async () => {
+    mocks.compare.mockResolvedValueOnce(comparison('earlier'))
+    const { result } = renderHook(() => useTemporalComparison('project-1'))
+    await act(async () => { await result.current.compareTemporalSnapshots('earlier', 'later', bbox) })
+    let settle!: (data: TemporalComparisonResponse) => void
+    mocks.compare.mockReturnValueOnce(new Promise((resolve) => { settle = resolve }))
+    let pending!: Promise<TemporalComparisonResponse | null>
+    act(() => { pending = result.current.compareTemporalSnapshots('earlier', 'later', bbox, 'other') })
+    expect(result.current.temporalComparisonLoading).toBe(true)
+    expect(result.current.temporalComparison).toBeNull()
+    await act(async () => { settle(comparison('earlier', 'other')); await pending })
+  })
+
 })

@@ -1,3 +1,5 @@
+import { MapTools } from './map/MapTools'
+import { backgroundNames, installReferenceMap } from './map/referenceMaps'
 import { useEffect, useRef, useState } from 'react'
 import * as maplibregl from 'maplibre-gl'
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
@@ -11,12 +13,14 @@ import { basemapGround, basemapPaint, huidigeWerkstand, mapSymbology } from './m
 maplibregl.setWorkerUrl(maplibreWorkerUrl)
 
 interface GeoMapProps {
+  projectId?: string | null
   data: GeoJSON.FeatureCollection | null
   dataFillColor?: string
   dataLineColor?: string
   areaData?: GeoJSON.FeatureCollection | null
   selectedFeature?: GeoJSON.Feature | null
   selectionData?: GeoJSON.FeatureCollection | null
+  selectionAreaOverlay?: boolean
   qaEvidenceData?: GeoJSON.FeatureCollection | null
   imageOverlays?: MapImageOverlay[]
   selectionBbox?: { min_x: number; min_y: number; max_x: number; max_y: number } | null
@@ -26,6 +30,10 @@ interface GeoMapProps {
   opacity?: number
   areaVisible?: boolean
   areaOpacity?: number
+  onAreaVisible?: (show: boolean) => void
+  onAreaOpacity?: (value: number) => void
+  onDataVisible?: (show: boolean) => void
+  onDataOpacity?: (value: number) => void
   fitDataOnChange?: boolean
   onFeatureSelect?: (feature: GeoJSON.Feature | null) => void
   onMapCoordinateSelect?: (coordinate: [number, number]) => void
@@ -41,12 +49,13 @@ const EMPTY_FEATURE_COLLECTION: GeoJSON.FeatureCollection = {
 
 const DEFAULT_ROAD_BASEMAP_STYLE: maplibregl.StyleSpecification = {
   version: 8,
+  glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
   sources: {
     'osm-standard': {
       type: 'raster',
       tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
       tileSize: 256,
-      attribution: '© OpenStreetMap contributors',
+      attribution: '<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>',
       maxzoom: 19,
     },
   },
@@ -161,12 +170,14 @@ function bboxToFeatureCollection(
 }
 
 function GeoMap({
+  projectId,
   data,
   dataFillColor = mapSymbology.dataFill,
   dataLineColor = mapSymbology.dataLine,
   areaData = null,
   selectedFeature = null,
   selectionData = null,
+  selectionAreaOverlay = false,
   qaEvidenceData = null,
   imageOverlays = [],
   selectionBbox = null,
@@ -177,6 +188,7 @@ function GeoMap({
   areaVisible = true,
   areaOpacity = 0.18,
   fitDataOnChange = true,
+  onAreaVisible, onAreaOpacity, onDataVisible, onDataOpacity,
   onFeatureSelect,
   onMapCoordinateSelect,
   onMapBboxPreview,
@@ -219,6 +231,8 @@ function GeoMap({
     if (focusBboxRef.current) return
     map.fitBounds(bounds, { padding: 40, duration: 0 })
   }
+  const [base, setBase] = useState('auto')
+  const [baseError, setBaseError] = useState('')
   const [mapStyleReady, setMapStyleReady] = useState(false)
 
   areaDataRef.current = areaData
@@ -264,20 +278,30 @@ function GeoMap({
   useEffect(() => {
     const pasAan = () => {
       const map = mapRef.current
-      if (!map || !map.isStyleLoaded()) return
-      const werkstand = huidigeWerkstand()
+      if (!map || !mapStyleReady) return
+      const werkstand = base === 'dark' || base === 'light' ? base : huidigeWerkstand()
       if (!map.getLayer('osm-standard')) return
-      for (const [naam, waarde] of Object.entries(basemapPaint(werkstand))) {
+      for (const [naam, waarde] of Object.entries({ ...basemapPaint(werkstand), ...(base === 'plain' ? { 'raster-saturation': -1 } : {}) })) {
         map.setPaintProperty('osm-standard', naam as never, waarde as never)
       }
       if (map.getLayer('basemap-ground')) {
         map.setPaintProperty('basemap-ground', 'background-color', basemapGround(werkstand))
       }
     }
+    pasAan()
     const waarnemer = new MutationObserver(pasAan)
     waarnemer.observe(document.body, { attributes: true, attributeFilter: ['data-theme'] })
     return () => waarnemer.disconnect()
-  }, [])
+  }, [base, mapStyleReady])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !mapStyleReady || import.meta.env.VITE_MAP_STYLE_URL) return
+    return installReferenceMap(map, base, () => {
+      setBaseError(`${backgroundNames[base]} kon niet laden. De stratenkaart is hersteld.`)
+      setBase('auto')
+    })
+  }, [base, mapStyleReady])
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) {
@@ -300,6 +324,7 @@ function GeoMap({
       fitBoundsIfChanged(map, fitCollection ? collectCoordinates(fitCollection) : null)
     })
     resizeObserver.observe(containerRef.current)
+    map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-right')
     map.addControl(new maplibregl.NavigationControl(), 'top-right')
     map.addControl(
       new maplibregl.AttributionControl({
@@ -345,6 +370,13 @@ function GeoMap({
       map.getCanvas().style.cursor = 'crosshair'
     })
     map.on('mousemove', (event) => {
+      if (!bboxSelectionModeRef.current && !map.isMoving()) {
+        const layers = ['dataset-fill', 'selection-result-fill', 'selection-result-circle', 'qa-evidence-fill']
+          .filter(id => map.getLayer(id))
+        const hit = layers.length && map.queryRenderedFeatures(event.point, { layers }).length
+        map.getCanvas().style.cursor = hit ? 'pointer' : ''
+        return
+      }
       if (!bboxSelectionModeRef.current || !dragStart) {
         return
       }
@@ -671,8 +703,8 @@ function GeoMap({
         type: 'fill',
         source: 'selection-bbox',
         paint: {
-          'fill-color': mapSymbology.waterFill,
-          'fill-opacity': 0.12,
+          'fill-color': mapSymbology.selectionFill,
+          'fill-opacity': 0.08,
         },
       })
       map.addLayer({
@@ -680,9 +712,8 @@ function GeoMap({
         type: 'line',
         source: 'selection-bbox',
         paint: {
-          'line-color': mapSymbology.waterLine,
-          'line-width': 2,
-          'line-dasharray': [2, 1],
+          'line-color': mapSymbology.selectionLine,
+          'line-width': 3,
         },
       })
     }
@@ -695,7 +726,10 @@ function GeoMap({
     }
 
     const resultCollection = selectionData ?? EMPTY_FEATURE_COLLECTION
+    // Administrative and marine reporting polygons can overlap over the entire viewport.
+    const resultOpacity = selectionAreaOverlay ? 0.045 : 0.24
     if (map.getSource('selection-result')) {
+      map.setPaintProperty('selection-result-fill', 'fill-opacity', resultOpacity)
       ;(map.getSource('selection-result') as maplibregl.GeoJSONSource).setData(resultCollection)
       return
     }
@@ -708,7 +742,7 @@ function GeoMap({
       filter: ['match', ['geometry-type'], ['Polygon', 'MultiPolygon'], true, false],
       paint: {
         'fill-color': mapSymbology.detectionFill,
-        'fill-opacity': 0.24,
+        'fill-opacity': resultOpacity,
       },
     })
     map.addLayer({
@@ -733,7 +767,7 @@ function GeoMap({
         'circle-stroke-width': 2,
       },
     })
-  }, [selectionData, mapStyleReady])
+  }, [selectionData, selectionAreaOverlay, mapStyleReady])
 
   useEffect(() => {
     const map = mapRef.current
@@ -804,12 +838,33 @@ function GeoMap({
   }, [qaEvidenceData, mapStyleReady])
 
   return (
-    <div
-      className="map-container"
-      ref={containerRef}
-      role="region"
-      aria-label="Interactieve kaart. Gebruik de kaartbediening om te zoomen en de tekenknop om een gebied te selecteren."
-    />
+    <div className="map-sheet">
+      {mapStyleReady && mapRef.current && !bboxSelectionMode && (
+        <MapTools projectId={projectId} map={mapRef.current} active={base} error={baseError} onStyle={value => {
+          setBaseError('')
+          setBase(value)
+          if (value === 'satellite' && mapRef.current && mapRef.current.getZoom() > 8) mapRef.current.jumpTo({ zoom: 8 })
+        }}
+          layers={[
+            { name: 'Werkgebied', collection: areaData, show: areaVisible, alpha: areaOpacity, toggle: onAreaVisible, adjust: onAreaOpacity },
+            { name: 'Gegevenslaag', collection: data, show: visible, alpha: opacity, toggle: onDataVisible, adjust: onDataOpacity },
+          ]}
+          styles={import.meta.env.VITE_MAP_STYLE_URL ? {} : backgroundNames}
+          onReset={() => {
+            const collection = areaData ?? data
+            const bounds = collection && collectCoordinates(collection)
+            if (bounds) mapRef.current?.fitBounds(bounds, { padding: 48, duration: 0 })
+            else mapRef.current?.jumpTo({ center: NATIONAL_MAP_CENTER, zoom: NATIONAL_MAP_ZOOM })
+          }}
+        />
+      )}
+      <div
+        className="map-container"
+        ref={containerRef}
+        role="region"
+        aria-label="Interactieve kaart. Gebruik de kaartbediening om te zoomen en de tekenknop om een gebied te selecteren."
+      />
+    </div>
   )
 }
 

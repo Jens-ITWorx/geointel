@@ -12,10 +12,6 @@
 
 @media (min-width: 1361px) {
 
-  .workbench-sidebar {
-    padding-inline: 0.72rem;
-  }
-
   .workbench-main:not(.workbench-main-map) {
     padding-inline: clamp(1.5rem, 2vw, 2.4rem);
   }
@@ -37,61 +33,6 @@
 
 .workbench-shell-guest .workbench-stage {
   grid-template-rows: var(--atlas-topbar-height) auto minmax(0, 1fr);
-}
-
-.guest-mode-banner {
-  position: relative;
-  z-index: 22;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 0.72rem;
-  align-items: center;
-  min-width: 0;
-  border-bottom: 1px solid var(--gi-brand-50);
-  padding: 0.68rem 1.35rem;
-  color: var(--gi-brand-600);
-  background:
-    radial-gradient(circle at 12% 0%, rgba(57, 172, 151, 0.13), transparent 16rem),
-    linear-gradient(90deg, var(--gi-brand-50), var(--gi-brand-50));
-}
-
-.guest-mode-banner > svg {
-  width: 1.2rem;
-  height: 1.2rem;
-  color: var(--gi-brand-600);
-}
-
-.guest-mode-banner > div {
-  display: grid;
-  min-width: 0;
-  gap: 0.12rem;
-}
-
-.guest-mode-banner strong {
-  font-family: "Manrope", sans-serif;
-  font-size: 0.8rem;
-  letter-spacing: -0.01em;
-}
-
-.guest-mode-banner span:not(.guest-mode-badge) {
-  overflow: hidden;
-  color: var(--gi-ink-600);
-  font-size: 0.72rem;
-  line-height: 1.4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.guest-mode-badge {
-  border: 1px solid var(--gi-brand-50);
-  border-radius: var(--gi-radius-pill);
-  padding: 0.33rem 0.62rem;
-  color: var(--gi-brand-600);
-  background: color-mix(in srgb, var(--gi-surface) 82%, transparent);
-  font-size: 0.66rem;
-  font-weight: 700;
-  letter-spacing: 0.045em;
-  text-transform: uppercase;
 }
 
 .guest-demo-loading {
@@ -116,7 +57,7 @@
   height: 0.85rem;
   flex: 0 0 auto;
   border: 2px solid var(--gi-brand-50);
-  border-top-color: #0f766e;
+  border-top-color: var(--gi-brand-600);
   border-radius: var(--gi-radius-pill);
   animation: geointel-guest-spin 0.8s linear infinite;
 }
@@ -161,7 +102,7 @@
 
 .geo-guest-preview-note strong,
 .guest-readonly-card strong {
-  font-family: "Manrope", sans-serif;
+  font-family: "Inter Variable", sans-serif;
   font-size: 0.79rem;
 }
 
@@ -188,28 +129,9 @@
   max-width: 48rem;
 }
 
-@media (max-width: 1120px) {
-  .guest-mode-banner {
-    padding-inline: 0.9rem;
-  }
-
-  .guest-mode-banner span:not(.guest-mode-badge) {
-    white-space: normal;
-  }
-}
-
 @media (max-width: 920px) {
   .workbench-shell-guest .workbench-stage {
     grid-template-rows: auto auto minmax(0, 1fr);
-  }
-
-  .guest-mode-banner {
-    grid-template-columns: auto minmax(0, 1fr);
-    padding: 0.65rem 0.8rem;
-  }
-
-  .guest-mode-badge {
-    display: none;
   }
 
   .guest-demo-loading {
@@ -219,21 +141,6 @@
 }
 
 @media (max-width: 620px) {
-  .guest-mode-banner > svg {
-    display: none;
-  }
-
-  .guest-mode-banner {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .guest-mode-banner strong {
-    font-size: 0.75rem;
-  }
-
-  .guest-mode-banner span:not(.guest-mode-badge) {
-    font-size: 0.68rem;
-  }
 
   .geo-guest-preview-note {
     padding: 0.72rem 0.85rem;

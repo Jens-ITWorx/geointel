@@ -2,21 +2,47 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 from uuid import UUID
 
+import numpy as np
+import shapely
+from geoalchemy2.elements import WKBElement
 from geoalchemy2.functions import ST_Intersects, ST_MakeEnvelope
 from geoalchemy2.shape import from_shape
 from geoalchemy2.shape import to_shape
 from pyproj import CRS, Transformer
-from shapely.geometry import box, mapping, shape
+from shapely.geometry import box, mapping
 from shapely.ops import transform as transform_geometry
 from shapely.validation import make_valid
-from sqlalchemy import Float, String, case, cast, func
+from sqlalchemy import Float, String, case, cast, func, insert
+from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
 from app.models import Dataset, VectorFeature
+from app.services.geojson_service import ParsedGeometry, geometry_of
+
+
+def time_ordered_ids(count: int) -> list[UUID]:
+    """Version 7 UUIDs: the time first, then random bits.
+
+    A random key sends every inserted row to another page of the primary key
+    index. With millions of stored features those pages are no longer in
+    memory, and each row costs a read, a write and a full page in the log.
+    Keys that start with the time land next to each other.
+    """
+
+    prefix = (time.time_ns() // 1_000_000) << 80 | 0x7 << 76 | 0b10 << 62
+    noise = os.urandom(10 * count)
+    ids = []
+    for start in range(0, 10 * count, 10):
+        bits = int.from_bytes(noise[start : start + 10], "big")
+        ids.append(UUID(int=prefix | (bits >> 62 & 0xFFF) << 64 | bits & (1 << 62) - 1))
+    return ids
 
 
 FULL_AREA_CLIPPED_OPERATOR_TOOLS = {
@@ -156,6 +182,17 @@ SELECTION_FILTER_VALUE_ALIASES: dict[tuple[str, str], tuple[str, ...]] = {
     ("main_crop_group_key", "grains_seeds_legumes"): ("granen,_zaden_en_peulvruchten",),
     ("main_crop_group_key", "horticulture"): ("groenten,_kruiden_en_sierplanten",),
 }
+
+
+@lru_cache(maxsize=32)
+def _to_wgs84_transformer(source_crs: str) -> Transformer | None:
+    """The transformer from ``source_crs`` to EPSG:4326, or None when equal."""
+
+    parsed_source_crs = CRS.from_user_input(source_crs)
+    target_crs = CRS.from_epsg(4326)
+    if parsed_source_crs.equals(target_crs):
+        return None
+    return Transformer.from_crs(parsed_source_crs, target_crs, always_xy=True)
 
 
 class VectorFeatureService:
@@ -351,7 +388,7 @@ class VectorFeatureService:
         if geometry_payload is None:
             return None
         try:
-            geometry = shape(geometry_payload)
+            geometry = geometry_of(geometry_payload)
         except Exception as exc:
             raise AppError(code="INVALID_GEOJSON", message=f"Invalid feature geometry at index {index}", status_code=400) from exc
         if geometry.is_empty:
@@ -361,7 +398,10 @@ class VectorFeatureService:
         if geometry.is_empty or not geometry.is_valid:
             raise AppError(code="INVALID_GEOMETRY", message=f"Invalid feature geometry at index {index}", status_code=400)
         geometry = VectorFeatureService._canonical_geometry(geometry, source_crs=source_crs, index=index)
+        return VectorFeatureService._row(dataset_id, feature, feature_class, from_shape(geometry, srid=4326))
 
+    @staticmethod
+    def _row(dataset_id: UUID, feature: dict[str, Any], feature_class: str | None, geometry: WKBElement) -> VectorFeature:
         properties = feature.get("properties") if isinstance(feature.get("properties"), dict) else {}
         source_feature_id = feature.get("id")
         if source_feature_id is None:
@@ -372,8 +412,85 @@ class VectorFeatureService:
             feature_class=feature_class,
             source_feature_id=str(source_feature_id) if source_feature_id is not None else None,
             properties_json=properties,
-            geometry=from_shape(geometry, srid=4326),
+            geometry=geometry,
         )
+
+    @staticmethod
+    def _feature_rows(
+        dataset_id: UUID,
+        features: list[dict[str, Any]],
+        first_index: int,
+        feature_class: str | None,
+        *,
+        source_crs: str,
+    ) -> list[VectorFeature]:
+        """Build the rows of a batch of features, as ``_feature_row`` would.
+
+        Canonical WGS84 features that are non-empty, two-dimensional, valid
+        and inside EPSG:4326 bounds need no repair or transformation; their
+        checks and WKB encoding run vectorised. Every other feature takes
+        ``_feature_row``, so repairs, transformations and errors (raised in
+        feature order) are unchanged.
+        """
+
+        count = len(features)
+        geometries, fast = VectorFeatureService._canonical_geometries(features, source_crs)
+        encoded = np.empty(count, dtype=object)
+        if fast.any():
+            encoded[fast] = shapely.to_wkb(geometries[fast])
+
+        rows: list[VectorFeature] = []
+        for position, feature in enumerate(features):
+            if fast[position]:
+                element = WKBElement(memoryview(encoded[position]), srid=4326, extended=False)
+                rows.append(VectorFeatureService._row(dataset_id, feature, feature_class, element))
+                continue
+            row = VectorFeatureService._feature_row(
+                dataset_id, feature, first_index + position, feature_class, source_crs=source_crs
+            )
+            if row is not None:
+                rows.append(row)
+        return rows
+
+    @staticmethod
+    def _canonical_geometries(features: list[Any], source_crs: str) -> tuple[np.ndarray, np.ndarray]:
+        """The geometries of a batch, and which of them already are canonical.
+
+        Canonical means parseable, non-empty, two-dimensional, valid and
+        inside EPSG:4326 bounds in a WGS84 source: such a geometry needs no
+        repair and no transformation.
+        """
+
+        geometries = np.empty(len(features), dtype=object)
+        ready = np.zeros(len(features), dtype=bool)
+        try:
+            if _to_wgs84_transformer(source_crs) is not None:
+                return geometries, ready
+        except Exception:
+            return geometries, ready
+        for position, feature in enumerate(features):
+            member = feature.get("geometry") if isinstance(feature, dict) else None
+            if member is None:
+                continue
+            try:
+                geometries[position] = geometry_of(member)
+            except Exception:
+                continue
+            ready[position] = True
+        if ready.any():
+            candidates = geometries[ready]
+            bounds = shapely.bounds(candidates)
+            ready[ready] = (
+                ~shapely.is_empty(candidates)
+                & ~shapely.has_z(candidates)
+                & shapely.is_valid(candidates)
+                & np.isfinite(bounds).all(axis=1)
+                & (bounds[:, 0] >= -180)
+                & (bounds[:, 2] <= 180)
+                & (bounds[:, 1] >= -90)
+                & (bounds[:, 3] <= 90)
+            )
+        return geometries, ready
 
     @staticmethod
     def _canonical_geometry(geometry: Any, *, source_crs: str, index: int):
@@ -387,8 +504,7 @@ class VectorFeatureService:
         # import callers therefore pass the declared source CRS; the default
         # only preserves compatibility for legacy, already-WGS84 call sites.
         try:
-            parsed_source_crs = CRS.from_user_input(source_crs)
-            target_crs = CRS.from_epsg(4326)
+            transformer = _to_wgs84_transformer(source_crs)
         except Exception as exc:
             raise AppError(
                 code="INVALID_DATASET_CRS",
@@ -396,9 +512,8 @@ class VectorFeatureService:
                 details={"source_crs": source_crs},
                 status_code=400,
             ) from exc
-        if not parsed_source_crs.equals(target_crs):
+        if transformer is not None:
             try:
-                transformer = Transformer.from_crs(parsed_source_crs, target_crs, always_xy=True)
                 geometry = transform_geometry(transformer.transform, geometry)
             except Exception as exc:
                 raise AppError(
@@ -432,26 +547,36 @@ class VectorFeatureService:
         return geometry
 
     @staticmethod
-    def canonicalize_geojson_payload(payload: dict[str, Any], *, source_crs: str) -> dict[str, Any]:
+    def canonicalize_geojson_payload(
+        payload: dict[str, Any], *, source_crs: str, keep_members: bool = False
+    ) -> dict[str, Any]:
         """Return a canonical-WGS84 feature collection without losing source attributes.
 
         Callers use this payload for validation, spatial indexing and
         map-safe consumption storage.  A non-canonical source file, when
         retained, belongs to explicit provenance evidence rather than the
         Dataset consumption path; no implicit CRS assumption is recorded.
+
+        With ``keep_members`` a geometry that already is canonical keeps the
+        member it was read from. An import uses it when the source file itself
+        is stored, so the canonical payload is never written out.
         """
         features = payload.get("features")
         if payload.get("type") != "FeatureCollection" or not isinstance(features, list):
             raise AppError(code="INVALID_GEOJSON", message="GeoJSON payload must be a FeatureCollection", status_code=400)
         canonical_features: list[dict[str, Any]] = []
+        geometries, ready = VectorFeatureService._canonical_geometries(features, source_crs)
         for index, feature in enumerate(features):
             if not isinstance(feature, dict):
                 raise AppError(code="INVALID_GEOJSON", message=f"Feature {index} must be an object", status_code=400)
             canonical_feature = dict(feature)
             geometry_payload = feature.get("geometry")
-            if geometry_payload is not None:
+            if ready[index]:
+                if not (keep_members and isinstance(geometry_payload, ParsedGeometry)):
+                    canonical_feature["geometry"] = ParsedGeometry(mapping(geometries[index]), geometries[index])
+            elif geometry_payload is not None:
                 try:
-                    geometry = shape(geometry_payload)
+                    geometry = geometry_of(geometry_payload)
                 except Exception as exc:
                     raise AppError(
                         code="INVALID_GEOJSON",
@@ -467,9 +592,8 @@ class VectorFeatureService:
                             message=f"Invalid feature geometry at index {index}",
                             status_code=400,
                         )
-                    canonical_feature["geometry"] = mapping(
-                        VectorFeatureService._canonical_geometry(geometry, source_crs=source_crs, index=index)
-                    )
+                    geometry = VectorFeatureService._canonical_geometry(geometry, source_crs=source_crs, index=index)
+                    canonical_feature["geometry"] = ParsedGeometry(mapping(geometry), geometry)
             canonical_features.append(canonical_feature)
         return {
             **{key: value for key, value in payload.items() if key not in {"crs", "features"}},
@@ -934,8 +1058,9 @@ class VectorFeatureService:
                 }
             )
 
-        metrics = [
-            VectorFeatureService._calculate_selection_metric(
+        metrics = []
+        for metric_config in metric_configs:
+            metric = VectorFeatureService._calculate_selection_metric(
                 db,
                 dataset=dataset,
                 config=metric_config,
@@ -945,8 +1070,17 @@ class VectorFeatureService:
                 full_dataset_area=selection_is_preclipped,
                 partially_covered_feature_count=count_disclosure["partially_covered_feature_count"],
             )
-            for metric_config in metric_configs
-        ]
+            if metric is None:
+                # Optional observations may not exist for every selection. Never
+                # replace the requested primary measurement with a count.
+                if not metrics:
+                    raise AppError(
+                        code="VECTOR_NO_VALID_DATA",
+                        message="Er zijn geen geldige meetwaarden voor deze selectie.",
+                        status_code=422,
+                    )
+                continue
+            metrics.append(metric)
         # The whole-feature count carries the edge disclosure; a metric that
         # already clips to the selection (area, length) does not need it.
         for computed_metric in metrics:
@@ -981,7 +1115,7 @@ class VectorFeatureService:
         feature_count: int,
         full_dataset_area: bool,
         partially_covered_feature_count: int | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         method = str(config.get("method") or "feature_count")
         unit = str(config.get("unit") or "objecten")
         warning = str(config["warning"]) if config.get("warning") else None
@@ -1044,7 +1178,13 @@ class VectorFeatureService:
                     details={"dataset_id": str(dataset.id), "method": method},
                     status_code=500,
                 )
-            numeric_value = cast(VectorFeature.properties_json.op("->>")(property_name), Float)
+            raw_value = VectorFeature.properties_json.op("->>", return_type=String)(property_name)
+            # Only cast decimal measurements. Provider placeholders and non-finite
+            # values must not abort the query or turn into a reported zero.
+            number = func.btrim(raw_value)
+            numeric_value = case(
+                (number.op("~")(r"^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$"), cast(number, Float)),
+            )
             value_expression = numeric_value
             covered_by_selection = None
             if method == "area_weighted_sum" and not full_dataset_area:
@@ -1064,12 +1204,14 @@ class VectorFeatureService:
                 "max": func.max,
             }.get(method, func.sum)
             aggregate_value = (
-                db.query(func.coalesce(aggregate_function(value_expression), 0.0))
+                db.query(aggregate_function(value_expression))
                 .filter(*metric_filter)
                 .filter(VectorFeature.properties_json.op("->>")(property_name).isnot(None))
                 .scalar()
             )
-            metric_value = float(aggregate_value or 0.0)
+            if aggregate_value is None or not math.isfinite(float(aggregate_value)):
+                return None
+            metric_value = float(aggregate_value)
             if method == "area_weighted_sum" and not full_dataset_area:
                 # The selection-edge count was already established for the
                 # feature count; a second query would ask the same question.
@@ -1110,6 +1252,40 @@ class VectorFeatureService:
             "warning": warning,
         }
 
+    BULK_INSERT_ROWS = 5000
+
+    @staticmethod
+    def _insert_rows(db, rows: list[VectorFeature]) -> None:
+        """Insert feature rows as one multi-row statement per batch.
+
+        A real session takes them through SQLAlchemy's bulk INSERT, which
+        skips per-object unit-of-work bookkeeping: for the 100,000-feature
+        acquisitions of a large selection that bookkeeping cost more than the
+        download and clipping together. The rows stay transient. Other
+        session-like objects (test doubles) receive the rows one by one.
+        """
+
+        if not rows:
+            return
+        if not isinstance(db, Session):
+            for row in rows:
+                db.add(row)
+            return
+        db.execute(
+            insert(VectorFeature),
+            [
+                {
+                    "id": row_id,
+                    "dataset_id": row.dataset_id,
+                    "feature_class": row.feature_class,
+                    "source_feature_id": row.source_feature_id,
+                    "properties_json": row.properties_json,
+                    "geometry": row.geometry,
+                }
+                for row_id, row in zip(time_ordered_ids(len(rows)), rows, strict=True)
+            ],
+        )
+
     @staticmethod
     def persist_geojson_features(
         db,
@@ -1125,20 +1301,17 @@ class VectorFeatureService:
             raise AppError(code="INVALID_GEOJSON", message="GeoJSON payload must be a FeatureCollection", status_code=400)
 
         persisted: list[VectorFeature] = []
-        for index, feature in enumerate(features):
-            if not isinstance(feature, dict):
-                raise AppError(code="INVALID_GEOJSON", message=f"Feature {index} must be an object", status_code=400)
-            row = VectorFeatureService._feature_row(
-                dataset_id,
-                feature,
-                index,
-                feature_class,
-                source_crs=source_crs,
-            )
-            if row is None:
-                continue
-            db.add(row)
-            persisted.append(row)
+        step = VectorFeatureService.BULK_INSERT_ROWS
+        for start in range(0, len(features), step):
+            batch = features[start : start + step]
+            for offset, feature in enumerate(batch):
+                if not isinstance(feature, dict):
+                    raise AppError(
+                        code="INVALID_GEOJSON", message=f"Feature {start + offset} must be an object", status_code=400
+                    )
+            rows = VectorFeatureService._feature_rows(dataset_id, batch, start, feature_class, source_crs=source_crs)
+            VectorFeatureService._insert_rows(db, rows)
+            persisted.extend(rows)
 
         if commit:
             db.flush()
@@ -1178,7 +1351,6 @@ class VectorFeatureService:
                     status_code=400,
                 )
 
-            batch: list[VectorFeature] = []
             for index, feature in enumerate(features):
                 if not isinstance(feature, dict):
                     raise AppError(
@@ -1186,34 +1358,20 @@ class VectorFeatureService:
                         message=f"Feature {index} in {path.name} must be an object",
                         status_code=400,
                     )
-                row = VectorFeatureService._feature_row(
-                    dataset_id,
-                    feature,
-                    index,
-                    feature_class,
-                    source_crs=source_crs,
+            for start in range(0, len(features), batch_size):
+                rows = VectorFeatureService._feature_rows(
+                    dataset_id, features[start : start + batch_size], start, feature_class, source_crs=source_crs
                 )
-                if row is None:
-                    continue
-                if row.source_feature_id:
-                    if row.source_feature_id in source_feature_ids:
-                        raise AppError(
-                            code="DUPLICATE_SOURCE_FEATURE",
-                            message=f"Duplicate source feature {row.source_feature_id} across regional partitions",
-                            status_code=400,
-                        )
-                    source_feature_ids.add(row.source_feature_id)
-                db.add(row)
-                batch.append(row)
-                persisted_count += 1
-                if len(batch) >= batch_size:
-                    db.flush()
-                    for persisted in batch:
-                        db.expunge(persisted)
-                    batch.clear()
-            if batch:
-                db.flush()
-                for persisted in batch:
-                    db.expunge(persisted)
+                for row in rows:
+                    if row.source_feature_id:
+                        if row.source_feature_id in source_feature_ids:
+                            raise AppError(
+                                code="DUPLICATE_SOURCE_FEATURE",
+                                message=f"Duplicate source feature {row.source_feature_id} across regional partitions",
+                                status_code=400,
+                            )
+                        source_feature_ids.add(row.source_feature_id)
+                VectorFeatureService._insert_rows(db, rows)
+                persisted_count += len(rows)
 
         return persisted_count

@@ -181,5 +181,5 @@ def test_regional_dhmv_operator_is_packaged() -> None:
     docs = (ROOT / "scripts" / "README.md").read_text(encoding="utf-8")
 
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
-    assert "COPY scripts/provision_regional_dhmv.py" in dockerfile
+    assert " scripts/provision_regional_dhmv.py \\\n" in dockerfile
     assert "provision_regional_dhmv.py" in docs

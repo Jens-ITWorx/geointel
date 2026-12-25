@@ -17,7 +17,8 @@ def test_geomap_exposes_v1_layer_controls_and_feature_inspection_contract() -> N
     assert "mapStyleReady" in geomap
     assert "map.on('load'" in geomap
     assert "if (!map || !mapStyleReady)" in geomap
-    assert "if (!map || !map.isStyleLoaded()) return" in geomap
+    assert "if (!map || !mapStyleReady) return" in geomap
+    assert "setMapStyleReady(true)" in geomap
     assert "setStyle(" not in geomap
     assert "setLayoutProperty('dataset-fill', 'visibility'" in geomap
     assert "setPaintProperty('dataset-fill', 'fill-opacity', opacity)" in geomap

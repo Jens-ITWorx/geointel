@@ -17,16 +17,22 @@ from app.services.coverage_boundary_service import (
     SCOPE_AREA_NAMES,
     CoverageBoundaryService,
 )
+from app.utils.geometry import project_selection
 from geoalchemy2.shape import from_shape, to_shape
 from pyproj import Transformer
 from shapely import to_wkb
 from shapely.geometry import MultiPolygon, Polygon, box
 from shapely.ops import transform
-from sqlalchemy import or_, text
+from sqlalchemy import and_, or_, text
 
 
 class AoiOperationService:
     MAX_PARTITIONS = 4096
+    # A retryable partition failure usually means an upstream service is
+    # unavailable. Waiting before the next attempt keeps the attempt budget
+    # from being spent within seconds against the same outage.
+    PARTITION_RETRY_BASE_SECONDS = 30
+    PARTITION_RETRY_MAX_SECONDS = 600
     NATIONAL_COVERAGE_PROJECT = NATIONAL_COVERAGE_PROJECT
     VECTOR_COVERAGE_BOUNDARY_TOLERANCE_M = 0.25
     VECTOR_LAYER_PRODUCTS = frozenset({
@@ -43,6 +49,16 @@ class AoiOperationService:
         ("wallonia", "official_vector", "spw_picc_roads"),
         ("wallonia", "official_vector", "spw_picc_buildings"),
     })
+    # A vector partition whose source content exceeds the per-request
+    # feature or byte budget is replaced by its quadrants instead of failing
+    # the selection. Density, not area, decides where that happens.
+    SPLITTABLE_FAILURE_CODES = frozenset({
+        "GRB_SELECTION_TOO_LARGE",
+        "GRB_PROVIDER_RESPONSE_TOO_LARGE",
+        "OFFICIAL_VECTOR_SELECTION_TOO_LARGE",
+        "OFFICIAL_VECTOR_PROVIDER_RESPONSE_TOO_LARGE",
+    })
+    MAX_SPLIT_DEPTH = 3
     _to_metric = Transformer.from_crs("EPSG:4326", "EPSG:31370", always_xy=True)
     _to_wgs84 = Transformer.from_crs("EPSG:31370", "EPSG:4326", always_xy=True)
 
@@ -50,7 +66,7 @@ class AoiOperationService:
     def create(db, project_id: UUID, payload: AoiOperationCreate) -> dict:
         if db.get(Project, project_id) is None:
             raise AppError(
-                code="PROJECT_NOT_FOUND", message="Project not found", status_code=404
+                code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404
             )
         if payload.coverage_zone is None:
             supported_vector_product = (payload.provider_key, payload.product_key) in AoiOperationService.VECTOR_LAYER_PRODUCTS
@@ -89,7 +105,7 @@ class AoiOperationService:
             geometry = AoiOperationService._as_multipolygon(geometry)
             if payload.publish_vector_layer:
                 AoiOperationService.validate_vector_coverage(db, geometry)
-        metric_geometry = transform(AoiOperationService._to_metric.transform, geometry)
+        metric_geometry = project_selection(AoiOperationService._to_metric.transform, geometry)
         partition_side_m = AoiOperationService._partition_side(
             payload.provider_key, payload.max_partition_side_m
         )
@@ -532,6 +548,11 @@ class AoiOperationService:
                 settings.walous_max_pixels,
                 settings.walous_analysis_resolution_m,
             ),
+            "flanders_land_cover": raster_side(
+                settings.flanders_land_cover_max_side_m,
+                settings.flanders_land_cover_max_pixels,
+                settings.flanders_land_cover_analysis_resolution_m,
+            ),
             "bathymetry_profiles": 20_000.0,
             "mdk_bathymetry": 20_000.0,
         }
@@ -557,7 +578,7 @@ class AoiOperationService:
             area = db.get(Area, payload.area_id)
             if area is None or area.project_id != project_id:
                 raise AppError(
-                    code="AREA_NOT_FOUND", message="Area not found", status_code=404
+                    code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404
                 )
             geometry = to_shape(area.geometry)
             if geometry.is_empty or not geometry.is_valid:
@@ -633,7 +654,7 @@ class AoiOperationService:
         if operation is None or operation.project_id != project_id:
             raise AppError(
                 code="AOI_OPERATION_NOT_FOUND",
-                message="AOI operation not found",
+                message="Gebiedsbewerking niet gevonden.",
                 status_code=404,
             )
         partitions = (
@@ -678,12 +699,90 @@ class AoiOperationService:
         }
 
     @staticmethod
-    def claim_next(db, project_id: UUID, operation_id: UUID, *, managed: bool = False):
+    def partition_retry_delay_seconds(attempt_count: int) -> int:
+        """Wait before attempt ``attempt_count + 1``; zero for a first attempt."""
+
+        if attempt_count <= 0:
+            return 0
+        delay = AoiOperationService.PARTITION_RETRY_BASE_SECONDS * (2 ** min(attempt_count - 1, 16))
+        return min(AoiOperationService.PARTITION_RETRY_MAX_SECONDS, delay)
+
+    @staticmethod
+    def _retry_delay_steps() -> int:
+        steps = 1
+        while (
+            AoiOperationService.partition_retry_delay_seconds(steps)
+            < AoiOperationService.PARTITION_RETRY_MAX_SECONDS
+        ):
+            steps += 1
+        return steps
+
+    @staticmethod
+    def queued_partition_due_clause(now: datetime):
+        """SQL condition: a queued partition whose retry delay has elapsed.
+
+        The delay grows with ``attempt_count`` and is measured from
+        ``updated_at``, which ``fail`` sets when it requeues a partition.
+        The condition is spelled out per attempt count so it stays portable.
+        """
+
+        model = AoiOperationPartition
+        steps = AoiOperationService._retry_delay_steps()
+        conditions = [model.attempt_count <= 0, model.updated_at.is_(None)]
+        for attempt in range(1, steps):
+            conditions.append(
+                and_(
+                    model.attempt_count == attempt,
+                    model.updated_at
+                    <= now - timedelta(seconds=AoiOperationService.partition_retry_delay_seconds(attempt)),
+                )
+            )
+        conditions.append(
+            and_(
+                model.attempt_count >= steps,
+                model.updated_at <= now - timedelta(seconds=AoiOperationService.PARTITION_RETRY_MAX_SECONDS),
+            )
+        )
+        return and_(model.status == "queued", or_(*conditions))
+
+    @staticmethod
+    def has_work_due(db, operation_id: UUID, now: datetime) -> bool:
+        """Whether a worker pass over the operation can make progress now.
+
+        True when a partition is running (to resume), a queued partition is
+        due, or no partition is pending (the parent still needs its final
+        update or publication). False only while every pending partition is
+        waiting out its retry delay.
+        """
+
+        pending = db.query(AoiOperationPartition).filter(
+            AoiOperationPartition.operation_id == operation_id,
+            AoiOperationPartition.status.in_(("queued", "running")),
+        )
+        if pending.first() is None:
+            return True
+        due = pending.filter(
+            or_(
+                AoiOperationPartition.status == "running",
+                AoiOperationService.queued_partition_due_clause(now),
+            )
+        )
+        return due.first() is not None
+
+    @staticmethod
+    def claim_next(
+        db,
+        project_id: UUID,
+        operation_id: UUID,
+        *,
+        managed: bool = False,
+        respect_retry_delay: bool = False,
+    ):
         operation = db.get(AoiOperation, operation_id)
         if operation is None or operation.project_id != project_id:
             raise AppError(
                 code="AOI_OPERATION_NOT_FOUND",
-                message="AOI operation not found",
+                message="Gebiedsbewerking niet gevonden.",
                 status_code=404,
             )
         AoiOperationService._authorize_partition_mutation(operation, managed)
@@ -692,6 +791,15 @@ class AoiOperationService:
             AoiOperationPartition.operation_id == operation_id,
             AoiOperationPartition.status.in_(statuses),
         )
+        if respect_retry_delay:
+            # The background worker waits out retry delays; an operator who
+            # asks for the next partition explicitly does not.
+            query = query.filter(
+                or_(
+                    AoiOperationPartition.status == "running",
+                    AoiOperationService.queued_partition_due_clause(datetime.now(timezone.utc)),
+                )
+            )
         if managed:
             # The managed executor holds the operation lock. An existing
             # running claim belongs to the interrupted execution it resumes.
@@ -786,6 +894,9 @@ class AoiOperationService:
                 message="Only a running managed partition can fail",
                 status_code=409,
             )
+        if AoiOperationService._split_oversized(db, operation_id, partition, message, details):
+            AoiOperationService._refresh_parent(db, operation_id)
+            return AoiOperationService.read(db, project_id, operation_id)
         partition.error_message = message
         partition.result_json = {"details": details}
         partition.status = (
@@ -793,13 +904,111 @@ class AoiOperationService:
             if retryable and partition.attempt_count < partition.max_attempts
             else "failed"
         )
-        partition.finished_at = (
-            None if partition.status == "queued" else datetime.now(timezone.utc)
-        )
+        now = datetime.now(timezone.utc)
+        partition.finished_at = None if partition.status == "queued" else now
+        # The retry delay of a requeued partition is measured from here.
+        partition.updated_at = now
         db.add(partition)
         db.commit()
         AoiOperationService._refresh_parent(db, operation_id)
         return AoiOperationService.read(db, project_id, operation_id)
+
+    @staticmethod
+    def _split_oversized(db, operation_id, partition, message: str, details: dict) -> bool:
+        """Replace an oversized vector partition by its quadrants.
+
+        The parent is retained as ``skipped`` with the failure evidence and
+        the keys of the partitions that now cover its geometry, so the union
+        of completed partitions still covers the whole selection.
+        """
+
+        operation = db.get(AoiOperation, operation_id)
+        if (
+            operation is None
+            or partition.status != "running"
+            or AoiOperationService.manages_vector_layer(operation)
+            or partition.provider_key not in {"grb", "official_vector"}
+            or (details or {}).get("code") not in AoiOperationService.SPLITTABLE_FAILURE_CODES
+        ):
+            return False
+        checkpoint = dict(partition.checkpoint_json or {})
+        depth = int(checkpoint.get("split_depth", 0))
+        if depth >= AoiOperationService.MAX_SPLIT_DEPTH:
+            return False
+        settings = get_settings()
+        minimum = settings.grb_min_side_m if partition.provider_key == "grb" else settings.official_vector_min_side_m
+        # Cut in the stored WGS84 geometry itself so the quadrants cover the
+        # parent exactly; reprojected metric edges would leave slivers.
+        geometry = to_shape(partition.geometry)
+        west, south, east, north = geometry.bounds
+        left, bottom, right, top = AoiOperationService._to_metric.transform_bounds(west, south, east, north)
+        if min(right - left, top - bottom) / 2 < minimum:
+            return False
+        middle_x, middle_y = (west + east) / 2, (south + north) / 2
+        cells = []
+        for quadrant in (
+            box(west, south, middle_x, middle_y),
+            box(middle_x, south, east, middle_y),
+            box(west, middle_y, middle_x, north),
+            box(middle_x, middle_y, east, north),
+        ):
+            clipped = geometry.intersection(quadrant)
+            polygons = [
+                part for part in getattr(clipped, "geoms", [clipped])
+                if isinstance(part, Polygon) and not part.is_empty and part.area > 0
+            ]
+            if polygons:
+                cells.append(MultiPolygon(polygons))
+        if len(cells) < 2:
+            return False
+        siblings = [
+            row for row in db.query(AoiOperationPartition)
+            .filter(AoiOperationPartition.operation_id == operation_id)
+            .all()
+            if row.operation_id == operation_id
+        ]
+        next_ordinal = max((row.ordinal for row in siblings), default=-1) + 1
+        now = datetime.now(timezone.utc)
+        child_keys = []
+        for offset, cell in enumerate(cells):
+            ordinal = next_ordinal + offset
+            wgs84 = cell
+            digest = sha256(wgs84.wkb).hexdigest()[:20]
+            key = f"{partition.provider_key}:{partition.product_key}:{ordinal:05d}:{digest}"
+            child_checkpoint = {"split_from": partition.partition_key, "split_depth": depth + 1}
+            if "request_bbox_epsg4326" in checkpoint:
+                child_checkpoint["request_bbox_epsg4326"] = AoiOperationService.vector_request_bounds(
+                    wgs84, partition.provider_key
+                )
+            db.add(
+                AoiOperationPartition(
+                    id=uuid4(),
+                    operation_id=operation_id,
+                    partition_key=key,
+                    provider_key=partition.provider_key,
+                    product_key=partition.product_key,
+                    ordinal=ordinal,
+                    status="queued",
+                    geometry=from_shape(wgs84, srid=4326),
+                    checkpoint_json=child_checkpoint,
+                    attempt_count=0,
+                    max_attempts=partition.max_attempts,
+                    created_at=now,
+                )
+            )
+            child_keys.append(key)
+        partition.status = "skipped"
+        partition.error_message = None
+        partition.result_json = {
+            "split_into": child_keys,
+            "split_reason": message,
+            "details": details,
+        }
+        partition.finished_at = now
+        partition.updated_at = now
+        db.add(partition)
+        db.commit()
+        return True
 
     @staticmethod
     def _partition_row(db, project_id, operation_id, partition_id, *, managed: bool = False):
@@ -813,7 +1022,7 @@ class AoiOperationService:
         ):
             raise AppError(
                 code="AOI_PARTITION_NOT_FOUND",
-                message="AOI partition not found",
+                message="Gebiedsdeel niet gevonden.",
                 status_code=404,
             )
         AoiOperationService._authorize_partition_mutation(operation, managed)

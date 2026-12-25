@@ -7,10 +7,20 @@ imagery, or a bundled third-party geospatial dataset.
 
 ## Project artwork
 
-The original PNG masters in `frontend/design-assets/portfolio/` and their
-optimized WebP derivatives in `frontend/public/portfolio/` are project artwork.
-The WebP files are mechanical resizes of the corresponding masters; the
-reproduction command is documented in `frontend/design-assets/README.md`.
+The original PNG masters in `frontend/design-assets/portfolio/` are project
+artwork from earlier versions of the landing page. Their WebP derivatives are
+no longer distributed with the application.
+
+The GeoIntel mark (`frontend/public/geointel-icon.svg` and the PNG sizes made
+from it, including `deploy/unraid/`) is project artwork: a geometric letter G
+on a rounded slate square, with a petrol selection point.
+
+### Landing page
+
+`frontend/public/portfolio/geointel-werkbank.webp` is a capture of the GeoIntel
+workbench with the public demo project in Geel, whose two buildings are
+synthetic. The visible basemap is © OpenStreetMap contributors; the attribution
+is part of the image.
 
 ## Product captures and generated documents
 
@@ -26,18 +36,24 @@ repository does not relicense or redistribute the underlying provider data.
 
 ### Geel Building QA captures
 
-The `geointel-demo-*.webp` images were captured from a clean local GeoIntel
-1.0.0 stack at source revision `d769835ea529f6fb826e98a9eaaeb835d4d99c7e`.
-The built-in **Demonstratiegegevens laden** action populated the sample from
-repository fixtures, including generated raster context and both geometries
-used in the saved quality comparison. The map shows the calculated coverage of the synthetic building
-layer. External basemap tiles were left blank during capture.
+The `geointel-demo-*.webp` images and the `geointel-workbench-map.png`,
+`geointel-workbench-quality.png` and `geointel-workbench-mobile.png` captures
+were renewed on 2026-12-17 from the public guest demo of the running
+workbench (revision `bb77f590`, with the quality-panel and map fixes of that
+date applied in the interface). The demo project in Geel holds two synthetic
+buildings and a saved comparison between a synthetic candidate layer and a
+synthetic reference layer. The visible basemap is © OpenStreetMap
+contributors; the attribution is part of each map image.
 
-To reproduce, start the Compose stack with an empty database, load the built-in
-demo in **Bronnen**, and open the saved comparison in **Kwaliteit**. In **Kaart**, choose
-**Volledig werkgebied**, select **Bebouwing**, and run **Analyseer selectie**.
-The captures use Chrome at 1440 × 1050 and 390 × 844 CSS pixels, with reduced
-motion. The quality image is cropped to the comparison and its measurements.
+To reproduce, open the guest demo or load the built-in demo in **Bronnen** on
+an empty stack. In **Kaart**, choose **Volledig werkgebied** (or draw a
+rectangle around both buildings), keep **Bebouwing** selected and run
+**Analyseer selectie**. In **Kwaliteit**, open **Meetwaarden bekijken** on the
+saved comparison. The captures use Chromium with reduced motion at
+1440 × 1050 (`demo-map`, `demo-sources`), 1366 × 900 (`workbench-map`,
+`workbench-quality`), 390 × 844 (`demo-mobile`) and 375 × 812
+(`workbench-mobile`) CSS pixels. The quality image is cropped to the saved
+comparison and its measurements.
 
 ## Integrity
 

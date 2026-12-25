@@ -1,4 +1,6 @@
-import { useMemo, useState } from 'react'
+import '../workspace-tools.css'
+import { formatScore } from '../../lib/formatScore'
+import { useMemo, useRef, useState } from 'react'
 import type { DatasetCreateResponse, MetricRead, QualityCheckRead } from '../../types'
 import { DetectionReviewPanel } from './DetectionReviewPanel'
 import { StatusNotice } from '../status/StatusNotice'
@@ -47,11 +49,11 @@ function qualityMetricValue(metric: MetricRead | undefined): string {
   if (!Number.isFinite(value)) {
     return String(metric.metric_value)
   }
-  return Number.isInteger(value) ? String(value) : value.toFixed(3)
+  return Number.isInteger(value) ? String(value) : formatScore(value, 3)
 }
 
 function qualityScoreValue(value: number | null | undefined): string {
-  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(3) : 'n.v.t.'
+  return typeof value === 'number' && Number.isFinite(value) ? formatScore(value, 3) : 'n.v.t.'
 }
 
 function qualityScoreInterpretation(value: number | null | undefined): string {
@@ -96,7 +98,7 @@ function evidenceLabel(item: Record<string, unknown>): string {
   const iou = item['iou']
   const pairLabel = [candidate ? `Te controleren ${candidate}` : null, reference ? `Referentie ${reference}` : null].filter(Boolean).join(' / ')
   const iouValue = Number(iou)
-  return iou === null || iou === undefined || !Number.isFinite(iouValue) ? pairLabel || JSON.stringify(item) : `${pairLabel || 'Match'} / IoU ${iouValue.toFixed(3)}`
+  return iou === null || iou === undefined || !Number.isFinite(iouValue) ? pairLabel || JSON.stringify(item) : `${pairLabel || 'Match'} / IoU ${formatScore(iouValue, 3)}`
 }
 
 function formatQualityTimestamp(value?: string | null): string {
@@ -145,6 +147,7 @@ export function QualityResultsPanel({
   const [qualityStatusFilter, setQualityStatusFilter] = useState('all')
   const [qualityTypeFilter, setQualityTypeFilter] = useState('all')
   const [qualitySearchQuery, setQualitySearchQuery] = useState('')
+  const evidenceHeading = useRef<HTMLHeadingElement>(null)
   const [selectedQualityCheckId, setSelectedQualityCheckId] = useState<string | null>(null)
   const completedChecks = qualityChecks.filter((check) => check.status === 'ok' || check.status === 'completed').length
   const latestCheck = qualityChecks[0] ?? null
@@ -193,9 +196,14 @@ export function QualityResultsPanel({
             <h2>Kwaliteitsresultaten</h2>
             <p className="muted">Bewaarde controles van kaartlagen en beeldanalyses.</p>
           </div>
-          <span className="count-pill">{qualityChecks.length} controles</span>
+          <span className="count-pill">{qualityChecks.length} {qualityChecks.length === 1 ? 'controle' : 'controles'}</span>
         </div>
 
+        {latestCheck && <aside className="workspace-guidance">
+          <strong>{qualityScoreInterpretation(latestCheck.score)}</strong>
+          <p>De score hoort bij deze controle. Een score van 0,500 betekent op zichzelf geen 50% nauwkeurigheid. Bekijk de meetmethode, referentie en afwijkingen bij de details.</p>
+          <a href="#exports">Naar downloads en rapporten</a>
+        </aside>}
         <div className="quality-summary-surface" aria-label="Samenvatting kwaliteitsresultaten">
           <div className="quality-summary-grid">
             <div>
@@ -205,7 +213,7 @@ export function QualityResultsPanel({
             <div>
               <span>Laatste score (0-1)</span>
               <strong>{qualityScoreValue(latestCheck?.score)}</strong>
-              <small>{qualityScoreInterpretation(latestCheck?.score)}</small>
+
             </div>
             <div>
               <span>Laatste status</span>
@@ -263,7 +271,7 @@ export function QualityResultsPanel({
         <details className="quality-advanced-disclosure" open>
           <summary>
             <span>Details, kaartbewijs en historiek</span>
-            <strong>{qualityChecks.length} bewaarde controles</strong>
+            <strong>{qualityChecks.length} {qualityChecks.length === 1 ? 'bewaarde controle' : 'bewaarde controles'}</strong>
           </summary>
         <div className="quality-evidence-surface" aria-label="Databronnen van de kwaliteitscontrole">
           <div className="quality-handoff-grid" aria-label="Context van de vergeleken databronnen">
@@ -290,7 +298,7 @@ export function QualityResultsPanel({
         <div className="quality-drilldown-surface" aria-label="Details van het kaartbewijs">
           <div className="panel-title-row">
             <div>
-              <h3>Bewijs van de kwaliteitscontrole</h3>
+              <h3 tabIndex={-1} ref={evidenceHeading}>Bewijs van de kwaliteitscontrole</h3>
               <p className="muted">Bekijk de bewaarde vergelijking, scores en kaartlagen voordat je resultaten deelt.</p>
             </div>
             <button
@@ -318,6 +326,7 @@ export function QualityResultsPanel({
               <div className="quality-drilldown-grid">
                 <div>
                   <span>Geselecteerde controle</span>
+                  {selectedQualityCheck.completed_at && <time dateTime={selectedQualityCheck.completed_at}>{new Date(selectedQualityCheck.completed_at).toLocaleString('nl-BE')}</time>}
                   <strong>{qualityCheckTypeLabel(selectedQualityCheck.check_type)}</strong>
                   <p>{qualityScoreInterpretation(selectedQualityCheck.score)}</p>
                 </div>
@@ -542,7 +551,7 @@ export function QualityResultsPanel({
           </div>
           <ul className="quality-check-list">
             {visibleQualityChecks.map((check) => (
-              <li className="quality-check-card" key={check.id}>
+              <li className="quality-check-card" key={check.id} data-selected={selectedQualityCheck?.id === check.id}>
                 <div className="quality-check-header">
                   <div>
                     <strong>{qualityCheckTypeLabel(check.check_type)}</strong>
@@ -560,7 +569,11 @@ export function QualityResultsPanel({
                   </span>
                 </div>
                 <div className="quality-check-actions">
-                  <button type="button" className="secondary-action" onClick={() => setSelectedQualityCheckId(check.id)}>
+                  <button type="button" className="secondary-action" aria-pressed={selectedQualityCheck?.id === check.id}
+                    onClick={() => {
+                      setSelectedQualityCheckId(check.id)
+                      evidenceHeading.current?.focus()
+                    }}>
                     Controle bekijken
                   </button>
                   <button
@@ -593,6 +606,8 @@ export function QualityResultsPanel({
                     <span>Type: {check.check_type}</span>
                   </div>
                 </details>
+                <details className="atlas-metrics">
+                  <summary>Meetwaarden bekijken ({check.metrics.length})</summary>
                 <div className="quality-metric-section">
                   <span>Gemeten kwaliteit</span>
                   <div className="quality-metric-grid">
@@ -608,15 +623,20 @@ export function QualityResultsPanel({
                     })}
                   </div>
                 </div>
-                <span className="metric-list-label">Alle meetwaarden</span>
-                <ul className="metric-list">
-                  {check.metrics.map((metric) => (
-                    <li key={metric.id}>
-                      <span>{qualityMetricLabel(metric.metric_key)}</span>
-                      <strong>{qualityMetricValue(metric)}</strong>
-                    </li>
-                  ))}
-                </ul>
+                {check.metrics.some((metric) => !CORE_METRIC_ORDER.includes(metric.metric_key)) ? (
+                  <>
+                    <span className="metric-list-label">Overige meetwaarden</span>
+                    <ul className="metric-list">
+                      {check.metrics.filter((metric) => !CORE_METRIC_ORDER.includes(metric.metric_key)).map((metric) => (
+                        <li key={metric.id}>
+                          <span>{qualityMetricLabel(metric.metric_key)}</span>
+                          <strong>{qualityMetricValue(metric)}</strong>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                ) : null}
+                </details>
               </li>
             ))}
           </ul>

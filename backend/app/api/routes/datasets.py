@@ -106,6 +106,8 @@ from app.services.mdk_bathymetry_probe_service import MdkBathymetryProbeService
 from app.services.thematic_raster_acquisition_service import ThematicRasterAcquisitionService
 from app.services.thematic_raster_analysis_service import ThematicRasterAnalysisService
 from app.services.walous_land_cover_service import WalousLandCoverService
+from app.services.flanders_land_cover_service import FlandersLandCoverService
+from app.services.selection_statistics_job_service import SelectionStatisticsJobService
 from app.utils.response import envelope
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["datasets"])
@@ -177,7 +179,7 @@ async def upload_dataset(
     if area_id is not None:
         area = db.get(Area, area_id)
         if not area:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         if area.project_id != project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
 
@@ -225,7 +227,7 @@ def acquire_bounded_orthophoto(
 )
 def list_orthophoto_products(project_id: UUID, db: Session = Depends(get_db)):
     if not db.get(Project, project_id):
-        raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+        raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
     items = OrthophotoAcquisitionService.list_products()
     return envelope({"items": items, "total": len(items)})
 
@@ -252,7 +254,7 @@ def acquire_bounded_dhmv(
 )
 def list_dhmv_products(project_id: UUID, db: Session = Depends(get_db)):
     if not db.get(Project, project_id):
-        raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+        raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
     items = DhmvAcquisitionService.list_products()
     return envelope({"items": items, "total": len(items)})
 
@@ -279,7 +281,7 @@ def acquire_bounded_spw_terrain(
 )
 def list_spw_terrain_products(project_id: UUID, db: Session = Depends(get_db)):
     if not db.get(Project, project_id):
-        raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+        raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
     items = SpwTerrainService.list_products()
     return envelope({"items": items, "total": len(items)})
 
@@ -305,7 +307,7 @@ def acquire_bounded_brussels_terrain(
 )
 def list_brussels_terrain_products(project_id: UUID, db: Session = Depends(get_db)):
     if not db.get(Project, project_id):
-        raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+        raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
     items = BrusselsTerrainService.list_products()
     return envelope({"items": items, "total": len(items)})
 
@@ -332,7 +334,7 @@ def acquire_bounded_grb(
 )
 def list_grb_products(project_id: UUID, db: Session = Depends(get_db)):
     if not db.get(Project, project_id):
-        raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+        raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
     items = GrbAcquisitionService.list_products()
     return envelope({"items": items, "total": len(items)})
 
@@ -359,7 +361,7 @@ def acquire_bounded_official_vector(
 )
 def list_official_vector_products(project_id: UUID, db: Session = Depends(get_db)):
     if not db.get(Project, project_id):
-        raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+        raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
     items = OfficialVectorAcquisitionService.list_products()
     return envelope({"items": items, "total": len(items)})
 
@@ -386,7 +388,7 @@ def acquire_bounded_flood_hazard(
 )
 def list_flood_hazard_products(project_id: UUID, db: Session = Depends(get_db)):
     if not db.get(Project, project_id):
-        raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+        raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
     items = FloodHazardAcquisitionService.list_products()
     return envelope({"items": items, "total": len(items)})
 
@@ -397,7 +399,7 @@ def list_flood_hazard_products(project_id: UUID, db: Session = Depends(get_db)):
 )
 def list_bathymetry_sources(project_id: UUID, db: Session = Depends(get_db)):
     if not db.get(Project, project_id):
-        raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+        raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
     items = BathymetryProfileAcquisitionService.list_sources()
     return envelope({"items": items, "total": len(items)})
 
@@ -408,7 +410,7 @@ def list_bathymetry_sources(project_id: UUID, db: Session = Depends(get_db)):
 )
 def probe_mdk_bathymetry_readiness(project_id: UUID, db: Session = Depends(get_db)):
     if not db.get(Project, project_id):
-        raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+        raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
     return envelope(MdkBathymetryProbeService.probe())
 
 
@@ -496,7 +498,7 @@ def select_bathymetry_profile_partitions(
     if payload.area_id is not None:
         selection_area = db.get(Area, payload.area_id)
         if selection_area is None or selection_area.project_id != project_id:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         selection_geometry, _covers_full_area = VectorFeatureService.constrain_bbox_to_area(
             payload.bbox.model_dump(),
             selection_area.geometry,
@@ -541,7 +543,7 @@ def acquire_bounded_thematic_raster(
 )
 def list_thematic_raster_products(project_id: UUID, db: Session = Depends(get_db)):
     if not db.get(Project, project_id):
-        raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+        raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
     items = ThematicRasterAcquisitionService.list_products()
     return envelope({"items": items, "total": len(items)})
 
@@ -568,8 +570,35 @@ def acquire_bounded_walous_land_cover(
 )
 def list_walous_products(project_id: UUID, db: Session = Depends(get_db)):
     if not db.get(Project, project_id):
-        raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+        raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
     items = WalousLandCoverService.list_products()
+    return envelope({"items": items, "total": len(items)})
+
+
+@router.post("/datasets/flanders-land-cover/acquire", response_model=Envelope[JobRead])
+def acquire_bounded_flanders_land_cover(
+    project_id: UUID,
+    payload: ThematicRasterAcquireRequest,
+    db: Session = Depends(get_db),
+):
+    job = JobService.run_sync_job(
+        db=db,
+        project_id=project_id,
+        job_type="raster.flanders_land_cover.acquire",
+        parameters=payload.model_dump(mode="json"),
+        operation=lambda: FlandersLandCoverService.acquire(db, project_id, payload),
+    )
+    return envelope(job)
+
+
+@router.get(
+    "/datasets/flanders-land-cover/products",
+    response_model=Envelope[ItemList[ThematicRasterProductRead]],
+)
+def list_flanders_land_cover_products(project_id: UUID, db: Session = Depends(get_db)):
+    if not db.get(Project, project_id):
+        raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
+    items = FlandersLandCoverService.list_products()
     return envelope({"items": items, "total": len(items)})
 
 
@@ -636,7 +665,7 @@ def get_dataset(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     return envelope(DatasetCreateResponse.model_validate(dataset).model_dump())
 
 
@@ -652,7 +681,7 @@ def update_dataset_temporal_metadata(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     updated = DatasetService.update_temporal_metadata(db, dataset_id, payload)
     return envelope(updated.model_dump())
 
@@ -668,7 +697,7 @@ def list_dataset_versions(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     versions = DatasetService.list_versions(db, dataset_id)
     return envelope({"items": [item.model_dump() for item in versions], "total": len(versions)})
 
@@ -684,7 +713,7 @@ def refresh_dataset_metadata(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     refreshed = DatasetService.refresh_metadata(db, dataset_id)
     return envelope(refreshed.model_dump())
 
@@ -700,7 +729,7 @@ def inspect_vector_dataset(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     return envelope(VectorOperationsService.inspect(db, dataset_id).model_dump())
 
 
@@ -715,7 +744,7 @@ def vector_bbox(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     payload = VectorOperationsService.bbox(db, dataset_id)
     return envelope(VectorBBoxResponse(**payload).model_dump())
 
@@ -731,7 +760,7 @@ def vector_stats(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     return envelope(VectorOperationsService.stats(db, dataset_id))
 
 
@@ -747,14 +776,14 @@ def select_vector_features(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     if dataset.dataset_type not in {"vector", "geojson"}:
         raise AppError(code="DATASET_NOT_VECTOR", message="Area selection requires a vector dataset", status_code=400)
     selection_area = None
     if payload.area_id is not None:
         selection_area = db.get(Area, payload.area_id)
         if selection_area is None or selection_area.project_id != project_id:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
 
     selection_kwargs = {
         "dataset_id": dataset_id,
@@ -811,7 +840,7 @@ def derive_vector_selection_dataset(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     if dataset.dataset_type not in {"vector", "geojson"}:
         raise AppError(code="DATASET_NOT_VECTOR", message="Area selection requires a vector dataset", status_code=400)
     selection_geometry = None
@@ -819,7 +848,7 @@ def derive_vector_selection_dataset(
     if payload.area_id is not None:
         selection_area = db.get(Area, payload.area_id)
         if selection_area is None or selection_area.project_id != project_id:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         selection_geometry, _covers_full_area = VectorFeatureService.constrain_bbox_to_area(
             payload.bbox.model_dump(),
             selection_area.geometry,
@@ -850,7 +879,7 @@ def clip_vector_dataset(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     job = _run_job_sync(
         db=db,
         project_id=project_id,
@@ -880,7 +909,7 @@ def buffer_vector_dataset(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     job = _run_job_sync(
         db=db,
         project_id=project_id,
@@ -911,7 +940,7 @@ def intersect_vector_dataset(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     job = _run_job_sync(
         db=db,
         project_id=project_id,
@@ -939,7 +968,7 @@ def vector_dataset_summary(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     return envelope(DatasetService.vector_summary(db, dataset_id))
 
 
@@ -954,7 +983,7 @@ def raster_dataset_inspect(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     payload = RasterOperationsService.inspect(db, dataset_id)
     return envelope(payload)
 
@@ -970,7 +999,7 @@ def raster_preview_readiness(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     return envelope(RasterOperationsService.preview(db, dataset_id))
 
 
@@ -1011,6 +1040,21 @@ def partitioned_raster_terrain_selection(
     db: Session = Depends(get_db),
 ):
     return envelope(TerrainAnalysisService.analyze_partitions(db, project_id, payload))
+
+
+@router.post(
+    "/datasets/raster/terrain/select/jobs",
+    status_code=202,
+    response_model=Envelope[JobRead],
+)
+def queue_partitioned_raster_terrain_selection(
+    project_id: UUID,
+    payload: TerrainPartitionSelectionRequest,
+    db: Session = Depends(get_db),
+):
+    """Queue the partitioned terrain statistics; poll the job for the result."""
+
+    return envelope(SelectionStatisticsJobService.enqueue(db, project_id, "terrain", payload).model_dump())
 
 
 @router.get("/datasets/{dataset_id}/raster/terrain/image")
@@ -1079,6 +1123,21 @@ def partitioned_raster_flood_hazard_selection(
     return envelope(FloodHazardAnalysisService.analyze_partitions(db, project_id, payload))
 
 
+@router.post(
+    "/datasets/raster/flood-hazard/select/jobs",
+    status_code=202,
+    response_model=Envelope[JobRead],
+)
+def queue_partitioned_raster_flood_hazard_selection(
+    project_id: UUID,
+    payload: FloodHazardPartitionSelectionRequest,
+    db: Session = Depends(get_db),
+):
+    """Queue the partitioned flood-hazard statistics; poll the job for the result."""
+
+    return envelope(SelectionStatisticsJobService.enqueue(db, project_id, "flood_hazard", payload).model_dump())
+
+
 @router.get("/datasets/{dataset_id}/raster/flood-hazard/image")
 def raster_flood_hazard_image(
     project_id: UUID,
@@ -1133,6 +1192,33 @@ def raster_walous_selection(
     return envelope(WalousLandCoverService.analyze(db, project_id, dataset_id, payload))
 
 
+@router.post(
+    "/datasets/{dataset_id}/raster/flanders-land-cover/select",
+    response_model=Envelope[ThematicRasterSelectionResponse],
+)
+def raster_flanders_land_cover_selection(
+    project_id: UUID,
+    dataset_id: UUID,
+    payload: ThematicRasterSelectionRequest,
+    db: Session = Depends(get_db),
+):
+    return envelope(FlandersLandCoverService.analyze(db, project_id, dataset_id, payload))
+
+
+@router.get("/datasets/{dataset_id}/raster/flanders-land-cover/image")
+def raster_flanders_land_cover_image(
+    project_id: UUID,
+    dataset_id: UUID,
+    db: Session = Depends(get_db),
+):
+    content = FlandersLandCoverService.render_png(db, project_id, dataset_id)
+    return Response(
+        content=content,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
 @router.get("/datasets/{dataset_id}/raster/walous/image")
 def raster_walous_image(
     project_id: UUID,
@@ -1158,7 +1244,7 @@ def raster_stats(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     payload = RasterOperationsService.stats(db, dataset_id)
     return envelope(RasterStatsResponse(**payload).model_dump())
 
@@ -1176,7 +1262,7 @@ def raster_reproject_dataset(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     job = _run_job_sync(
         db=db,
         project_id=project_id,
@@ -1207,7 +1293,7 @@ def raster_clip_dataset(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     job = _run_job_sync(
         db=db,
         project_id=project_id,
@@ -1233,7 +1319,7 @@ def raster_tile_dataset(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     principal = getattr(request.state, "auth_principal", None)
     guest_max_tiles = get_settings().yolo_max_tiles if getattr(principal, "role", None) == "guest" else None
     job = _run_job_sync(
@@ -1267,7 +1353,7 @@ def raster_ndvi_dataset(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     job = _run_job_sync(
         db=db,
         project_id=project_id,
@@ -1298,7 +1384,7 @@ def raster_ndwi_dataset(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     job = _run_job_sync(
         db=db,
         project_id=project_id,
@@ -1329,7 +1415,7 @@ def raster_ndbi_dataset(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     job = _run_job_sync(
         db=db,
         project_id=project_id,
@@ -1358,7 +1444,7 @@ def raster_dataset_metadata(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     return envelope(RasterOperationsService.metadata(db, dataset_id))
 
 
@@ -1373,5 +1459,5 @@ def dataset_content(
 ):
     dataset = DatasetService.get_dataset(db, dataset_id)
     if dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+        raise HTTPException(status_code=404, detail="Dataset niet gevonden.")
     return envelope(DatasetService.get_dataset_geojson(db, dataset_id))

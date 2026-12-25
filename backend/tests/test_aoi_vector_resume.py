@@ -718,3 +718,114 @@ def test_scoped_picc_building_clips_storage_polygon_and_retains_metric_footprint
     assert captured["source_metadata"]["geometry_clipped_to_area"] is False
     assert captured["source_metadata"]["source_version_basis"] == "configured_adapter_reference"
     assert captured["provenance_metadata"]["observed_at_basis"] == "acquisition_timestamp"
+
+
+@pytest.mark.parametrize(("provider", "product", "zone", "code"), [
+    ("grb", "buildings", "flanders", "GRB_SELECTION_TOO_LARGE"),
+    ("official_vector", "spw_picc_buildings", "wallonia", "OFFICIAL_VECTOR_PROVIDER_RESPONSE_TOO_LARGE"),
+])
+def test_oversized_vector_partition_is_replaced_by_covering_quadrants(monkeypatch, provider, product, zone, code):
+    from geoalchemy2.shape import to_shape
+    from shapely.ops import unary_union
+
+    db = CrossJurisdictionSession()
+    monkeypatch.setattr(AoiOperationService, "_reusable_operation", lambda *_args: None)
+    bbox = {"min_x": 4.85, "min_y": 50.63, "max_x": 5.25, "max_y": 50.99}
+    planned = AoiOperationService.create(db, db.project_id, AoiOperationCreate(
+        bbox=bbox, operation_type="acquire", provider_key=provider, product_key=product,
+        coverage_zone=zone, parameters_json={"force_refresh": False},
+    ))
+    operation = db.get(AoiOperation, planned["id"])
+    tiles = [row for row in db.rows if isinstance(row, AoiOperationPartition)]
+    parent = tiles[0]
+    parent_geometry = to_shape(parent.geometry)
+    planned_count = len(tiles)
+
+    def fail_running(partition):
+        partition.status = "running"
+        partition.attempt_count += 1
+        return AoiOperationService.fail(
+            db, db.project_id, operation.id, partition.id, "too large", False,
+            {"code": code, "details": {}}, managed=True,
+        )
+
+    progress = fail_running(parent)
+
+    children = [row for row in db.rows if isinstance(row, AoiOperationPartition) and row not in tiles]
+    assert parent.status == "skipped"
+    assert parent.result_json["split_into"] == [child.partition_key for child in children]
+    assert parent.result_json["details"]["code"] == code
+    assert 2 <= len(children) <= 4
+    assert [child.ordinal for child in children] == list(range(planned_count, planned_count + len(children)))
+    union = unary_union([to_shape(child.geometry) for child in children])
+    assert union.symmetric_difference(parent_geometry).area < 1e-12
+    for child in children:
+        assert child.status == "queued" and child.attempt_count == 0
+        assert child.checkpoint_json["split_from"] == parent.partition_key
+        assert child.checkpoint_json["split_depth"] == 1
+        assert box(*child.checkpoint_json["request_bbox_epsg4326"]).covers(to_shape(child.geometry))
+    assert progress["status"] in {"queued", "running"}
+    assert progress["partition_counts"].get("failed", 0) == 0
+
+    # The split is bounded: a partition at the maximum depth fails as before.
+    leaf = children[0]
+    leaf.checkpoint_json = {**leaf.checkpoint_json, "split_depth": AoiOperationService.MAX_SPLIT_DEPTH}
+    fail_running(leaf)
+    assert leaf.status == "failed"
+    assert len([row for row in db.rows if isinstance(row, AoiOperationPartition)]) == planned_count + len(children)
+
+
+def test_unrelated_and_publication_failures_are_not_split(monkeypatch):
+    db = CrossJurisdictionSession()
+    monkeypatch.setattr(AoiOperationService, "_reusable_operation", lambda *_args: None)
+    planned = AoiOperationService.create(db, db.project_id, AoiOperationCreate(
+        bbox={"min_x": 4.85, "min_y": 50.63, "max_x": 5.25, "max_y": 50.99},
+        operation_type="acquire", provider_key="grb", product_key="buildings",
+        coverage_zone="flanders", parameters_json={"force_refresh": False},
+    ))
+    tiles = [row for row in db.rows if isinstance(row, AoiOperationPartition)]
+    tiles[0].status = "running"
+    AoiOperationService.fail(
+        db, db.project_id, planned["id"], tiles[0].id, "down", False,
+        {"code": "GRB_PROVIDER_UNAVAILABLE", "details": {}}, managed=True,
+    )
+    assert tiles[0].status == "failed"
+
+    operation = db.get(AoiOperation, planned["id"])
+    operation.plan_json = {**operation.plan_json, "publish_vector_layer": True}
+    tiles[1].status = "running"
+    AoiOperationService.fail(
+        db, db.project_id, planned["id"], tiles[1].id, "too large", False,
+        {"code": "GRB_SELECTION_TOO_LARGE", "details": {}}, managed=True,
+    )
+    assert tiles[1].status == "failed"
+    assert len([row for row in db.rows if isinstance(row, AoiOperationPartition)]) == len(tiles)
+
+
+def test_replayed_acquisition_retries_unexpected_partition_error(monkeypatch, caplog):
+    from app.services.aoi_operation_executor import AoiOperationExecutor
+
+    db = CrossJurisdictionSession()
+    monkeypatch.setattr(AoiOperationService, "_reusable_operation", lambda *_args: None)
+    planned = AoiOperationService.create(db, db.project_id, AoiOperationCreate(
+        bbox={"min_x": 4.65, "min_y": 50.35, "max_x": 5.07, "max_y": 50.62},
+        operation_type="acquire", provider_key="official_vector", product_key="spw_cnsw",
+        coverage_zone="wallonia", parameters_json={"force_refresh": False},
+    ))
+    operation = db.get(AoiOperation, planned["id"])
+    assert AoiOperationService.replays_acquisition(operation)
+    assert not AoiOperationService.manages_vector_layer(operation)
+
+    def unexpected(*_args):
+        raise RuntimeError("transient parser failure")
+
+    monkeypatch.setattr(AoiOperationExecutor, "_dispatch", unexpected)
+    result = AoiOperationExecutor._execute_managed(db, db.project_id, operation.id)
+
+    partition = next(
+        row for row in db.rows if isinstance(row, AoiOperationPartition) and row.attempt_count == 1
+    )
+    assert partition.status == "queued"
+    assert partition.attempt_count < partition.max_attempts
+    assert result["status"] in {"queued", "running"}
+    assert "transient parser failure" not in repr(result)

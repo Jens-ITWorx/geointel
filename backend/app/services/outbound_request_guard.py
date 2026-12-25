@@ -13,16 +13,106 @@ leaves the configured origin fails closed instead.
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import socket
+import threading
+import time
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
-from urllib.request import HTTPRedirectHandler, build_opener
+from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, build_opener
 
 from app.core.errors import AppError
 
 ALLOWED_SCHEMES = {"http", "https"}
+
+# Resolved addresses are kept for a few minutes. A paged acquisition makes
+# hundreds of requests to one host, and each used to resolve it twice (once
+# here, once to connect); an upstream resolver that stalls for seconds under
+# parallel load then dominated the acquisition time.
+RESOLUTION_TTL_SECONDS = 300.0
+_resolution_cache: dict[str, tuple[float, list[tuple[Any, ...]]]] = {}
+_resolution_lock = threading.Lock()
+
+
+def clear_resolution_cache() -> None:
+    with _resolution_lock:
+        _resolution_cache.clear()
+
+
+def _resolve(host: str) -> list[tuple[Any, ...]]:
+    """``getaddrinfo`` stream results for a host, cached for a short time."""
+
+    key = host.casefold()
+    now = time.monotonic()
+    with _resolution_lock:
+        cached = _resolution_cache.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+    infos = [
+        info
+        for info in socket.getaddrinfo(host, None, 0, socket.SOCK_STREAM)
+        if info[0] in (socket.AF_INET, socket.AF_INET6)
+    ]
+    if infos:
+        with _resolution_lock:
+            _resolution_cache[key] = (now + RESOLUTION_TTL_SECONDS, infos)
+    return infos
+
+
+def _pinned_create_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None, **_kwargs):  # noqa: ANN001, ANN202
+    """Connect to the addresses the guard checked, not to a fresh resolution.
+
+    A host name is resolved through the same cache that
+    ``assert_public_http_url`` validated, so the connection cannot reach an
+    address that resolution did not pass (and needs no second lookup).
+    """
+
+    host, port = address
+    literal = str(host).strip("[]")
+    if _looks_like_ip(literal):
+        return socket.create_connection((literal, port), timeout, source_address)
+    error: OSError | None = None
+    for family, socktype, proto, _canonname, sockaddr in _resolve(host):
+        if not _is_public_address(str(sockaddr[0])):
+            continue
+        sock = None
+        try:
+            sock = socket.socket(family, socktype, proto)
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect((sockaddr[0], port, *sockaddr[2:]))
+            return sock
+        except OSError as exc:
+            error = exc
+            if sock is not None:
+                sock.close()
+    raise error or OSError(f"No public address to connect to for {host}")
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._create_connection = _pinned_create_connection
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._create_connection = _pinned_create_connection
+
+
+class _PinnedHTTPHandler(HTTPHandler):
+    def http_open(self, req):  # noqa: ANN001, ANN201, D102
+        return self.do_open(_PinnedHTTPConnection, req)
+
+
+class _PinnedHTTPSHandler(HTTPSHandler):
+    def https_open(self, req):  # noqa: ANN001, ANN201, D102
+        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
 
 
 class _RejectRedirects(HTTPRedirectHandler):
@@ -53,13 +143,13 @@ class _ValidatedRedirects(HTTPRedirectHandler):
 def no_redirect_opener():
     """An opener that will not follow a redirect anywhere."""
 
-    return build_opener(_RejectRedirects())
+    return build_opener(_RejectRedirects(), _PinnedHTTPHandler(), _PinnedHTTPSHandler())
 
 
 def validated_redirect_opener(expected_url: str):
     """An opener that validates each redirect before following it."""
 
-    return build_opener(_ValidatedRedirects(expected_url))
+    return build_opener(_ValidatedRedirects(expected_url), _PinnedHTTPHandler(), _PinnedHTTPSHandler())
 
 
 def _reject(code: str, message: str, **details: Any) -> AppError:
@@ -70,7 +160,7 @@ def _resolved_addresses(host: str) -> list[str]:
     """Every address the host resolves to, so a DNS name cannot hide a private one."""
 
     try:
-        infos = socket.getaddrinfo(host, None)
+        infos = _resolve(host)
     except OSError:
         # Resolution failure is not the guard's problem: the request itself will
         # fail with a clear provider error a moment later.

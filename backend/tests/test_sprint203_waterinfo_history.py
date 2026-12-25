@@ -131,7 +131,7 @@ def test_waterinfo_operator_is_packaged_and_readiness_checked() -> None:
     vector_service = (ROOT / "backend" / "app" / "services" / "vector_feature_service.py").read_text(encoding="utf-8")
 
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
-    assert "COPY scripts/provision_waterinfo_station_history.py" in dockerfile
+    assert " scripts/provision_waterinfo_station_history.py \\\n" in dockerfile
     assert '"provision_waterinfo_station_history.py"' in vector_service
     assert '"sum", "mean", "area_weighted_sum"' in vector_service
     assert '"status": "no_stations_in_area"' in (ROOT / "scripts" / "provision_waterinfo_station_history.py").read_text(encoding="utf-8")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
@@ -83,6 +84,14 @@ class JsonResponse:
 
     def read(self, size=-1):
         return self.content if size < 0 else self.content[:size]
+
+
+class HitsResponse(JsonResponse):
+    def __init__(self, count: int):
+        self.content = (
+            '<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs/2.0" '
+            f'numberMatched="{count}" numberReturned="0"/>'
+        ).encode()
 
 
 def request(product_key: str, *, area_id=None) -> OfficialVectorAcquireRequest:
@@ -215,12 +224,17 @@ def test_bwk_wfs_pagination_clips_geometry_and_preserves_semantics() -> None:
         calls.append(raw_request.full_url)
         query = parse_qs(urlparse(raw_request.full_url).query)
         assert query["typeNames"] == ["BWK:Bwkhab"]
+        # An approximate bbox and pages by offset lose objects at this service.
+        assert "startIndex" not in query and "bbox" not in query
+        assert query["cql_filter"][0].startswith("INTERSECTS(SHAPE,POLYGON((")
+        if query.get("resultType") == ["hits"]:
+            return HitsResponse(1)
         assert query["sortBy"] == ["UIDN"]
         feature = polygon_feature(
             "Bwkhab.1",
             properties={"UIDN": 42, "EVAL": "z", "HAB1": "2310", "PHAB1": 60},
         )
-        if query.get("startIndex") == ["1"]:
+        if "UIDN > 42" in query["cql_filter"][0]:
             return JsonResponse({
                 "type": "FeatureCollection",
                 "numberReturned": 0,
@@ -241,12 +255,81 @@ def test_bwk_wfs_pagination_clips_geometry_and_preserves_semantics() -> None:
         opener,
     )
 
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert transfer["reference_truncated"] is False
     assert features[0]["id"] == "BWK:Bwkhab:42"
     assert features[0]["properties"]["bwk_evaluation_code"] == "z"
     assert features[0]["properties"]["natura2000_share_percent"] == 60
     assert features[0]["properties"]["geometry_clipped_to_selection"] is True
+
+
+def bwk_service(count: int, lose: set[int] = frozenset()):
+    """A BWK service with UIDN 1..count that loses some objects from its pages."""
+
+    calls: list[dict[str, list[str]]] = []
+
+    def opener(raw_request, timeout):
+        del timeout
+        query = parse_qs(urlparse(raw_request.full_url).query)
+        calls.append(query)
+        after = re.search(r"UIDN > (\d+)", query["cql_filter"][0])
+        up_to = re.search(r"UIDN <= (\d+)", query["cql_filter"][0])
+        found = range(int(after[1]) + 1 if after else 1, (int(up_to[1]) if up_to else count) + 1)
+        if query.get("resultType") == ["hits"]:
+            return HitsResponse(min(len(found), 10_000))
+        page = [uidn for uidn in found if uidn not in lose][: int(query["count"][0])]
+        return JsonResponse({
+            "type": "FeatureCollection",
+            "totalFeatures": "unknown",
+            "numberReturned": len(page),
+            "features": [polygon_feature(f"Bwkhab.{uidn}", properties={"UIDN": uidn, "EVAL": "z"}) for uidn in page],
+        })
+
+    return opener, calls
+
+
+def fetch_bwk(opener, page_size: int):
+    from shapely.ops import transform
+    from app.services.official_vector_acquisition_service import _TO_LAMBERT72
+
+    scope = Polygon([(5.15, 51.18), (5.17, 51.18), (5.17, 51.20), (5.15, 51.20), (5.15, 51.18)])
+    return OfficialVectorAcquisitionService._fetch_features(
+        OfficialVectorAcquisitionService._product("bwk_natura2000_2025"),
+        scope,
+        transform(_TO_LAMBERT72.transform, scope),
+        "bounded_selection",
+        Settings(_env_file=None, OFFICIAL_VECTOR_PAGE_SIZE=page_size),
+        opener,
+    )
+
+
+def test_bwk_reads_every_object_and_checks_the_count_per_block() -> None:
+    opener, calls = bwk_service(25)
+    features, transfer = fetch_bwk(opener, 10)
+    assert [feature["id"] for feature in features] == [f"BWK:Bwkhab:{uidn}" for uidn in range(1, 26)]
+    assert transfer["candidate_feature_count"] == 25
+    assert len(calls) == 4
+
+    # The service counts no further than 10,000.
+    assert OfficialVectorAcquisitionService._nature_count_ranges([(1000, 1000 * page) for page in range(1, 13)], 1000) == [
+        (None, 9000, 9000), (9000, None, 3000),
+    ]
+
+
+@pytest.mark.parametrize("lost", [7, 25])
+def test_bwk_refuses_an_incomplete_answer(lost: int) -> None:
+    opener, _ = bwk_service(25, lose={lost})
+    with pytest.raises(AppError) as error:
+        fetch_bwk(opener, 10)
+    assert error.value.code == "OFFICIAL_VECTOR_PROVIDER_INCOMPLETE_RESPONSE"
+    assert error.value.details == {"received": 24, "expected": 25}
+
+
+def test_bwk_proves_an_empty_selection_with_a_count() -> None:
+    opener, _ = bwk_service(0)
+    features, transfer = fetch_bwk(opener, 10)
+    assert features == []
+    assert transfer["empty_evidence_kind"] == "wfs_hits"
 
 
 def test_bwk_rejects_a_non_https_configured_endpoint_before_network_access() -> None:
@@ -338,8 +421,10 @@ def test_nature_acquisition_persists_only_through_dataset_service(monkeypatch) -
     })
     captured = {}
 
-    def opener(_request, timeout):
+    def opener(raw_request, timeout):
         del timeout
+        if "resultType=hits" in raw_request.full_url:
+            return HitsResponse(1)
         return JsonResponse({
             "type": "FeatureCollection",
             "features": [polygon_feature(

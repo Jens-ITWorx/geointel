@@ -361,5 +361,5 @@ def test_operator_preflight_is_read_only_packaged_and_readiness_checked() -> Non
     assert "GetCoverage" not in script
     assert "/datasets/upload" not in script
     assert "INSERT INTO" not in script
-    assert "COPY scripts/orthophoto_release_preflight.py" in dockerfile
+    assert " scripts/orthophoto_release_preflight.py \\\n" in dockerfile
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness

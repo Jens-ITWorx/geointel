@@ -18,6 +18,7 @@ from app.schemas.health import (
     SystemCapabilitiesEnvelope,
 )
 from app.services.model_registry_service import ModelRegistryService
+from app.services.worker_supervision import worker_readiness
 
 router = APIRouter()
 
@@ -84,6 +85,7 @@ def _readiness_payload() -> HealthResponse:
     settings = get_settings()
     checks = _database_checks()
     checks["storage"] = _storage_check(settings.storage_root)
+    checks["workers"] = worker_readiness()
     ready = all(
         value == "ok" or value.startswith("ok:")
         for value in checks.values()

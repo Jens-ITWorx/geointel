@@ -11,7 +11,6 @@ from uuid import UUID
 from geoalchemy2.shape import to_shape
 from pyproj import Transformer
 from shapely.geometry import box, mapping
-from shapely.ops import transform as shapely_transform
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
@@ -22,6 +21,7 @@ from app.schemas.spw_terrain import (
     SpwTerrainProductRead,
 )
 from app.services.dataset_service import DatasetService
+from app.utils.geometry import project_selection
 
 
 class SpwTerrainService:
@@ -102,7 +102,7 @@ class SpwTerrainService:
     def _scope_geometry(db, project_id: UUID, payload: SpwTerrainAcquireRequest):
         if not db.get(Project, project_id):
             raise AppError(
-                code="PROJECT_NOT_FOUND", message="Project not found", status_code=404
+                code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404
             )
         if payload.product_key.strip().lower() != SpwTerrainService.PRODUCT_KEY:
             raise AppError(
@@ -139,7 +139,7 @@ class SpwTerrainService:
         area = db.get(Area, payload.area_id)
         if area is None or area.project_id != project_id:
             raise AppError(
-                code="AREA_NOT_FOUND", message="Area not found", status_code=404
+                code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404
             )
         selection = selection.intersection(to_shape(area.geometry))
         if selection.is_empty or selection.area <= 0:
@@ -169,7 +169,7 @@ class SpwTerrainService:
                 status_code=503,
             ) from exc
 
-        scope_metric = shapely_transform(
+        scope_metric = project_selection(
             Transformer.from_crs(
                 "EPSG:4326", SpwTerrainService.SOURCE_CRS, always_xy=True
             ).transform,

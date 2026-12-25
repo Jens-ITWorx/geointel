@@ -361,7 +361,7 @@ def test_cleanup_commands_require_backup_confirmation_and_read_only_mount() -> N
         "restore_storage_quarantine.py",
         "release_backup_snapshot.py",
     ):
-        assert f"COPY scripts/{name}" in dockerfile
+        assert f" scripts/{name} \\\n" in dockerfile
         assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "bash -n scripts/run_rc10_data_operations_audit.sh" in readiness
     assert "--apply" not in live_audit

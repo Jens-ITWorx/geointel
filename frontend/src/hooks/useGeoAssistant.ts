@@ -165,7 +165,7 @@ export function useGeoAssistant({ selectedProjectId, selectedAreaId, selectionBb
       const history = messages.slice(-6).map(({ role, content }) => ({ role, content }))
       const result = await assistantApi.query(selectedProjectId, {
         question: trimmed,
-        model: selectedModel,
+        model: selectedModelChoice === 'automatic' && selectedModel === 'local.text@1' ? null : selectedModel,
         bbox: selectionBbox,
         area_id: selectedAreaId,
         history,

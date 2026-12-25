@@ -1,7 +1,5 @@
 import { useState } from 'react'
-import { BadgeCheck, Database, Download, MapPinned, ScanSearch } from 'lucide-react'
 import '../../styles/landing-project-story.css'
-import { useDeferredBackground } from '../../hooks/useDeferredBackground'
 
 const stages = [
   {
@@ -9,78 +7,75 @@ const stages = [
     number: '01',
     label: 'Selecteer',
     title: 'Teken één ruimtelijke vraag',
-    description: 'Een officiële grens of vrije AOI wordt de vaste context voor elke volgende stap.',
-    metric: '2,14 km²',
-    metricLabel: 'geselecteerd',
-    icon: MapPinned,
+    description: 'Een rechthoek of een officiële grens wordt het vaste gebied voor elke volgende stap.',
   },
   {
     key: 'source',
     number: '02',
     label: 'Bronnen',
     title: 'Hou herkomst en dekking zichtbaar',
-    description: 'Bronautoriteit, CRS, meetmoment en lokale dekking blijven aan ieder resultaat gekoppeld.',
-    metric: '7',
-    metricLabel: 'bronnen gecontroleerd',
-    icon: Database,
+    description: 'De bronhouder, het meetmoment en de lokale dekking blijven aan elk resultaat gekoppeld.',
   },
   {
     key: 'analyse',
     number: '03',
     label: 'Analyseer',
     title: 'Laat GIS en PyTorch samenwerken',
-    description: 'Ruimtelijke selectie, beeldanalyse en regionale context komen samen zonder ontbrekende AI-configuratie te verbergen.',
-    metric: '186',
-    metricLabel: 'objecten gevonden',
-    icon: ScanSearch,
+    description: 'Ruimtelijke metingen en beeldanalyse komen samen. Een ontbrekende AI-configuratie wordt gemeld, niet verborgen.',
   },
   {
     key: 'prove',
     number: '04',
     label: 'Onderbouw',
     title: 'Controleer bewijs vóór export',
-    description: 'QA/QC, uitzonderingen en provenance maken het resultaat navolgbaar en verdedigbaar.',
-    metric: '0,91',
-    metricLabel: 'kwaliteitsscore',
-    icon: BadgeCheck,
+    description: 'De vergelijking met referentiedata, de afwijkingen en de herkomst maken het resultaat navolgbaar.',
   },
 ] as const
 
+const buildings = [
+  'M196 118l62-14 12 50-62 15z',
+  'M284 98l70-15 10 44-70 16z',
+  'M214 190l46-11 19 78-46 12z',
+  'M300 168l58-13 9 38-58 14z',
+  'M312 224l40-9 22 92-40 10z',
+  'M404 120l88 24-13 46-87-24z',
+  'M396 214l70 19-12 42-70-19z',
+  'M388 296l50 14-14 52-50-14z',
+]
+
+/** Een tekening, geen meting: daarom staat er geen enkel cijfer op. */
 export function LandingProjectStory(): JSX.Element {
-  const kaartRef = useDeferredBackground<HTMLDivElement>()
   const [activeIndex, setActiveIndex] = useState(0)
   const activeStage = stages[activeIndex]
 
   return (
-    <section className="landing-project-story" aria-labelledby="project-story-title">
+    <section className="landing-project-story" id="werkproces" aria-labelledby="project-story-title">
       <div className="landing-project-story-copy">
-        <p className="landing-workflow-eyebrow">Interactieve projectillustratie</p>
-        <h2 id="project-story-title">Van gebied naar resultaat, zonder de bewijsvoering kwijt te raken</h2>
-        <p className="landing-project-story-intro">
-          Verken de vier schakels van de GeoIntel-keten. Elke stap verandert de kaart en toont welke context behouden blijft.
-        </p>
+        <h2 id="project-story-title">Van gebied naar onderbouwd resultaat</h2>
 
         <div className="landing-story-tabs" role="tablist" aria-label="GeoIntel-projectketen">
-          {stages.map(({ key, number, label, icon: Icon }, index) => (
+          {stages.map(({ key, number, label }, index) => (
             <button
               key={key}
               id={`story-tab-${key}`}
               type="button"
               role="tab"
+              aria-label={`${number} ${label}`}
               aria-selected={activeIndex === index}
               aria-controls="story-stage-panel"
               tabIndex={activeIndex === index ? 0 : -1}
+              className={index < activeIndex ? 'is-done' : undefined}
               onClick={() => setActiveIndex(index)}
               onKeyDown={(event) => {
                 if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
                 event.preventDefault()
                 const direction = event.key === 'ArrowRight' ? 1 : -1
-                setActiveIndex((current) => (current + direction + stages.length) % stages.length)
+                const next = (index + direction + stages.length) % stages.length
+                setActiveIndex(next)
+                document.getElementById('story-tab-' + stages[next].key)?.focus()
               }}
             >
-              <span>{number}</span>
-              <Icon aria-hidden="true" />
-              <strong>{label}</strong>
+              {label}
             </button>
           ))}
         </div>
@@ -91,63 +86,34 @@ export function LandingProjectStory(): JSX.Element {
           role="tabpanel"
           aria-live="polite"
           aria-labelledby={`story-tab-${activeStage.key}`}
-          key={activeStage.key}
         >
-          <div>
-            <small>Actieve schakel</small>
-            <h3>{activeStage.title}</h3>
-            <p>{activeStage.description}</p>
-          </div>
-          <span className="landing-story-metric">
-            <strong>{activeStage.metric}</strong>
-            <small>{activeStage.metricLabel}</small>
-          </span>
+          <h3>{activeStage.title}</h3>
+          <p>{activeStage.description}</p>
         </div>
       </div>
 
-      <div className={`landing-story-visual is-stage-${activeIndex + 1}`} aria-hidden="true">
-        <div className="landing-story-map" ref={kaartRef} />
-        <svg viewBox="0 0 720 610" role="presentation">
-          <defs>
-            <linearGradient id="story-area" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0" stopColor="#8ee7d2" stopOpacity=".34" />
-              <stop offset="1" stopColor="#23a68e" stopOpacity=".1" />
-            </linearGradient>
-            <filter id="story-glow" x="-80%" y="-80%" width="260%" height="260%">
-              <feGaussianBlur stdDeviation="9" />
-            </filter>
-          </defs>
-          <g className="story-tile-grid">
-            <path d="M0 122H720M0 244H720M0 366H720M0 488H720" />
-            <path d="M144 0V610M288 0V610M432 0V610M576 0V610" />
+      <figure className={`landing-story-visual is-stage-${activeIndex + 1}`}>
+        <svg viewBox="0 0 640 440" aria-hidden="true">
+          <rect className="story-ground" width="640" height="440" />
+          <path className="story-water" d="M0 372C90 340 150 400 250 392S420 420 640 366V440H0Z" />
+          <path className="story-green" d="M478 214l162 44v92c-70 18-120 10-196 20z" />
+          <path className="story-road" d="M-20 300C120 262 190 300 290 330s190 10 370-64M372-10c10 120 2 190-18 340M-20 70c140-34 250-40 400-20s180 60 280 80" />
+          <g className="story-buildings">{buildings.map((shape) => <path key={shape} d={shape} />)}</g>
+          <g className="story-candidates">
+            {buildings.slice(0, 6).map((shape) => <path key={shape} d={shape} transform="translate(5 4)" />)}
           </g>
-          <path className="story-aoi" d="M210 152 493 123 582 284 515 473 258 504 139 319Z" fill="url(#story-area)" />
-          <path className="story-route" d="M157 419C231 345 236 223 339 241s121 126 219 45" />
-          <g className="story-buildings">
-            <path d="m260 286 48-15 21 68-49 15Z" />
-            <path d="m340 207 69-11 10 57-67 13Z" />
-            <path d="m392 330 74-23 28 88-76 24Z" />
-            <path d="m220 376 52-18 19 55-51 19Z" />
-          </g>
-          <g className="story-evidence">
-            <circle cx="307" cy="314" r="8" />
-            <circle cx="402" cy="224" r="8" />
-            <circle cx="445" cy="365" r="8" />
-            <circle cx="255" cy="396" r="8" />
-          </g>
-          <g className="story-pulse">
-            <circle cx="445" cy="365" r="27" filter="url(#story-glow)" />
-            <circle cx="445" cy="365" r="12" />
-          </g>
-          <path className="story-scan" d="M142 219H581" />
+          <path className="story-missed" d={buildings[6]} />
+          <path className="story-missed" d={buildings[7]} />
+          <rect className="story-aoi" x="176" y="70" width="334" height="304" />
         </svg>
-        <div className="landing-story-status">
-          <span><i /> Live analyse</span>
-          <strong>{activeStage.label}</strong>
-          <small>{activeStage.metricLabel}</small>
-        </div>
-        <div className="landing-story-export"><Download /><span>Controleerbaar resultaat</span></div>
-      </div>
+        <figcaption>
+          <span className="story-key story-key-area">Gekozen gebied</span>
+          {activeIndex >= 1 ? <span className="story-key story-key-building">Gebouwen uit de bron</span> : null}
+          {activeIndex >= 2 ? <span className="story-key story-key-candidate">Herkend op luchtbeeld</span> : null}
+          {activeIndex >= 3 ? <span className="story-key story-key-missed">Gemist door het model</span> : null}
+          <span className="story-note">Getekend voorbeeld</span>
+        </figcaption>
+      </figure>
     </section>
   )
 }

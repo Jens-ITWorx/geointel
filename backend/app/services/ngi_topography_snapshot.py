@@ -8,11 +8,11 @@ from sqlite3 import Error as SqliteError, connect
 from typing import Any
 from uuid import UUID
 
+import shapely
+from numpy import column_stack
 from pyproj import Transformer
 from shapely import force_2d, from_wkb
 from shapely.errors import GEOSException
-from shapely.geometry import mapping
-from shapely.ops import transform
 
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -112,7 +112,8 @@ def read_constructions(settings: Settings, scope, limit: int) -> list[dict[str, 
         raise AppError(code="NGI_TOPOGRAPHY_READ_FAILED", message="De gevalideerde NGI-bron kon niet worden uitgelezen.", status_code=502) from exc
     if len(rows) > limit:
         raise AppError(code="NGI_TOPOGRAPHY_SELECTION_TOO_LARGE", message="Kies een kleiner kader voor de landelijke NGI-constructies.", status_code=422)
-    features = []
+    records = []
+    geometries = []
     identities: set[str] = set()
     for tgid, modified_at, form_code, use_code, blob in rows:
         try:
@@ -123,15 +124,20 @@ def read_constructions(settings: Settings, scope, limit: int) -> list[dict[str, 
         if identity_key in identities or geometry.is_empty or geometry.geom_type not in {"Polygon", "MultiPolygon"}:
             raise AppError(code="NGI_TOPOGRAPHY_INVALID_FEATURE", message="De selectie bevat dubbele of ongeldige NGI-constructies.", status_code=502)
         identities.add(identity_key)
-        features.append({
-            "type": "Feature",
-            "id": identity_key,
-            "geometry": mapping(transform(_TO_WGS84.transform, geometry)),
-            "properties": {
-                "tgid": identity_key,
-                "source_modification_date": modified_at,
-                "construction_form_code": form_code,
-                "construction_use_code": use_code,
-            },
+        geometries.append(geometry)
+        records.append({
+            "tgid": identity_key,
+            "source_modification_date": modified_at,
+            "construction_form_code": form_code,
+            "construction_use_code": use_code,
         })
-    return features
+    # One projection call for the whole selection instead of one per object.
+    projected = (
+        shapely.transform(geometries, lambda points: column_stack(_TO_WGS84.transform(points[:, 0], points[:, 1])))
+        if geometries
+        else []
+    )
+    return [
+        {"type": "Feature", "id": record["tgid"], "geometry": geometry, "properties": record}
+        for record, geometry in zip(records, projected, strict=True)
+    ]

@@ -6,6 +6,7 @@ const groups = {
   failed: 'Bronfouten',
   gap: 'Dekkingshiaten',
   pending: 'In afwachting',
+  unsupported: 'Niet ondersteund in deze zones',
 } as const
 
 type ResultKind = keyof typeof groups

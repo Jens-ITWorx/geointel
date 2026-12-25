@@ -161,7 +161,7 @@ def test_soil_operator_contract_has_no_direct_persistence_and_is_packaged() -> N
     assert "vector_features" in operator
     assert "does not write directly" in " ".join(operator.split())
     assert "SessionLocal" not in operator and "INSERT INTO" not in operator
-    assert "COPY scripts/provision_mol_soil_map.py" in dockerfile
+    assert " scripts/provision_mol_soil_map.py \\\n" in dockerfile
     assert "-m compileall -q backend/app backend/scripts scripts" in readiness
     assert "id: 'soil'" in map_workspace
     matcher = map_workspace.split("export function datasetMatchesTheme(", 1)[1].split("\n}", 1)[0]

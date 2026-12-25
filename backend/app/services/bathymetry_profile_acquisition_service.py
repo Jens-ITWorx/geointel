@@ -215,13 +215,13 @@ class BathymetryProfileAcquisitionService:
     @staticmethod
     def _scope_geometry(db, project_id: UUID, area_id: UUID | None, bbox_values: tuple[float, float, float, float]):
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         selection = box(*bbox_values)
         if area_id is None:
             return selection
         area = db.get(Area, area_id)
         if area is None:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         if area.project_id != project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
         area_geometry = area.geometry if hasattr(area.geometry, "__geo_interface__") else to_shape(area.geometry)
@@ -493,7 +493,12 @@ class BathymetryProfileAcquisitionService:
                             "name": attributes.get("VHAG_TABEL.naam"),
                             "alternative_names": attributes.get("VHAG_TABEL.namen"),
                         }
-                if not payload.get("exceededTransferLimit") or not page_features:
+                # A full page may lack exceededTransferLimit while more records
+                # follow, so only a page that is not full ends the paging.
+                if not page_features or (
+                    not payload.get("exceededTransferLimit")
+                    and len(page_features) < settings.bathymetry_profiles_page_size
+                ):
                     break
                 offset += len(page_features)
         return names, urls, hashes
@@ -834,7 +839,7 @@ class BathymetryProfileAcquisitionService:
         payload: BathymetryPartitionFinalizeRequest,
     ) -> dict[str, Any]:
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
 
         expected_area_ids = set(payload.expected_area_ids)
         dataset_ids = set(payload.dataset_ids)

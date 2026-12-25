@@ -3,7 +3,7 @@ import type { DatasetCreateResponse, ProjectRead } from '../types'
 export const PRIMARY_FOCUS_LABEL = 'Mol'
 export const PRIMARY_FOCUS_REGION = 'Mol, Kempen'
 export const NATIONAL_WORKSPACE_PROJECT_NAME = 'Belgium and North Sea Workbench'
-export const NATIONAL_WORKSPACE_LABEL = 'België en Belgische Noordzee'
+export const NATIONAL_WORKSPACE_LABEL = 'België'
 export const NATIONAL_WORKSPACE_REGION = 'België en Belgische Noordzee'
 export const NATIONAL_MAP_CENTER: [number, number] = [4.62, 50.72]
 export const NATIONAL_MAP_ZOOM = 7.25

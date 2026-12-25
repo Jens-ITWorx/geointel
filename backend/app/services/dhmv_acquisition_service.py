@@ -18,7 +18,6 @@ from uuid import UUID
 from geoalchemy2.shape import to_shape
 from pyproj import Transformer
 from shapely.geometry import box, mapping
-from shapely.ops import transform as shapely_transform
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
@@ -26,6 +25,8 @@ from app.services.outbound_request_guard import guarded_opener
 from app.models import Area, Dataset, Project
 from app.schemas.dhmv import DhmvAcquireRequest, DhmvAcquisitionResult, DhmvProductRead
 from app.services.dataset_service import DatasetService
+from app.services.area_scope import area_coverage_scope
+from app.utils.geometry import project_selection
 
 
 @dataclass(frozen=True)
@@ -147,13 +148,13 @@ class DhmvAcquisitionService:
         if width_m < settings.dhmv_min_side_m or height_m < settings.dhmv_min_side_m:
             raise AppError(
                 code="DHMV_SELECTION_TOO_SMALL",
-                message=f"Select an area of at least {settings.dhmv_min_side_m:g} by {settings.dhmv_min_side_m:g} metres",
+                message=f"Kies voor deze bron een gebied van minstens {settings.dhmv_min_side_m:g} bij {settings.dhmv_min_side_m:g} meter.",
                 status_code=422,
             )
         if width_m > settings.dhmv_max_side_m or height_m > settings.dhmv_max_side_m:
             raise AppError(
                 code="DHMV_SELECTION_TOO_LARGE",
-                message=f"Select an area no larger than {settings.dhmv_max_side_m:g} by {settings.dhmv_max_side_m:g} metres",
+                message=f"Kies voor deze bron een gebied van hoogstens {settings.dhmv_max_side_m:g} bij {settings.dhmv_max_side_m:g} meter.",
                 details={"width_m": width_m, "height_m": height_m},
                 status_code=422,
             )
@@ -249,13 +250,13 @@ class DhmvAcquisitionService:
     @staticmethod
     def _scope_geometry(db, project_id: UUID, area_id: UUID | None, bbox_epsg4326: list[float]):
         if not db.get(Project, project_id):
-            raise AppError(code="PROJECT_NOT_FOUND", message="Project not found", status_code=404)
+            raise AppError(code="PROJECT_NOT_FOUND", message="Project niet gevonden.", status_code=404)
         selection = box(*bbox_epsg4326)
         if area_id is None:
             return selection
         area = db.get(Area, area_id)
         if not area:
-            raise AppError(code="AREA_NOT_FOUND", message="Area not found", status_code=404)
+            raise AppError(code="AREA_NOT_FOUND", message="Gebied niet gevonden.", status_code=404)
         if area.project_id != project_id:
             raise AppError(code="INVALID_DATASET_SCOPE", message="Area does not belong to this project", status_code=400)
         intersection = to_shape(area.geometry).intersection(selection)
@@ -542,7 +543,7 @@ class DhmvAcquisitionService:
                         status_code=502,
                     )
                 transformer = Transformer.from_crs("EPSG:4326", DhmvAcquisitionService.SOURCE_CRS, always_xy=True)
-                scope_metric = shapely_transform(transformer.transform, scope_geometry_4326)
+                scope_metric = project_selection(transformer.transform, scope_geometry_4326)
                 clipped, transform = mask(
                     source,
                     [mapping(scope_metric)],
@@ -656,6 +657,7 @@ class DhmvAcquisitionService:
             valid_to=datetime(2015, 12, 31, 23, 59, 59, tzinfo=UTC),
             temporal_granularity="period",
             source_version=DhmvAcquisitionService.SOURCE_VERSION,
+            derived_product_key=product.key,
             content_type="image/tiff",
             source_metadata={
                 "provider": DhmvAcquisitionService.PROVIDER,
@@ -682,7 +684,7 @@ class DhmvAcquisitionService:
                 "attribution": DhmvAcquisitionService.ATTRIBUTION,
                 "license_note": DhmvAcquisitionService.LICENSE_NOTE,
                 "theme": "elevation",
-                "coverage_scope": "municipality" if payload.area_id else "bounded_selection",
+                "coverage_scope": area_coverage_scope(db.get(Area, payload.area_id) if payload.area_id else None),
                 "geometry_clipped_to_area": payload.area_id is not None,
             },
             provenance_metadata={
